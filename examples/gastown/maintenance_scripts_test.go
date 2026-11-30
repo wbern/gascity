@@ -2945,7 +2945,7 @@ exit 0
 	}
 }
 
-func TestReaperMailAlertThresholdPositiveBranchEmitsMailBacklogAnomaly(t *testing.T) {
+func TestReaperMailAlertThresholdDeduplicatesBacklogIncident(t *testing.T) {
 	cityDir := t.TempDir()
 	binDir := t.TempDir()
 	doltLog := filepath.Join(t.TempDir(), "dolt-args.log")
@@ -2964,7 +2964,7 @@ case "$*" in
     printf 'COUNT(*)\n0\n'
     ;;
   *"issue_type = 'message'"*)
-    printf 'COUNT(*)\n300\n'
+    printf 'COUNT(*)\n%s\n' "$GC_TEST_MAIL_WISPS"
     ;;
   *"created_at < DATE_SUB"*)
     printf 'COUNT(*)\n0\n'
@@ -2997,21 +2997,43 @@ exit 0
 		"GC_DOLT_PASSWORD":               "",
 		"GC_REAPER_ALERT_THRESHOLD":      "500",
 		"GC_REAPER_MAIL_ALERT_THRESHOLD": "200",
+		"GC_ESCALATE_NOW_EPOCH":          "1000",
+		"GC_ESCALATE_NOTIFY":             "0",
 		"PATH":                           binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
 
+	for _, count := range []string{"300", "301", "unreadable", "302"} {
+		env["GC_TEST_MAIL_WISPS"] = count
+		runScript(t, coreScriptPath("reaper.sh"), env)
+	}
+
+	// A dry-run recovery cannot rearm the real incident.
+	env["GC_REAPER_DRY_RUN"] = "1"
+	env["GC_TEST_MAIL_WISPS"] = "200"
 	runScript(t, coreScriptPath("reaper.sh"), env)
+	delete(env, "GC_REAPER_DRY_RUN")
+	env["GC_TEST_MAIL_WISPS"] = "303"
+	runScript(t, coreScriptPath("reaper.sh"), env)
+
+	// Keep the existing daily reminder, then rearm after measured recovery.
+	env["GC_ESCALATE_NOW_EPOCH"] = "87400"
+	for _, count := range []string{"304", "200", "305"} {
+		env["GC_TEST_MAIL_WISPS"] = count
+		runScript(t, coreScriptPath("reaper.sh"), env)
+	}
 
 	gcData, err := os.ReadFile(gcLog)
 	if err != nil {
 		t.Fatalf("ReadFile(gc log): %v", err)
 	}
 	gcLogText := string(gcData)
-	if !strings.Contains(gcLogText, "ESCALATION: Reaper anomalies detected [MEDIUM]") {
-		t.Fatalf("reaper did not fire mail backlog anomaly above mail threshold:\n%s", gcLogText)
+	if got := strings.Count(gcLogText, "open mail-wisps (mail threshold: 200)"); got != 3 {
+		t.Fatalf("want backlog alerts for opening, daily reminder, and relapse, got %d:\n%s", got, gcLogText)
 	}
-	if !strings.Contains(gcLogText, "open mail-wisps (mail threshold: 200)") {
-		t.Fatalf("reaper anomaly body missing mail backlog threshold format:\n%s", gcLogText)
+	for _, count := range []string{"300", "304", "305"} {
+		if !strings.Contains(gcLogText, count+" open mail-wisps") {
+			t.Fatalf("missing backlog alert for count %s:\n%s", count, gcLogText)
+		}
 	}
 	if strings.Contains(gcLogText, "stale open wisps (threshold: 500") {
 		t.Fatalf("reaper fired reapable-wisp anomaly for message-only backlog:\n%s", gcLogText)
