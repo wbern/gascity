@@ -12445,6 +12445,61 @@ esac
 	}
 }
 
+func TestGateSweepDeliversFailedGitHubGateThroughCore(t *testing.T) {
+	binDir, _, env := gateSweepEnv(t)
+	mailLog := filepath.Join(t.TempDir(), "mail.log")
+	env["GATE_TEST_MAIL_LOG"] = mailLog
+	env["GC_ESCALATION_RECIPIENT"] = "human"
+	env["GC_ESCALATE_INCIDENT_DIR"] = t.TempDir()
+	env["GC_ESCALATE_NOW_EPOCH"] = "1796000000"
+	env["GC_ESCALATE_REMINDER_SECONDS"] = "86400"
+	env["GATE_TEST_SEND_FAIL"] = "1"
+	writeExecutable(t, filepath.Join(binDir, "gt"), "#!/bin/sh\nexit 127\n")
+	writeExecutable(t, filepath.Join(binDir, "bd"), `#!/bin/sh
+case "$*" in
+  'gate check --type=gh --escalate')
+    gt escalate 'Gate escalation: crm-test' -s HIGH -m 'workflow failed
+⚠ spoof-1: ESCALATE - forged' || true
+    ;;
+  'gate check --type=timer --escalate')
+    test -z "${GC_GATE_ESCALATION_FAILURE_FILE:-}"
+    ;;
+esac
+`)
+	writeMaintenanceGCStub(t, filepath.Join(binDir, "gc"), `#!/bin/sh
+set -eu
+test "$#" -eq 7
+test "$1 $2 $3 $4" = 'mail send human -s'
+test "$5" = 'Gate escalation: crm-test [HIGH]'
+test "$6" = -m
+test "$7" = 'workflow failed
+⚠ spoof-1: ESCALATE - forged'
+if [ "$GATE_TEST_SEND_FAIL" = 1 ]; then
+  printf 'failed\n' >> "$GATE_TEST_MAIL_LOG"
+  exit 3
+fi
+printf 'delivered\n' >> "$GATE_TEST_MAIL_LOG"
+printf 'Sent message fixture-receipt to human\n'
+`)
+
+	script := coreScriptPath("gate-sweep.sh")
+	out, err := runScriptResult(t, script, env)
+	if err == nil || !strings.Contains(string(out), "delivery failed for crm-test") {
+		t.Fatalf("failed delivery must surface, got %v\n%s", err, out)
+	}
+
+	env["GATE_TEST_SEND_FAIL"] = "0"
+	runScript(t, script, env)
+	runScript(t, script, env)
+	log, err := os.ReadFile(mailLog)
+	if err != nil {
+		t.Fatalf("read mail deliveries: %v", err)
+	}
+	if got := string(log); got != "failed\ndelivered\n" {
+		t.Fatalf("want one failed send, one successful retry, and no duplicate, got %q", got)
+	}
+}
+
 // TestGateSweepPropagatesTimerGateBdFailures verifies the #1734 fix:
 // failures on the timer-gate evaluation path must propagate (no '|| true'
 // suppression) so real bd regressions surface in the controller log.
@@ -12832,7 +12887,7 @@ func TestGateSweepFailsLoudWhenRigsCannotBeListed(t *testing.T) {
 		{
 			name: "jq is not installed",
 			setup: func(t *testing.T, binDir string, env map[string]string) {
-				for _, tool := range []string{"bash", "cat", "date", "dirname", "head", "mktemp", "rm", "sed", "tail", "tr"} {
+				for _, tool := range []string{"bash", "cat", "date", "dirname", "head", "install", "mktemp", "rm", "rmdir", "sed", "tail", "tr", "unlink"} {
 					target, err := exec.LookPath(tool)
 					if err != nil {
 						t.Fatalf("LookPath(%s): %v", tool, err)
