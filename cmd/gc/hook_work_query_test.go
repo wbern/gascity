@@ -16,6 +16,10 @@ import (
 
 func decodeHookWorkQueryIDs(t *testing.T, raw string) []string {
 	t.Helper()
+	if raw == "" {
+		// The shell's origin gate exits with no output at all.
+		return nil
+	}
 	var rows []readywork.ReadyBead
 	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
 		t.Fatalf("unmarshal %q: %v", raw, err)
@@ -212,8 +216,8 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 			"GC_SESSION_ORIGIN": "named",
 		}
 		out, _, err = runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, mismatchEnv)
-		if err != nil || out != "[]" {
-			t.Fatalf("named mismatch = (%q, %v), want ([], nil)", out, err)
+		if err != nil || out != "" {
+			t.Fatalf("named mismatch = (%q, %v), want (\"\", nil): the shell gate exits printing nothing", out, err)
 		}
 	})
 
@@ -485,18 +489,146 @@ func TestDefaultWorkQueryInProcessInProgressSkipsAssignedMail(t *testing.T) {
 		}
 	})
 
-	t.Run("mail behind a graph anchor", func(t *testing.T) {
+	t.Run("mail behind a graph anchor defers the anchor and task to the shell", func(t *testing.T) {
 		mem := beads.NewMemStore()
 		createHookWorkQueryBead(t, mem, beads.Bead{Title: "graph-root", Type: "task", Assignee: "sess-1", Metadata: map[string]string{
 			beadmeta.KindMetadataKey:            beadmeta.KindWorkflow,
 			beadmeta.FormulaContractMetadataKey: beadmeta.FormulaContractGraphV2,
 		}}, "in_progress")
 		createHookWorkQueryBead(t, mem, beads.Bead{Title: "mail-claimed", Type: "message", Assignee: "sess-1"}, "in_progress")
-		task := createHookWorkQueryBead(t, mem, beads.Bead{Title: "progress-task", Type: "task", Assignee: "sess-1"}, "in_progress")
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "progress-task", Type: "task", Assignee: "sess-1"}, "in_progress")
 
-		ids := runHookWorkQueryIDs(t, mem, agent, env)
-		if len(ids) != 1 || ids[0] != task.ID {
-			t.Fatalf("ids = %v, want the in_progress task %s behind the anchor and no message bead", ids, task.ID)
+		// The anchor and the task are two servable in_progress rows, whose
+		// order only the shell decides; the mail is not counted as one.
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		if handled {
+			t.Fatalf("handled in process = (%q, %v), want the shell fallback", out, err)
 		}
 	})
+}
+
+// TestDefaultWorkQueryInProcessFallsBackOnMultipleInProgressRows: the shell's
+// crash-recovery tier reads ONE issues row per identity in bd list order
+// (priority, then NEWEST first) and the wisp tier in a later, separate step.
+// The in-process reader merges both tiers in ready order (oldest first), so it
+// answers only when an identity holds at most one servable in_progress row and
+// hands every other case to the shell.
+func TestDefaultWorkQueryInProcessFallsBackOnMultipleInProgressRows(t *testing.T) {
+	agent := &config.Agent{Name: "worker"}
+	env := map[string]string{"GC_SESSION_ID": "sess-1"}
+
+	t.Run("older blocked and newer unblocked issue at one priority", func(t *testing.T) {
+		mem := beads.NewMemStore()
+		blocker := createHookWorkQueryBead(t, mem, beads.Bead{Title: "gate", Type: "task"}, "")
+		older := createHookWorkQueryBead(t, mem, beads.Bead{Title: "older-blocked", Type: "task", Assignee: "sess-1"}, "in_progress")
+		if err := mem.DepAdd(older.ID, blocker.ID, "blocks"); err != nil {
+			t.Fatal(err)
+		}
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "newer-unblocked", Type: "task", Assignee: "sess-1"}, "in_progress")
+
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		if handled {
+			t.Fatalf("handled in process = (%q, %v), want the shell fallback for two in_progress rows", out, err)
+		}
+	})
+
+	t.Run("an in_progress issue and an in_progress wisp", func(t *testing.T) {
+		mem := beads.NewMemStore()
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "issue", Type: "task", Assignee: "sess-1"}, "in_progress")
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "wisp", Type: "task", Assignee: "sess-1", Ephemeral: true}, "in_progress")
+
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		if handled {
+			t.Fatalf("handled in process = (%q, %v), want the shell fallback for an issue and a wisp", out, err)
+		}
+	})
+
+	t.Run("one in_progress row beside mail and a held row is answered in process", func(t *testing.T) {
+		mem := beads.NewMemStore()
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "mail", Type: "message", Assignee: "sess-1"}, "in_progress")
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "held", Type: "task", Assignee: "sess-1", Labels: []string{beadmeta.DispatchHoldLabels[0]}}, "in_progress")
+		only := createHookWorkQueryBead(t, mem, beads.Bead{Title: "only", Type: "task", Assignee: "sess-1"}, "in_progress")
+
+		if ids := runHookWorkQueryIDs(t, mem, agent, env); len(ids) != 1 || ids[0] != only.ID {
+			t.Fatalf("ids = %v, want [%s]", ids, only.ID)
+		}
+	})
+}
+
+// TestDefaultWorkQueryInProcessFallsBackOnWispReadyRowsUnderBD104: under the
+// default bd-1.0.4 compatibility the shell's ready reads carry no
+// --include-ephemeral, so `bd ready` answers from the issues table alone and
+// wisps are read by a later jq probe. The in-process ready reads merge both
+// tiers, so any wisp in an answer they would serve sends the query to the
+// shell; an all-issues answer is the shell's own prefix.
+func TestDefaultWorkQueryInProcessFallsBackOnWispReadyRowsUnderBD104(t *testing.T) {
+	agent := &config.Agent{Name: "worker"}
+	env := map[string]string{"GC_SESSION_ID": "sess-1"}
+
+	t.Run("assigned ready wisp", func(t *testing.T) {
+		mem := beads.NewMemStore()
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "wisp", Type: "task", Assignee: "sess-1", Ephemeral: true}, "")
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "issue", Type: "task", Assignee: "sess-1"}, "")
+
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		if handled {
+			t.Fatalf("handled in process = (%q, %v), want the shell fallback for a ready wisp", out, err)
+		}
+	})
+
+	t.Run("routed ready wisp", func(t *testing.T) {
+		mem := beads.NewMemStore()
+		createHookWorkQueryBead(t, mem, beads.Bead{Title: "routed-wisp", Type: "task", Ephemeral: true, Metadata: map[string]string{beadmeta.RoutedToMetadataKey: "worker"}}, "")
+
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		if handled {
+			t.Fatalf("handled in process = (%q, %v), want the shell fallback for a routed wisp", out, err)
+		}
+	})
+}
+
+// TestDefaultWorkQueryInProcessAnswersMergedWispsUnderBD105: at bd-1.0.5
+// compatibility the shell's `bd ready --include-ephemeral` merges the tiers
+// itself, so a merged answer holding a wisp is served in process.
+func TestDefaultWorkQueryInProcessAnswersMergedWispsUnderBD105(t *testing.T) {
+	mem := beads.NewMemStore()
+	wisp := createHookWorkQueryBead(t, mem, beads.Bead{Title: "wisp", Type: "task", Assignee: "sess-1", Ephemeral: true}, "")
+	topo := config.QueryTopology{Beads: config.BeadsConfig{BDCompatibility: config.BeadsBDCompatibility105}}
+	out, handled, err := runDefaultWorkQueryInProcessFor(context.Background(), mem, true, &config.Agent{Name: "worker"}, map[string]string{"GC_SESSION_ID": "sess-1"}, topo)
+	if !handled || err != nil {
+		t.Fatalf("runDefaultWorkQueryInProcessFor = (%q, %v, %v), want handled", out, handled, err)
+	}
+	if ids := decodeHookWorkQueryIDs(t, out); len(ids) != 1 || ids[0] != wisp.ID {
+		t.Fatalf("ids = %v, want [%s]", ids, wisp.ID)
+	}
+}
+
+type alwaysFailingListStore struct{ beads.Store }
+
+func (alwaysFailingListStore) List(beads.ListQuery) ([]beads.Bead, error) {
+	return nil, errors.New("proxied read failed")
+}
+
+// TestInProcessWorkQueryRunnerFallsBackOnReadError: a failed in-process read is
+// not the shell's answer, so the runner hands the query to the shell instead of
+// failing the hook.
+func TestInProcessWorkQueryRunnerFallsBackOnReadError(t *testing.T) {
+	origOpen := openHookWorkQueryStore
+	t.Cleanup(func() { openHookWorkQueryStore = origOpen })
+	openHookWorkQueryStore = func(string, string, *config.City) (beads.StoreOpenResult, error) {
+		return beads.StoreOpenResult{
+			Store:      alwaysFailingListStore{Store: beads.NewMemStore()},
+			Diagnostic: beads.BeadsDiagnostic{Store: beads.BeadsStoreNameNativeDoltStore, NativeStoreEligible: true},
+		}, nil
+	}
+	shellCalls := 0
+	fallback := func(string, string, []string) (string, error) {
+		shellCalls++
+		return "[]", nil
+	}
+	runner := inProcessWorkQueryRunner(context.Background(), "/city", nil, &config.Agent{Name: "worker"}, config.QueryTopology{}, "default-cmd", fallback)
+	out, err := runner("default-cmd", "/city", []string{"GC_SESSION_ID=sess-1"})
+	if err != nil || shellCalls != 1 || out != "[]" {
+		t.Fatalf("runner = (%q, %v) with %d shell call(s), want the shell answer", out, err, shellCalls)
+	}
 }

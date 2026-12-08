@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,19 +52,54 @@ func inProcessWorkQueryRunner(ctx context.Context, cityPath string, cfg *config.
 			closeBeadStoreHandle(result.Store)
 			return fallback(command, dir, env)
 		}
-		out, handled, runErr := runDefaultWorkQueryInProcess(ctx, result.Store, result.Diagnostic.NativeStoreEligible, a, envMap)
-		if !handled {
+		out, handled, runErr := runDefaultWorkQueryInProcessFor(ctx, result.Store, result.Diagnostic.NativeStoreEligible, a, envMap, topo)
+		// A failed in-process read is not the shell's answer: the shell query
+		// reads the store its own way and reports its own failure.
+		if !handled || runErr != nil {
 			return fallback(command, dir, env)
 		}
-		return out, runErr
+		return out, nil
 	}
 }
 
-// runDefaultWorkQueryInProcess answers the default work_query (buildWorkQuery)
-// in process, tier for tier in the shell form's order. handled=false means the
-// caller must run the shell query instead: this reader only answers the cases
-// it reproduces.
+// errWorkQueryNeedsShell reports a store state whose shell answer this reader
+// does not reproduce; the caller runs the shell query instead.
+var errWorkQueryNeedsShell = errors.New("work query needs the shell form")
+
+// runDefaultWorkQueryInProcess is runDefaultWorkQueryInProcessFor on the
+// zero topology: a single-store city at the default bd-1.0.4 compatibility.
 func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, nativeEligible bool, a *config.Agent, envMap map[string]string) (string, bool, error) {
+	return runDefaultWorkQueryInProcessFor(ctx, store, nativeEligible, a, envMap, config.QueryTopology{})
+}
+
+// runDefaultWorkQueryInProcessFor answers the default work_query
+// (buildWorkQuery for topo) in process, tier for tier in the shell form's
+// order. handled=false means the caller must run the shell query instead: this
+// reader only answers the cases it reproduces.
+//
+// Its reads merge the issues and wisps tiers in readywork's canonical order
+// (priority, created_at oldest, id). The shell's do not always:
+//
+//   - The crash-recovery tier reads one `bd list --status in_progress` row per
+//     identity in bd list order (priority, then NEWEST first) and the wisp tier
+//     in a later jq step. With at most one servable in_progress row per
+//     identity order and sequencing cannot matter; with more the shell decides.
+//   - At the default bd-1.0.4 compatibility the ready reads carry no
+//     --include-ephemeral, so `bd ready` answers from the issues table and the
+//     wisps come from later jq probes. A merged answer with no wisp in it is
+//     the issues-only answer; one with a wisp goes to the shell. At bd-1.0.5
+//     compatibility `bd ready --include-ephemeral` merges the tiers itself,
+//     in the same default order (see routedReadyTierCommand), so the merged
+//     answer is used as is.
+func runDefaultWorkQueryInProcessFor(ctx context.Context, store beads.Store, nativeEligible bool, a *config.Agent, envMap map[string]string, topo config.QueryTopology) (string, bool, error) {
+	out, handled, err := runDefaultWorkQueryTiers(ctx, store, nativeEligible, a, envMap, topo.Beads.UsesBD105ReadySemantics())
+	if errors.Is(err, errWorkQueryNeedsShell) {
+		return "", false, nil
+	}
+	return out, handled, err
+}
+
+func runDefaultWorkQueryTiers(ctx context.Context, store beads.Store, nativeEligible bool, a *config.Agent, envMap map[string]string, mergedReady bool) (string, bool, error) {
 	if store == nil || a == nil {
 		return "", false, nil
 	}
@@ -73,6 +109,16 @@ func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, native
 	}
 	legs := []readywork.Leg{{Store: store}}
 	live := beads.LiveFor(store)
+	readReady := func(q readywork.Query) ([]readywork.ReadyBead, error) {
+		rows, err := readywork.ReadContext(ctx, legs, q)
+		if err != nil {
+			return nil, err
+		}
+		if !mergedReady && slices.ContainsFunc(rows, func(r readywork.ReadyBead) bool { return r.Ephemeral }) {
+			return nil, errWorkQueryNeedsShell
+		}
+		return rows, nil
+	}
 	// $1 and $2 of the shell form, from the same builder.
 	target, legacyTarget := a.WorkQueryTargets()
 	hasLegacy := legacyTarget != ""
@@ -89,35 +135,26 @@ func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, native
 		// workflow anchor (standardAssignedInProgressWorkQueryScriptDeferringGraphAnchor).
 		for _, id := range identities {
 			for _, cand := range expandedWorkQueryIdentities(id, hasLegacy) {
-				rows, err := readywork.ReadContext(ctx, legs, assignedInProgressWorkQuery(cand, 1))
+				// Two rows are enough to know the shell must decide.
+				rows, err := readywork.ReadContext(ctx, legs, assignedInProgressWorkQuery(cand, 2))
 				if err != nil {
 					return "", true, err
 				}
-				if len(rows) > 0 && !isReadyBeadBlocked(rows[0]) {
+				if len(rows) > 1 {
+					return "", true, errWorkQueryNeedsShell
+				}
+				// With one row the shell's one-row read, its wisp probe and the
+				// window read behind a remembered anchor
+				// (serveOrdinaryInProgressCandidateScript) all see that row:
+				// served when unblocked and not an anchor, remembered when an
+				// unblocked anchor.
+				if len(rows) == 1 && !isReadyBeadBlocked(rows[0]) {
 					if !isGraphWorkflowAnchorReadyBead(rows[0]) {
-						return marshalReadyBeadsJSON(rows[:1])
+						return marshalReadyBeadsJSON(rows)
 					}
 					if assignedWorkflowAnchor == nil {
 						anchor := rows[0]
 						assignedWorkflowAnchor = &anchor
-					}
-				}
-				// Once an anchor is remembered, every later candidate identity
-				// also reads its bounded window and serves its first non-anchor
-				// row when that row is unblocked (serveOrdinaryInProgressCandidateScript).
-				if assignedWorkflowAnchor != nil {
-					window, err := readywork.ReadContext(ctx, legs, assignedInProgressWorkQuery(cand, inProgressCandidatesWindow))
-					if err != nil {
-						return "", true, err
-					}
-					for _, r := range window {
-						if isGraphWorkflowAnchorReadyBead(r) {
-							continue
-						}
-						if !isReadyBeadBlocked(r) {
-							return marshalReadyBeadsJSON([]readywork.ReadyBead{r})
-						}
-						break
 					}
 				}
 			}
@@ -126,7 +163,7 @@ func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, native
 		// Tier 2: assigned ready work.
 		for _, id := range identities {
 			for _, cand := range expandedWorkQueryIdentities(id, hasLegacy) {
-				rows, err := readywork.ReadContext(ctx, legs, readywork.Query{
+				rows, err := readReady(readywork.Query{
 					Assignee:      cand,
 					ExcludeLabels: beadmeta.DispatchHoldLabels,
 					Limit:         1,
@@ -151,7 +188,8 @@ func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, native
 			if assignedWorkflowAnchor != nil {
 				return marshalReadyBeadsJSON([]readywork.ReadyBead{*assignedWorkflowAnchor})
 			}
-			return "[]", true, nil
+			// The shell gate exits 0 printing nothing.
+			return "", true, nil
 		}
 	}
 
@@ -160,7 +198,7 @@ func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, native
 	if assignedWorkflowAnchor != nil && assignedWorkflowAnchor.ID != "" {
 		rules := config.PoolDemandServeRulesForQuery()
 		for _, tgt := range nonEmptyTargets(target, legacyTarget) {
-			rows, err := readywork.ReadContext(ctx, legs, readywork.Query{
+			rows, err := readReady(readywork.Query{
 				MetadataFields: []string{
 					beadmeta.RootBeadIDMetadataKey + "=" + assignedWorkflowAnchor.ID,
 					beadmeta.RoutedToMetadataKey + "=" + tgt,
@@ -184,7 +222,7 @@ func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, native
 
 	// Pool demand (routed ready) for target, then legacyTarget.
 	for _, tgt := range nonEmptyTargets(target, legacyTarget) {
-		rows, err := probePoolDemandInProcess(ctx, legs, live, tgt, origin == "named")
+		rows, err := probePoolDemandInProcess(readReady, live, tgt, origin == "named")
 		if err != nil {
 			return "", true, err
 		}
@@ -201,10 +239,6 @@ func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, native
 // the federated read's --exclude-type=message, the wisp probe's jq).
 const mailMessageBeadType = "message"
 
-// inProgressCandidatesWindow mirrors config's inProgressCandidatesLimit: the
-// bounded read behind a remembered graph anchor.
-const inProgressCandidatesWindow = 20
-
 // assignedInProgressWorkQuery is the crash-recovery read for one identity,
 // bounded to limit rows (assignedInProgressRead).
 func assignedInProgressWorkQuery(cand string, limit int) readywork.Query {
@@ -217,7 +251,10 @@ func assignedInProgressWorkQuery(cand string, limit int) readywork.Query {
 	}
 }
 
-func probePoolDemandInProcess(ctx context.Context, legs []readywork.Leg, live beads.LiveReader, target string, named bool) ([]readywork.ReadyBead, error) {
+// probePoolDemandInProcess is probe_pool_demand for one target. readReady is
+// the caller's ready read, which refuses an answer the shell would read
+// differently (errWorkQueryNeedsShell).
+func probePoolDemandInProcess(readReady func(readywork.Query) ([]readywork.ReadyBead, error), live beads.LiveReader, target string, named bool) ([]readywork.ReadyBead, error) {
 	if target == "" {
 		return nil, nil
 	}
@@ -225,7 +262,7 @@ func probePoolDemandInProcess(ctx context.Context, legs []readywork.Leg, live be
 	var rows []readywork.ReadyBead
 	if named {
 		var err error
-		rows, err = readywork.ReadContext(ctx, legs, readywork.Query{
+		rows, err = readReady(readywork.Query{
 			MetadataFields: []string{
 				beadmeta.RoutedToMetadataKey + "=" + target,
 				beadmeta.FormulaContractMetadataKey + "=" + beadmeta.FormulaContractGraphV2,
@@ -239,7 +276,7 @@ func probePoolDemandInProcess(ctx context.Context, legs []readywork.Leg, live be
 			return nil, err
 		}
 		if len(rows) == 0 {
-			allRouted, err := readywork.ReadContext(ctx, legs, readywork.Query{
+			allRouted, err := readReady(readywork.Query{
 				MetadataFields: []string{beadmeta.RoutedToMetadataKey + "=" + target},
 				Unassigned:     rules.RequireUnassigned,
 				ExcludeTypes:   rules.ExcludeTypes,
@@ -262,7 +299,7 @@ func probePoolDemandInProcess(ctx context.Context, legs []readywork.Leg, live be
 		}
 	} else {
 		var err error
-		rows, err = readywork.ReadContext(ctx, legs, readywork.Query{
+		rows, err = readReady(readywork.Query{
 			MetadataFields: []string{beadmeta.RoutedToMetadataKey + "=" + target},
 			Unassigned:     rules.RequireUnassigned,
 			ExcludeTypes:   rules.ExcludeTypes,
@@ -285,7 +322,7 @@ func probePoolDemandInProcess(ctx context.Context, legs []readywork.Leg, live be
 	// Legacy gc.run_target migration fallback (bdReadyPoolDemandMigrationShell
 	// + poolDemandMigrationFilterJQ): unexpanded workflow roots only, oldest
 	// first, first surviving row.
-	legacyRows, err := readywork.ReadContext(ctx, legs, readywork.Query{
+	legacyRows, err := readReady(readywork.Query{
 		MetadataFields: []string{
 			beadmeta.RunTargetMetadataKey + "=" + target,
 			beadmeta.KindMetadataKey + "=" + beadmeta.KindWorkflow,
