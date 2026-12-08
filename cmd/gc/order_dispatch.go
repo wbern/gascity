@@ -3903,6 +3903,13 @@ func sweepClosedOrderTrackingRetention(store beads.Store, now time.Time, policy 
 					retained = append(retained, run.ID)
 					continue
 				}
+				if errors.Is(err, beads.ErrNotFound) {
+					// Another deleter (wisp GC, an overlapping sweep) removed
+					// the bead between the list and this delete. The prune's
+					// goal is already met, so this is neither an error nor a
+					// deletion this sweep performed.
+					continue
+				}
 				deleteErr = errors.Join(deleteErr, fmt.Errorf("deleting closed order-tracking bead %q: %w", run.ID, err))
 				continue
 			}
@@ -3982,6 +3989,11 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 			if err := deleteWorkflowBead(store, run.ID); err != nil {
 				if errors.Is(err, errWorkflowDeleteLiveDescendants) {
 					retained = append(retained, run.ID)
+					continue
+				}
+				if errors.Is(err, beads.ErrNotFound) {
+					// Already removed by a concurrent deleter; see
+					// sweepClosedOrderTrackingRetention.
 					continue
 				}
 				deleteErr = errors.Join(deleteErr, fmt.Errorf("deleting closed order-tracking bead %q: %w", run.ID, err))

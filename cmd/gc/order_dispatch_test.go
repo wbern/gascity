@@ -4703,6 +4703,124 @@ func TestSweepClosedOrderTrackingRetentionBoundedRetainsRootsThatStillOwnOpenSte
 	}
 }
 
+// retentionRaceStore simulates deleters racing the retention prune. A goneID
+// is removed by a "concurrent" deleter between the prune's list and its
+// delete, so the prune's own Delete sees the same wrapped beads.ErrNotFound
+// the bd store returns for a missing bead. A failID fails its delete with an
+// ordinary error.
+type retentionRaceStore struct {
+	*beads.MemStore
+	goneIDs map[string]bool
+	failIDs map[string]bool
+}
+
+func (s *retentionRaceStore) Delete(id string) error {
+	if s.failIDs[id] {
+		return fmt.Errorf("deleting bead %q: dolt unavailable", id)
+	}
+	if s.goneIDs[id] {
+		if err := s.MemStore.Delete(id); err != nil {
+			return err
+		}
+	}
+	return s.MemStore.Delete(id)
+}
+
+// newRetentionRaceStore seeds minClosedOrderTrackingRetained+4 closed,
+// expired tracking beads for one order, so alpha-00..alpha-03 are eligible.
+func newRetentionRaceStore(now time.Time, goneIDs, failIDs []string) *retentionRaceStore {
+	seed := make([]beads.Bead, 0, minClosedOrderTrackingRetained+4)
+	for i := range minClosedOrderTrackingRetained + 4 {
+		seed = append(seed, beads.Bead{
+			ID:        fmt.Sprintf("alpha-%02d", i),
+			Title:     "order:alpha",
+			Status:    "closed",
+			Type:      "task",
+			CreatedAt: now.Add(-48*time.Hour + time.Duration(i)*time.Minute),
+			Labels:    []string{"order-run:alpha", labelOrderTracking},
+			Ephemeral: true,
+		})
+	}
+	s := &retentionRaceStore{
+		MemStore: beads.NewMemStoreFrom(100, seed, nil),
+		goneIDs:  map[string]bool{},
+		failIDs:  map[string]bool{},
+	}
+	for _, id := range goneIDs {
+		s.goneIDs[id] = true
+	}
+	for _, id := range failIDs {
+		s.failIDs[id] = true
+	}
+	return s
+}
+
+// runRetentionSweepVariants runs the unbounded and bounded per-store retention
+// prunes against a fresh store each, so both entry points share one contract.
+func runRetentionSweepVariants(t *testing.T, now time.Time, goneIDs, failIDs []string, check func(t *testing.T, store *retentionRaceStore, deleted int, err error)) {
+	t.Helper()
+	policy := orderTrackingRetentionPolicy{
+		deleteAfterClose: 24 * time.Hour,
+		retainLast:       minClosedOrderTrackingRetained,
+	}
+	t.Run("unbounded", func(t *testing.T) {
+		store := newRetentionRaceStore(now, goneIDs, failIDs)
+		deleted, err := sweepClosedOrderTrackingRetention(store, now, policy, nil)
+		check(t, store, deleted, err)
+	})
+	t.Run("bounded", func(t *testing.T) {
+		store := newRetentionRaceStore(now, goneIDs, failIDs)
+		deleted, err := sweepClosedOrderTrackingRetentionBounded(store, now, policy, nil, 100)
+		check(t, store, deleted, err)
+	})
+}
+
+func TestSweepClosedOrderTrackingRetentionTreatsAlreadyDeletedBeadAsPruned(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	runRetentionSweepVariants(t, now, []string{"alpha-01"}, nil, func(t *testing.T, store *retentionRaceStore, deleted int, err error) {
+		if err != nil {
+			t.Fatalf("retention sweep err = %v, want nil: a bead another deleter already removed is pruned, not a failure", err)
+		}
+		// The count is deletions this sweep performed; the concurrent
+		// deleter, not this sweep, removed alpha-01.
+		if deleted != 3 {
+			t.Fatalf("deleted = %d, want 3 (alpha-00, alpha-02, alpha-03)", deleted)
+		}
+		for _, id := range []string{"alpha-00", "alpha-01", "alpha-02", "alpha-03"} {
+			if _, getErr := store.Get(id); !errors.Is(getErr, beads.ErrNotFound) {
+				t.Fatalf("Get(%s) err = %v, want ErrNotFound", id, getErr)
+			}
+		}
+		for i := 4; i < minClosedOrderTrackingRetained+4; i++ {
+			id := fmt.Sprintf("alpha-%02d", i)
+			if _, getErr := store.Get(id); getErr != nil {
+				t.Fatalf("%s is inside the retain floor and must survive: %v", id, getErr)
+			}
+		}
+	})
+}
+
+func TestSweepClosedOrderTrackingRetentionStillFailsOnOtherDeleteErrors(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	runRetentionSweepVariants(t, now, nil, []string{"alpha-01"}, func(t *testing.T, store *retentionRaceStore, deleted int, err error) {
+		if err == nil {
+			t.Fatal("retention sweep err = nil, want the alpha-01 delete failure surfaced")
+		}
+		if errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("retention sweep err = %v, must not read as not-found", err)
+		}
+		if !strings.Contains(err.Error(), `"alpha-01"`) {
+			t.Fatalf("retention sweep err = %v, want it to name alpha-01", err)
+		}
+		if deleted != 3 {
+			t.Fatalf("deleted = %d, want 3 (the sweep continues past a failed delete)", deleted)
+		}
+		if _, getErr := store.Get("alpha-01"); getErr != nil {
+			t.Fatalf("alpha-01 delete failed and must remain: %v", getErr)
+		}
+	})
+}
+
 func TestSweepClosedOrderTrackingRetentionPrunesLegacyUnscopedTracking(t *testing.T) {
 	now := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
 	beadTime := now.Add(-48 * time.Hour)
