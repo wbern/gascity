@@ -52,6 +52,7 @@ func writePruneProvenance(t *testing.T, gitDir, content string) {
 		t.Fatalf("write managed worktree provenance: %v", err)
 	}
 }
+
 func (f *fakeGitProbe) HasUncommittedOrIgnoredWork() bool { return f.hasUncommitted || f.hasIgnored }
 
 // WorkingTreeStatus mirrors the boolean fixture fields. The ignored root names
