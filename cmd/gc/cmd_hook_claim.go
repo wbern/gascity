@@ -28,6 +28,7 @@ import (
 	"github.com/gastownhall/gascity/internal/molecule"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/pathutil"
+	"github.com/gastownhall/gascity/internal/rollout/gate"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/storeref"
@@ -248,6 +249,12 @@ type hookClaimOptions struct {
 	// built for subprocesses, and its inherited-secret filter drops
 	// GC_INSTANCE_TOKEN.
 	StartedFence hookStartedFence
+	// FencedSession is the session row already verified by fenceHookClaimSession
+	// in this invocation's pre-query phase (nil for tokenless runtimes or when
+	// the pre-query fence failed open). When non-nil, pre-query DrainPending and
+	// ResolveSessionWorkDir reuse it instead of issuing duplicate session-store
+	// reads. Post-CAS fencing still performs a fresh read.
+	FencedSession *session.Info
 	// PoolSeat is where the controller placed this pool seat, read off the
 	// session row the claim fence verified (hookClaimPoolSeatFor). It is the
 	// zero value for a named, manual or session-less claimant and whenever the
@@ -446,6 +453,15 @@ type hookClaimOps struct {
 	// its result is written. Nil — the default — announces nothing; only
 	// claimHookWork installs it. Best-effort.
 	AnnounceBeadEvents func()
+
+	// Per-phase workflow-root memos (C4): preCASRoots shares root reads
+	// between InputVerdict and pre-CAS hookClaimWorkflowStop; postCASRoots
+	// shares the fresh post-CAS root read between post-CAS
+	// hookClaimWorkflowStop and default EmitExecutionStepStarted.
+	preCASRoots                     *hookRootMemo
+	postCASRoots                    *hookRootMemo
+	defaultEmitExecutionStepStarted bool
+	cityRecorder                    func() events.Recorder
 }
 
 type (
@@ -612,7 +628,11 @@ func tryHookClaim(workQuery, dir string, opts *hookClaimOptions, ops *hookClaimO
 	// both already reports stale_session from F-A, which classifies `draining`
 	// through the default arm of hookClaimSessionEligibility; here F-D is
 	// redundant defense in depth.
-	if sessionID := hookClaimSessionID(opts.Env); sessionID != "" {
+	// Pre-query F-D check: when opts.FencedSession != nil, fenceHookClaimSession
+	// already verified this token-fenced session row is neither draining nor
+	// closed in this pre-query phase, so re-reading it here is redundant.
+	// Tokenless runtimes (opts.FencedSession == nil) still probe DrainPending.
+	if sessionID := hookClaimSessionID(opts.Env); sessionID != "" && opts.FencedSession == nil {
 		pending, err := ops.DrainPending(sessionID)
 		switch {
 		case hookDrainProbeFailsClosed(err):
@@ -769,7 +789,13 @@ func (ops *hookClaimOps) applyDefaults() {
 		ops.DrainPending = hookSessionDrainPending
 	}
 	if ops.InputVerdict == nil {
-		ops.InputVerdict = hookInputDoneWithBdStore
+		ops.InputVerdict = func(ctx context.Context, dir string, env []string, candidate beads.Bead, identityCandidates []string, prove workflowInputAbsenceProver) (workflowInputVerdict, error) {
+			store := beads.Store(hookClaimBdStoreContext(ctx, dir, env, ""))
+			if ops.preCASRoots != nil {
+				store = ops.preCASRoots.wrap(dir, store)
+			}
+			return workflowInputDone(ctx, beads.WorkStore{Store: store}, candidate, identityCandidates, prove)
+		}
 	}
 	if ops.RetireWorkflow == nil {
 		ops.RetireWorkflow = hookRetireWorkflowWithBdStore
@@ -809,6 +835,7 @@ func (ops *hookClaimOps) applyDefaults() {
 	}
 	if ops.EmitExecutionStepStarted == nil {
 		ops.EmitExecutionStepStarted = hookEmitExecutionStepStarted
+		ops.defaultEmitExecutionStepStarted = true
 	}
 	if ops.Release == nil {
 		ops.Release = hookClaimReleaseWithBdStore
@@ -854,6 +881,12 @@ func (ops *hookClaimOps) applyDefaults() {
 	}
 	if ops.Sleep == nil {
 		ops.Sleep = time.Sleep
+	}
+	if ops.preCASRoots == nil {
+		ops.preCASRoots = newHookRootMemo()
+	}
+	if ops.postCASRoots == nil {
+		ops.postCASRoots = newHookRootMemo()
 	}
 	// Stamped once per invocation and never refreshed: every federated leg the
 	// claim loop tries shares the window the FIRST one opened, which is what
@@ -1054,7 +1087,7 @@ func claimFirstReadyHookAssignment(candidates []beads.Bead, opts hookClaimOption
 		// or alias; bd's idempotent --claim path requires the actor to match the
 		// existing assignee exactly.
 		claimActor := strings.TrimSpace(candidate.Assignee)
-		if hookClaimWorkflowStop(ctx, candidate, claimActor, opts, ops, dir, stderr) {
+		if hookClaimWorkflowStopWithMemo(ctx, candidate, claimActor, opts, ops, dir, ops.preCASRoots, stderr) {
 			continue
 		}
 		claimed, ok, err := ops.Claim(ctx, dir, opts.Env, candidate.ID, claimActor)
@@ -1134,7 +1167,7 @@ func claimFirstReadyHookAssignment(candidates []beads.Bead, opts hookClaimOption
 		// The race window: the workflow can stop between the pre-claim check
 		// and the CAS landing. Re-check the claim just won rather than hand the
 		// worker a step under a root that settled in between.
-		if hookClaimWorkflowStop(ctx, claimed, claimed.Assignee, opts, ops, dir, stderr) {
+		if hookClaimWorkflowStopWithMemo(ctx, claimed, claimed.Assignee, opts, ops, dir, ops.postCASRoots, stderr) {
 			continue
 		}
 		result := hookClaimJSONResult{
@@ -1248,7 +1281,7 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 		// only link to its root is a non-blocking tracks edge, so a step under a
 		// failed or canceled root stays ready. This gate is what keeps it from
 		// minting a new obligation.
-		if hookClaimWorkflowStop(ctx, candidate, opts.Assignee, opts, ops, dir, stderr) {
+		if hookClaimWorkflowStopWithMemo(ctx, candidate, opts.Assignee, opts, ops, dir, ops.preCASRoots, stderr) {
 			continue
 		}
 		claimed, ok, err := ops.Claim(ctx, dir, opts.Env, candidate.ID, opts.Assignee)
@@ -1308,7 +1341,7 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 		}
 		claimed = mergeHookClaimCandidateMetadata(candidate, claimed)
 		// Re-check across the CAS, as the ready tier does.
-		if hookClaimWorkflowStop(ctx, claimed, claimed.Assignee, opts, ops, dir, stderr) {
+		if hookClaimWorkflowStopWithMemo(ctx, claimed, claimed.Assignee, opts, ops, dir, ops.postCASRoots, stderr) {
 			continue
 		}
 		result := hookClaimJSONResult{
@@ -1715,10 +1748,17 @@ func hookClaimWorkflowLinked(candidate beads.Bead) bool {
 // that follows runs against the same store. A failed close still withholds the
 // bead; it stays visible to the next poll, which re-runs this gate.
 func hookClaimWorkflowStop(ctx context.Context, candidate beads.Bead, actor string, opts hookClaimOptions, ops hookClaimOps, dir string, stderr io.Writer) bool {
+	return hookClaimWorkflowStopWithMemo(ctx, candidate, actor, opts, ops, dir, nil, stderr)
+}
+
+func hookClaimWorkflowStopWithMemo(ctx context.Context, candidate beads.Bead, actor string, opts hookClaimOptions, ops hookClaimOps, dir string, memo *hookRootMemo, stderr io.Writer) bool {
 	if !hookClaimWorkflowLinked(candidate) || ops.WorkflowStore == nil {
 		return false
 	}
 	store := ops.WorkflowStore(ctx, dir, opts.Env, candidate.ID, actor)
+	if memo != nil {
+		store = memo.wrap(dir, store)
+	}
 	// store may hold a graph or a v1 work molecule: a relabel until the T7 Molecule intent (typed-store T5a).
 	stop, err := molecule.WorkflowStopReason(beads.GraphMolecule(beads.GraphStore{Store: store}), candidate)
 	if err != nil {
@@ -1752,7 +1792,7 @@ func hookClaimStoppedAdoption(bead beads.Bead, canonicalAssignee string, opts ho
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hookClaimMutationTimeout)
 	defer cancel()
-	return hookClaimWorkflowStop(ctx, bead, actor, opts, ops, dir, stderr)
+	return hookClaimWorkflowStopWithMemo(ctx, bead, actor, opts, ops, dir, ops.postCASRoots, stderr)
 }
 
 // reportHookClaimRejected publishes a bead.claim_rejected event (ADR-0009) when a
@@ -2118,7 +2158,7 @@ func writeHookClaimWorkResultForBead(result hookClaimJSONResult, bead beads.Bead
 		return writeHookClaimDrain(hookClaimLabel, hookClaimReasonStaleSession, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(ops.DrainAck), stdout, stderr)
 	}
 	if stamped && hookClaimLifecycleCandidate(durable, opts) {
-		ops.EmitExecutionStepStarted(durable, dir, opts.Env, opts.Assignee)
+		emitHookClaimExecutionStepStarted(ops, durable, dir, opts.Env, opts.Assignee)
 	}
 	stampHookSessionCurrentClaim(bead, opts, ops, stderr)
 	publishHookClaimRunMap(bead, opts, ops, stderr)
@@ -3040,14 +3080,15 @@ const hookSkipDoneWorkflowCloseReason = "hook --claim: input convoy work already
 // hookInputDoneWithBdStore is the default InputVerdict seam: workflowInputDone
 // over the bd store at dir.
 func hookInputDoneWithBdStore(ctx context.Context, dir string, env []string, candidate beads.Bead, identityCandidates []string, prove workflowInputAbsenceProver) (workflowInputVerdict, error) {
-	return workflowInputDone(ctx, beads.WorkStore{Store: hookClaimBdStoreContext(ctx, dir, env, "")}, candidate, identityCandidates, prove)
+	return workflowInputDone(ctx, beads.WorkStore{Store: hookClaimReadStoreContext(ctx, dir, env, "")}, candidate, identityCandidates, prove)
 }
 
 func hookClaimWithBdStore(ctx context.Context, dir string, env []string, beadID, assignee string) (beads.Bead, bool, error) {
-	store := hookClaimBdStoreContext(ctx, dir, env, assignee)
+	claimStore := hookClaimBdStoreContext(ctx, dir, env, assignee)
+	readStore := hookClaimReadStoreContext(ctx, dir, env, assignee)
 	return hookClaimThroughStore(beadID, assignee,
-		func() (beads.Bead, bool, error) { return store.Claim(beadID) },
-		store.Get)
+		func() (beads.Bead, bool, error) { return claimStore.Claim(beadID) },
+		readStore.Get)
 }
 
 // hookClaimReclaimWithBdStore attempts a scoped stale-lease reclaim (ga-7rj87d
@@ -3118,7 +3159,7 @@ func hookClaimThroughStore(beadID, assignee string, claim func() (beads.Bead, bo
 // missing bead is reported as found=false rather than an error, so the
 // trigger-claim path can drain on a vanished trigger instead of failing.
 func hookResolveBeadWithBdStore(ctx context.Context, dir string, env []string, beadID string) (beads.Bead, bool, error) {
-	store := hookClaimBdStoreContext(ctx, dir, env, "")
+	store := hookClaimReadStoreContext(ctx, dir, env, "")
 	bead, err := store.Get(beadID)
 	if err != nil {
 		if errors.Is(err, beads.ErrNotFound) {
@@ -3265,8 +3306,14 @@ func hookClaimIdentityPatch(bead beads.Bead, opts hookClaimOptions, ops hookClai
 	// bead to its missing-key error. A bead carrying some but not all of the eight
 	// ownership keys would go from spawning unmanaged to being starved outright.
 	if hookClaimRecordsNoWorkDir(bead) && sessionID != "" && !isControl &&
-		hookClaimWorktreeEvidenceIsWholeOrAbsent(bead) && ops.ResolveSessionWorkDir != nil {
-		if sessionDir := strings.TrimSpace(ops.ResolveSessionWorkDir(sessionID)); sessionDir != "" {
+		hookClaimWorktreeEvidenceIsWholeOrAbsent(bead) {
+		sessionDir := ""
+		if opts.FencedSession != nil {
+			sessionDir = strings.TrimSpace(sessionStampableWorkDir(*opts.FencedSession))
+		} else if ops.ResolveSessionWorkDir != nil {
+			sessionDir = strings.TrimSpace(ops.ResolveSessionWorkDir(sessionID))
+		}
+		if sessionDir != "" {
 			if tree, admitted := storeHead.Admit(sessionDir); admitted {
 				patch[beadmeta.WorkDirMetadataKey] = sessionDir
 				trees = []hookClaimWorkTree{tree}
@@ -3928,11 +3975,11 @@ func hookStampWorkMetaWithBdStore(_ context.Context, dir string, env []string, b
 }
 
 func hookWorkflowStoreWithBdStore(ctx context.Context, dir string, env []string, _, actor string) beads.Store {
-	return hookClaimBdStoreContext(ctx, dir, env, actor)
+	return hookClaimReadStoreContext(ctx, dir, env, actor)
 }
 
 func hookReadClaimedBeadWithBdStore(_ context.Context, dir string, env []string, beadID, assignee string) (beads.Bead, error) {
-	return hookClaimBdStore(dir, env, assignee).Get(beadID)
+	return hookClaimReadStoreContext(context.Background(), dir, env, assignee).Get(beadID)
 }
 
 // hookConfirmBeadBlockedWithBdStore is the production ConfirmBlocked seam. It
@@ -3940,11 +3987,109 @@ func hookReadClaimedBeadWithBdStore(_ context.Context, dir string, env []string,
 // is already written, so its dependency walk must never outlive the deadline that
 // caller set.
 func hookConfirmBeadBlockedWithBdStore(ctx context.Context, dir string, env []string, beadID, assignee string) (bool, error) {
-	return beadHasUnmetPlainBlocksDep(hookClaimBdStoreContext(ctx, dir, env, assignee), beadID)
+	return beadHasUnmetPlainBlocksDep(hookClaimReadStoreContext(ctx, dir, env, assignee), beadID)
 }
 
 func hookEmitExecutionStepStarted(step beads.Bead, dir string, env []string, assignee string) {
 	emitExecutionStepStarted(openCityRecorder(io.Discard), step, dir, env, assignee)
+}
+
+func emitHookClaimExecutionStepStarted(ops hookClaimOps, step beads.Bead, dir string, env []string, assignee string) {
+	if ops.defaultEmitExecutionStepStarted && ops.postCASRoots != nil {
+		rootID := strings.TrimSpace(step.Metadata[beadmeta.RootBeadIDMetadataKey])
+		if root, ok := ops.postCASRoots.get(dir, rootID); ok {
+			rec := openCityRecorder(io.Discard)
+			if ops.cityRecorder != nil {
+				rec = ops.cityRecorder()
+			}
+			emitExecutionStepStartedFromRoot(rec, root, step)
+			return
+		}
+	}
+	ops.EmitExecutionStepStarted(step, dir, env, assignee)
+}
+
+func emitExecutionStepStartedFromRoot(rec events.Recorder, root, step beads.Bead) {
+	if rec == nil {
+		return
+	}
+	if closer, ok := rec.(io.Closer); ok {
+		defer closer.Close() //nolint:errcheck // lifecycle events are best-effort
+	}
+	if ev, ok := executionevent.LifecycleEvent(events.ExecutionStepStarted, root, step, eventActor()); ok {
+		rec.Record(ev)
+	}
+}
+
+type hookRootMemoKey struct {
+	dir string
+	id  string
+}
+
+type hookRootMemo struct {
+	mu    sync.Mutex
+	roots map[hookRootMemoKey]beads.Bead
+}
+
+func newHookRootMemo() *hookRootMemo {
+	return &hookRootMemo{roots: make(map[hookRootMemoKey]beads.Bead)}
+}
+
+func (m *hookRootMemo) get(dir, id string) (beads.Bead, bool) {
+	if m == nil || id == "" {
+		return beads.Bead{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.roots[hookRootMemoKey{dir: dir, id: id}]
+	return b, ok
+}
+
+func (m *hookRootMemo) put(dir, id string, b beads.Bead) {
+	if m == nil || id == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.roots[hookRootMemoKey{dir: dir, id: id}] = b
+}
+
+func (m *hookRootMemo) clear() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.roots)
+}
+
+func (m *hookRootMemo) wrap(dir string, store beads.Store) beads.Store {
+	if m == nil || store == nil {
+		return store
+	}
+	return &hookRootMemoStore{Store: store, dir: dir, memo: m}
+}
+
+type hookRootMemoStore struct {
+	beads.Store
+	dir  string
+	memo *hookRootMemo
+}
+
+func (s *hookRootMemoStore) Get(id string) (beads.Bead, error) {
+	if b, ok := s.memo.get(s.dir, id); ok {
+		return b, nil
+	}
+	b, err := s.Store.Get(id)
+	if err == nil {
+		s.memo.put(s.dir, id, b)
+	}
+	return b, err
+}
+
+func (s *hookRootMemoStore) CloseAll(ids []string, metadata map[string]string) (int, error) {
+	s.memo.clear()
+	return s.Store.CloseAll(ids, metadata)
 }
 
 // emitExecutionStepStarted is hookEmitExecutionStepStarted recording to rec,
@@ -4946,6 +5091,42 @@ func hookClaimBdStoreContext(ctx context.Context, dir string, env []string, acto
 		opts = append(opts, beads.WithBdStoreAllowUnboundedReads())
 	}
 	return beads.NewBdStore(dir, hookClaimCommandRunnerWithEnvContext(ctx, envMap), opts...)
+}
+
+var openHookClaimReadStore = func(dir string) (beads.StoreOpenResult, error) {
+	return openStoreResultAtForCityScoped(dir, "", nil, gate.ModeUnset, false, false, false, false, nil)
+}
+
+func hookClaimProxiedNativeReadEnabled() bool {
+	if v := strings.TrimSpace(os.Getenv("GC_BEADS_FORCE_FALLBACK")); v == "1" || strings.EqualFold(v, "true") {
+		return false
+	}
+	v := strings.TrimSpace(os.Getenv("GC_BEADS_PROXIED_NATIVE"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// hookClaimReadStoreContext routes read-only claim-path operations through
+// OpenStoreAtForCity when GC_BEADS_PROXIED_NATIVE is enabled, so one
+// `gc hook --claim` invocation reuses a single pooled ProxiedStore read handle
+// (via invocationStoreMemo) instead of forking cold `bd` subprocesses per read.
+// Writes always stay on hookClaimBdStoreContext; demotions, env-redirected
+// targets, and flag-off runs fall back to hookClaimBdStoreContext unchanged.
+func hookClaimReadStoreContext(ctx context.Context, dir string, env []string, actor string) beads.Store {
+	if dir != "" && hookClaimProxiedNativeReadEnabled() {
+		envMap := hookClaimEnvMap(env, dir, actor)
+		gcBeads := strings.TrimSpace(envMap["GC_BEADS"])
+		beadsDir := strings.TrimSpace(envMap["BEADS_DIR"])
+		defaultBeadsDir := filepath.Join(dir, ".beads")
+		if !strings.HasPrefix(gcBeads, "exec:") && (beadsDir == "" || pathutil.SamePath(beadsDir, defaultBeadsDir)) {
+			if result, err := openHookClaimReadStore(dir); err == nil && result.Store != nil {
+				if result.Diagnostic.NativeStoreEligible {
+					return result.Store
+				}
+				closeBeadStoreHandle(result.Store)
+			}
+		}
+	}
+	return hookClaimBdStoreContext(ctx, dir, env, actor)
 }
 
 // hookClaimEnvMap projects the query environment into the exact environment the

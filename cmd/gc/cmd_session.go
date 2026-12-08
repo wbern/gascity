@@ -1072,12 +1072,14 @@ func sortSessionsCreatedDesc(sessions []session.Info) {
 }
 
 // doSessionListFallback is the direct-bd path for "gc session list".
+var openSessionListStore = openCityStore
+
 func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, stdout, stderr io.Writer) int {
 	storeStderr := stderr
 	if jsonOutput {
 		storeStderr = io.Discard
 	}
-	store, code := openCityStore(storeStderr, "gc session list")
+	store, code := openSessionListStore(storeStderr, "gc session list")
 	if store == nil {
 		if jsonOutput {
 			return writeJSONError(stdout, stderr, "store_open_failed", "gc session list: opening bead store failed", code)
@@ -1109,14 +1111,27 @@ func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, 
 		}()
 	}
 
-	// One union scan feeds the whole command: the provider snapshot, the typed
-	// session list, and the raw-bead index the reason projection still reads.
-	// loadSessionBeadSnapshot routes the type+label union through the session
-	// snapshot loader (front-door migration keeps ListAllSessionBeads out of the
-	// CLI); it loads unsorted, so restore the created-desc order below.
-	sessionBeads, err := loadSessionBeadSnapshot(sessStore)
-	if err != nil {
-		return writeSessionListReadFailure(fmt.Sprintf("gc session list: listing sessions: %v", err), jsonOutput, stdout, stderr)
+	// When closed history is requested (--state all / --state closed), read
+	// the inclusive history ONCE and derive the open snapshot from its non-closed
+	// rows instead of scanning open sessions first and then scanning full
+	// history again. Otherwise load only open sessions via loadSessionBeadSnapshot.
+	var (
+		sessionBeads *sessionBeadSnapshot
+		infos        []session.Info
+		loadErr      error
+	)
+	if session.StateFilterIncludesClosed(stateFilter) {
+		infos, loadErr = listSessionHistory(sessionFrontDoor(sessStore))
+		if loadErr != nil {
+			return writeSessionListReadFailure(fmt.Sprintf("gc session list: listing sessions including closed history: %v", loadErr), jsonOutput, stdout, stderr)
+		}
+		sessionBeads = newSessionBeadSnapshotFromInfos(infos)
+	} else {
+		sessionBeads, loadErr = loadSessionBeadSnapshot(sessStore)
+		if loadErr != nil {
+			return writeSessionListReadFailure(fmt.Sprintf("gc session list: listing sessions: %v", loadErr), jsonOutput, stdout, stderr)
+		}
+		infos = sessionBeads.OpenInfos()
 	}
 
 	sp, err := withSessionProviderConstructionContext(
@@ -1137,10 +1152,6 @@ func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, 
 		}
 		fmt.Fprintf(stderr, "gc session list: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
-	}
-	infos, err := sessionListInfos(sessionFrontDoor(sessStore), sessionBeads, stateFilter)
-	if err != nil {
-		return writeSessionListReadFailure(fmt.Sprintf("gc session list: %v", err), jsonOutput, stdout, stderr)
 	}
 	sessions := catalog.ListFromInfos(infos, stateFilter, templateFilter)
 	sortSessionsCreatedDesc(sessions)
@@ -1190,22 +1201,6 @@ func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, 
 	}
 	_ = w.Flush() //nolint:errcheck // best-effort stdout
 	return 0
-}
-
-// sessionListInfos returns the sessions the local read lists before
-// filtering: the open snapshot, or, when the state filter asks for closed
-// sessions (session.StateFilterIncludesClosed), the full history including
-// closed beads (listSessionHistory), read once for this call. A partial read
-// is an error.
-func sessionListInfos(front *session.Store, snapshot *sessionBeadSnapshot, stateFilter string) ([]session.Info, error) {
-	if !session.StateFilterIncludesClosed(stateFilter) {
-		return snapshot.OpenInfos(), nil
-	}
-	infos, err := listSessionHistory(front)
-	if err != nil {
-		return nil, fmt.Errorf("listing sessions including closed history: %w", err)
-	}
-	return infos, nil
 }
 
 // listSessionHistory lists every session, closed ones included, newest
