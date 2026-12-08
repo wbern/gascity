@@ -669,6 +669,17 @@ func executableWorkflowTopologyJQ() string {
 	return `select(` + strings.Join(clauses, ` and `) + `)`
 }
 
+// WorkQueryTargets returns the positional route targets the default work query
+// bakes in after `--`: target is $1, the pool-demand target (PoolName for a
+// pool slot, else the qualified name), and legacyTarget is $2, the legacy
+// workflow-control route of a control dispatcher, empty for every other
+// agent. In-process readers of the default work query take both from here so
+// they probe exactly the routes the shell form probes.
+func (a *Agent) WorkQueryTargets() (target, legacyTarget string) {
+	target = a.poolDemandTarget()
+	return target, legacyWorkflowControlQualifiedName(target)
+}
+
 func (a *Agent) poolDemandTarget() string {
 	target := a.QualifiedName()
 	if a.PoolName != "" {
