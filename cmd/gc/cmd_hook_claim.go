@@ -1167,7 +1167,7 @@ func claimFirstReadyHookAssignment(candidates []beads.Bead, opts hookClaimOption
 		// The race window: the workflow can stop between the pre-claim check
 		// and the CAS landing. Re-check the claim just won rather than hand the
 		// worker a step under a root that settled in between.
-		if hookClaimWorkflowStopWithMemo(ctx, claimed, claimed.Assignee, opts, ops, dir, ops.postCASRoots, stderr) {
+		if hookClaimWorkflowStopWithMemo(hookClaimWithFreshReads(ctx), claimed, claimed.Assignee, opts, ops, dir, ops.postCASRoots, stderr) {
 			continue
 		}
 		result := hookClaimJSONResult{
@@ -1341,7 +1341,7 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 		}
 		claimed = mergeHookClaimCandidateMetadata(candidate, claimed)
 		// Re-check across the CAS, as the ready tier does.
-		if hookClaimWorkflowStopWithMemo(ctx, claimed, claimed.Assignee, opts, ops, dir, ops.postCASRoots, stderr) {
+		if hookClaimWorkflowStopWithMemo(hookClaimWithFreshReads(ctx), claimed, claimed.Assignee, opts, ops, dir, ops.postCASRoots, stderr) {
 			continue
 		}
 		result := hookClaimJSONResult{
@@ -1792,7 +1792,7 @@ func hookClaimStoppedAdoption(bead beads.Bead, canonicalAssignee string, opts ho
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hookClaimMutationTimeout)
 	defer cancel()
-	return hookClaimWorkflowStopWithMemo(ctx, bead, actor, opts, ops, dir, ops.postCASRoots, stderr)
+	return hookClaimWorkflowStopWithMemo(hookClaimWithFreshReads(ctx), bead, actor, opts, ops, dir, ops.postCASRoots, stderr)
 }
 
 // reportHookClaimRejected publishes a bead.claim_rejected event (ADR-0009) when a
@@ -3083,12 +3083,14 @@ func hookInputDoneWithBdStore(ctx context.Context, dir string, env []string, can
 	return workflowInputDone(ctx, beads.WorkStore{Store: hookClaimReadStoreContext(ctx, dir, env, "")}, candidate, identityCandidates, prove)
 }
 
+// hookClaimWithBdStore runs the claim CAS on the bd store and reads it back
+// from that same store: the readback decides whether the claim landed, so it
+// must see the write the CAS just made, never a proxied read that may not have.
 func hookClaimWithBdStore(ctx context.Context, dir string, env []string, beadID, assignee string) (beads.Bead, bool, error) {
-	claimStore := hookClaimBdStoreContext(ctx, dir, env, assignee)
-	readStore := hookClaimReadStoreContext(ctx, dir, env, assignee)
+	store := hookClaimBdStoreContext(ctx, dir, env, assignee)
 	return hookClaimThroughStore(beadID, assignee,
-		func() (beads.Bead, bool, error) { return claimStore.Claim(beadID) },
-		readStore.Get)
+		func() (beads.Bead, bool, error) { return store.Claim(beadID) },
+		store.Get)
 }
 
 // hookClaimReclaimWithBdStore attempts a scoped stale-lease reclaim (ga-7rj87d
@@ -3974,12 +3976,37 @@ func hookStampWorkMetaWithBdStore(_ context.Context, dir string, env []string, b
 	return store.Update(beadID, beads.UpdateOpts{Metadata: patch})
 }
 
+// hookWorkflowStoreWithBdStore is the production WorkflowStore seam. Every
+// write through it — the stop gate's CloseAll above all — runs on the bd store
+// bound to ctx and to actor (BEADS_ACTOR, which bd's assignee fence checks).
+// Only the ancestry reads (Get) may use the proxied-native read handle, and not
+// under a ctx marked by hookClaimWithFreshReads.
 func hookWorkflowStoreWithBdStore(ctx context.Context, dir string, env []string, _, actor string) beads.Store {
-	return hookClaimReadStoreContext(ctx, dir, env, actor)
+	write := hookClaimBdStoreContext(ctx, dir, env, actor)
+	read := hookClaimReadStoreContext(ctx, dir, env, actor)
+	if _, isBd := read.(*beads.BdStore); isBd {
+		return write
+	}
+	return &hookClaimWorkflowSplitStore{BdStore: write, reads: read}
 }
 
+// hookClaimWorkflowSplitStore is the bd write store with its Get answered by
+// the proxied read handle. Every other method, writes included, is the bd
+// store's own.
+type hookClaimWorkflowSplitStore struct {
+	*beads.BdStore
+	reads beads.Store
+}
+
+// Get reads one bead through the proxied read handle.
+func (s *hookClaimWorkflowSplitStore) Get(id string) (beads.Bead, error) {
+	return s.reads.Get(id)
+}
+
+// hookReadClaimedBeadWithBdStore is the ReadWorkMeta seam: the authoritative
+// readback after the claim-time stamp, so it reads the bd store the stamp wrote.
 func hookReadClaimedBeadWithBdStore(_ context.Context, dir string, env []string, beadID, assignee string) (beads.Bead, error) {
-	return hookClaimReadStoreContext(context.Background(), dir, env, assignee).Get(beadID)
+	return hookClaimBdStore(dir, env, assignee).Get(beadID)
 }
 
 // hookConfirmBeadBlockedWithBdStore is the production ConfirmBlocked seam. It
@@ -3987,7 +4014,7 @@ func hookReadClaimedBeadWithBdStore(_ context.Context, dir string, env []string,
 // is already written, so its dependency walk must never outlive the deadline that
 // caller set.
 func hookConfirmBeadBlockedWithBdStore(ctx context.Context, dir string, env []string, beadID, assignee string) (bool, error) {
-	return beadHasUnmetPlainBlocksDep(hookClaimReadStoreContext(ctx, dir, env, assignee), beadID)
+	return beadHasUnmetPlainBlocksDep(hookClaimBdStoreContext(ctx, dir, env, assignee), beadID)
 }
 
 func hookEmitExecutionStepStarted(step beads.Bead, dir string, env []string, assignee string) {
@@ -5097,7 +5124,31 @@ var openHookClaimReadStore = func(dir string) (beads.StoreOpenResult, error) {
 	return openStoreResultAtForCityScoped(dir, "", nil, gate.ModeUnset, false, false, false, false, nil)
 }
 
-func hookClaimProxiedNativeReadEnabled() bool {
+type hookClaimFreshReadsKey struct{}
+
+// hookClaimWithFreshReads marks ctx so the claim-path read seams read through
+// the bd store instead of the proxied-native read handle. The reads after a
+// claim CAS take it: they decide whether a claim just made may be handed out,
+// so they must see every write that landed before them.
+func hookClaimWithFreshReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hookClaimFreshReadsKey{}, true)
+}
+
+// hookClaimFreshReads reports whether ctx was marked by hookClaimWithFreshReads.
+func hookClaimFreshReads(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	fresh, _ := ctx.Value(hookClaimFreshReadsKey{}).(bool)
+	return fresh
+}
+
+// hookClaimProxiedNativeReadEnabled reports whether claim-path reads may use
+// the pooled proxied-native read handle. A variable so tests choose the lane
+// without mutating the process environment.
+var hookClaimProxiedNativeReadEnabled = hookClaimProxiedNativeReadEnabledFromEnv
+
+func hookClaimProxiedNativeReadEnabledFromEnv() bool {
 	if v := strings.TrimSpace(os.Getenv("GC_BEADS_FORCE_FALLBACK")); v == "1" || strings.EqualFold(v, "true") {
 		return false
 	}
@@ -5111,8 +5162,10 @@ func hookClaimProxiedNativeReadEnabled() bool {
 // (via invocationStoreMemo) instead of forking cold `bd` subprocesses per read.
 // Writes always stay on hookClaimBdStoreContext; demotions, env-redirected
 // targets, and flag-off runs fall back to hookClaimBdStoreContext unchanged.
+//
+// A ctx marked by hookClaimWithFreshReads always gets the bd store.
 func hookClaimReadStoreContext(ctx context.Context, dir string, env []string, actor string) beads.Store {
-	if dir != "" && hookClaimProxiedNativeReadEnabled() {
+	if dir != "" && !hookClaimFreshReads(ctx) && hookClaimProxiedNativeReadEnabled() {
 		envMap := hookClaimEnvMap(env, dir, actor)
 		gcBeads := strings.TrimSpace(envMap["GC_BEADS"])
 		beadsDir := strings.TrimSpace(envMap["BEADS_DIR"])
