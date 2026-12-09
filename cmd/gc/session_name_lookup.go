@@ -995,32 +995,30 @@ func findSessionNameByTemplate(store beads.Store, template string) string {
 	if store == nil || template == "" {
 		return ""
 	}
-	if sn := findSessionNameByMetadata(store, "agent_name", template, true); sn != "" {
-		return sn
-	}
-	if sn := findSessionNameByAgentLabel(store, template); sn != "" {
-		return sn
-	}
-	if sn := findSessionNameByMetadata(store, "template", template, false); sn != "" {
-		return sn
-	}
-	return findSessionNameByMetadata(store, "common_name", template, false)
-}
-
-func findSessionNameByAgentLabel(store beads.Store, template string) string {
-	items, err := store.List(beads.ListQuery{Label: "agent:" + template})
+	// One read of the open session beads serves all four lookups below; each
+	// used to be its own store.List (three of them full metadata scans).
+	idx, err := sessionpkg.LoadSessionCandidateIndex(beads.SessionStore{Store: store}, false)
 	if err != nil {
 		return ""
 	}
-	return chooseSessionNameForTemplate(store, items, true, "", "", template)
+	if sn := findSessionNameByMetadata(store, idx, "agent_name", template, true); sn != "" {
+		return sn
+	}
+	if sn := findSessionNameByAgentLabel(store, idx, template); sn != "" {
+		return sn
+	}
+	if sn := findSessionNameByMetadata(store, idx, "template", template, false); sn != "" {
+		return sn
+	}
+	return findSessionNameByMetadata(store, idx, "common_name", template, false)
 }
 
-func findSessionNameByMetadata(store beads.Store, key, value string, agentNameMatch bool) string {
-	items, err := sessionpkg.ExactMetadataSessionCandidates(beads.SessionStore{Store: store}, false, map[string]string{key: value})
-	if err != nil {
-		return ""
-	}
-	return chooseSessionNameForTemplate(store, items, agentNameMatch, key, value, value)
+func findSessionNameByAgentLabel(store beads.Store, idx *sessionpkg.SessionCandidateIndex, template string) string {
+	return chooseSessionNameForTemplate(store, idx.WithLabel("agent:"+template), true, "", "", template)
+}
+
+func findSessionNameByMetadata(store beads.Store, idx *sessionpkg.SessionCandidateIndex, key, value string, agentNameMatch bool) string {
+	return chooseSessionNameForTemplate(store, idx.Exact(map[string]string{key: value}), agentNameMatch, key, value, value)
 }
 
 func chooseSessionNameForTemplate(store beads.Store, items []beads.Bead, agentNameMatch bool, key, value, queryTemplate string) string {
