@@ -1,9 +1,10 @@
 package main
 
 import (
+	"testing"
+
 	"github.com/gastownhall/gascity/internal/config"
 	sessionpkg "github.com/gastownhall/gascity/internal/session"
-	"testing"
 )
 
 // provider_kind is the builtin family only for a custom provider built on a

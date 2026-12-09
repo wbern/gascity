@@ -383,14 +383,12 @@ func sessionListHostedBy(t *testing.T, c *api.Client) {
 	apiRouteSupervisorGrantsHook = func() bool { return false }
 }
 
-// runSessionListCLIExit runs `gc session list` like runSessionListCLI but
-// returns the exit code instead of failing on a non-zero one.
-func runSessionListCLIExit(t *testing.T, cityPath string, noAPI bool, args ...string) (int, string, string) {
+// runSessionListCLIExit runs `gc session list` with the API route enabled
+// (GC_NO_API cleared) like runSessionListCLI, but returns the exit code
+// instead of failing on a non-zero one.
+func runSessionListCLIExit(t *testing.T, cityPath string, args ...string) (int, string, string) {
 	t.Helper()
 	t.Setenv("GC_NO_API", "")
-	if noAPI {
-		t.Setenv("GC_NO_API", "1")
-	}
 	clearBuiltinImportWarningCache()
 	full := append([]string{"--city", cityPath, "session", "list"}, args...)
 	var stdout, stderr bytes.Buffer
@@ -492,7 +490,7 @@ func TestSessionListAPIRouteRefusesAPartialAnswer(t *testing.T) {
 		if jsonOut {
 			args = append(args, "--json")
 		}
-		code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, false, args...)
+		code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, args...)
 		return result{code, stdout, stderr}
 	}
 	for _, lane := range []string{"supervisor-hosted", "remote"} {
@@ -573,7 +571,7 @@ func TestSessionListClosedHistoryReadFailureFailsTheList(t *testing.T) {
 	} {
 		listSessionHistory = tc.read
 		t.Run(tc.name+"/json", func(t *testing.T) {
-			code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, false, "--state", "all", "--json")
+			code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, "--state", "all", "--json")
 			if code != 1 {
 				t.Fatalf("exit = %d, want 1; stdout %q stderr %q", code, stdout, stderr)
 			}
@@ -593,7 +591,7 @@ func TestSessionListClosedHistoryReadFailureFailsTheList(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+"/text", func(t *testing.T) {
-			code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, false, "--state", "all")
+			code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, "--state", "all")
 			if code != 1 {
 				t.Fatalf("exit = %d, want 1; stdout %q stderr %q", code, stdout, stderr)
 			}
@@ -845,5 +843,229 @@ func TestSessionListTextRouteEquivalence(t *testing.T) {
 	mu.Unlock()
 	if len(jsonQueries) == 0 || slices.ContainsFunc(jsonQueries, func(q string) bool { return q != "" }) {
 		t.Errorf("--json wake_reasons queries = %q, want none", jsonQueries)
+	}
+}
+
+// sessionListQueryLog records the List queries that reach the stores a
+// command opens (through sessionListFallbackCountingStore), and can fail them.
+type sessionListQueryLog struct {
+	mu      sync.Mutex
+	queries []beads.ListQuery
+	listErr error
+}
+
+func (l *sessionListQueryLog) sessionListQueries() []beads.ListQuery {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []beads.ListQuery
+	for _, q := range l.queries {
+		if q.Type == session.BeadType || q.Label == session.LabelSession {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+func (l *sessionListQueryLog) resetQueries() {
+	l.mu.Lock()
+	l.queries = nil
+	l.mu.Unlock()
+}
+
+func (l *sessionListQueryLog) failLists(err error) {
+	l.mu.Lock()
+	l.listErr = err
+	l.mu.Unlock()
+}
+
+type sessionListFallbackCountingStore struct {
+	beads.Store
+	log *sessionListQueryLog
+}
+
+func (s *sessionListFallbackCountingStore) List(q beads.ListQuery) ([]beads.Bead, error) {
+	s.log.mu.Lock()
+	s.log.queries = append(s.log.queries, q)
+	errOverride := s.log.listErr
+	s.log.mu.Unlock()
+	if errOverride != nil {
+		return nil, errOverride
+	}
+	return s.Store.List(q)
+}
+
+// countSessionListQueries wraps every store the process opens (the
+// observeOpenedStore seam) so its List queries land in the returned log.
+func countSessionListQueries(t *testing.T) *sessionListQueryLog {
+	t.Helper()
+	log := &sessionListQueryLog{}
+	orig := observeOpenedStore
+	t.Cleanup(func() { observeOpenedStore = orig })
+	observeOpenedStore = func(_ string, store beads.Store) beads.Store {
+		return &sessionListFallbackCountingStore{Store: store, log: log}
+	}
+	return log
+}
+
+func TestSessionListClosedHistoryUsesSingleStoreScanAndPreservesParity(t *testing.T) {
+	clearInheritedCityRoutingEnv(t)
+	var ids sessionListEquivalenceSeed
+	var legacyTypeOnlyID, legacyLabelOnlyID string
+	h := newCharCity(t, charCityBasic+"\n[session]\nprovider = \"fake\"\n", func(t *testing.T, store beads.Store) {
+		ids = seedSessionListEquivalence(t, store)
+		// Legacy session A: canonical Type=session without gc:session label.
+		bTypeOnly, err := store.Create(beads.Bead{
+			Title:  "legacy-type-only",
+			Type:   session.BeadType,
+			Labels: nil,
+			Metadata: map[string]string{
+				"template":     "worker",
+				"session_name": "legacy-type-only",
+				"state":        "asleep",
+			},
+		})
+		if err != nil {
+			t.Fatalf("Create(legacy-type-only): %v", err)
+		}
+		legacyTypeOnlyID = bTypeOnly.ID
+		// Legacy session B: pre-migration empty Type with gc:session label
+		// (repairable session bead). MemStore defaults "" -> "task" on Create,
+		// so clear Type via Update to model a legacy empty-type bead.
+		bLabelOnly, err := store.Create(beads.Bead{
+			Title:  "legacy-label-only",
+			Type:   "task",
+			Labels: []string{session.LabelSession},
+			Metadata: map[string]string{
+				"template":     "worker",
+				"session_name": "legacy-label-only",
+				"state":        "active",
+			},
+		})
+		if err != nil {
+			t.Fatalf("Create(legacy-label-only): %v", err)
+		}
+		emptyType := ""
+		if err := store.Update(bLabelOnly.ID, beads.UpdateOpts{Type: &emptyType}); err != nil {
+			t.Fatalf("Update(legacy-label-only empty type): %v", err)
+		}
+		legacyLabelOnlyID = bLabelOnly.ID
+	})
+	fake, ok := h.cs.SessionProvider().(*runtime.Fake)
+	if !ok {
+		t.Fatalf("harness session provider is %T, want *runtime.Fake", h.cs.SessionProvider())
+	}
+	origBuild := buildSessionProviderByName
+	buildSessionProviderByName = func(*config.City, string, config.SessionConfig, string, string) (runtime.Provider, error) {
+		return fake, nil
+	}
+	t.Cleanup(func() { buildSessionProviderByName = origBuild })
+	// Only eq-active is genuinely live in the runtime; legacy-label-only and
+	// eq-stale have state=active in metadata but no running process.
+	if err := fake.Start(context.Background(), "eq-active", runtime.Config{}); err != nil {
+		t.Fatalf("fake.Start: %v", err)
+	}
+	fake.SetAttached("eq-active", true)
+
+	wrapper := countSessionListQueries(t)
+
+	// 1. --state all --json must issue ONLY 2 backing-store session List calls
+	//    (1 Type=session + 1 Label=gc:session, both IncludeClosed=true), never 4.
+	jsonAllOut, _ := runSessionListCLI(t, h.cityPath, false, "--state", "all", "--json")
+	qs := wrapper.sessionListQueries()
+	if len(qs) != 2 {
+		t.Fatalf("--state all --json session List count = %d, want 2 (queries=%+v)", len(qs), qs)
+	}
+	for i, q := range qs {
+		if !q.IncludeClosed {
+			t.Fatalf("query[%d] IncludeClosed = false, want true (%+v)", i, q)
+		}
+	}
+
+	// Verify open, closed, legacy, liveness, and created-desc order in JSON.
+	doc := decodeSessionListDoc(t, jsonAllOut)
+	rows := sessionListRows(t, doc)
+	byID := make(map[string]map[string]any, len(rows))
+	var gotOrder []string
+	for _, r := range rows {
+		id, _ := r["id"].(string)
+		byID[id] = r
+		gotOrder = append(gotOrder, id)
+	}
+	for _, wantID := range []string{ids.active, ids.suspended, ids.asleep, ids.closed, ids.stale, legacyTypeOnlyID, legacyLabelOnlyID} {
+		if _, ok := byID[wantID]; !ok {
+			t.Fatalf("missing session %q in --state all --json (got=%v)", wantID, gotOrder)
+		}
+	}
+	if byID[ids.active]["state"] != "active" || byID[ids.active]["attached"] != true {
+		t.Errorf("active row = %#v, want state=active attached=true", byID[ids.active])
+	}
+	if byID[ids.stale]["state"] != "asleep" {
+		t.Errorf("stale row = %#v, want state=asleep (runtime not running)", byID[ids.stale])
+	}
+	if byID[ids.closed]["state"] != "closed" {
+		t.Errorf("closed row = %#v, want state=closed", byID[ids.closed])
+	}
+	if byID[legacyTypeOnlyID]["state"] != "asleep" {
+		t.Errorf("legacyTypeOnly row = %#v, want state=asleep", byID[legacyTypeOnlyID])
+	}
+	if byID[legacyLabelOnlyID]["state"] != "asleep" {
+		t.Errorf("legacyLabelOnly row = %#v, want state=asleep (runtime not running)", byID[legacyLabelOnlyID])
+	}
+	// Newest-first (created-desc) order: legacyLabelOnlyID was created last.
+	if len(gotOrder) == 0 || gotOrder[0] != legacyLabelOnlyID {
+		t.Errorf("order = %v, want newest %q first", gotOrder, legacyLabelOnlyID)
+	}
+
+	// 2. --state all (text) must also issue ONLY 2 session List calls and match JSON rows/states/order.
+	wrapper.resetQueries()
+	textAllOut, _ := runSessionListCLI(t, h.cityPath, false, "--state", "all")
+	qsText := wrapper.sessionListQueries()
+	if len(qsText) != 2 {
+		t.Fatalf("--state all (text) session List count = %d, want 2 (queries=%+v)", len(qsText), qsText)
+	}
+	for _, wantID := range []string{ids.active, ids.suspended, ids.asleep, ids.closed, ids.stale, legacyTypeOnlyID, legacyLabelOnlyID} {
+		if !strings.Contains(textAllOut, wantID) {
+			t.Errorf("--state all text missing %q:\n%s", wantID, textAllOut)
+		}
+	}
+	// Verify text order matches JSON order.
+	prevIdx := -1
+	for _, id := range gotOrder {
+		idx := strings.Index(textAllOut, id)
+		if idx <= prevIdx {
+			t.Errorf("text order diverged from JSON order %v at %q:\n%s", gotOrder, id, textAllOut)
+			break
+		}
+		prevIdx = idx
+	}
+
+	// 3. --state closed (JSON & text) includes only the closed session and uses 2 session List calls.
+	wrapper.resetQueries()
+	jsonClosedOut, _ := runSessionListCLI(t, h.cityPath, false, "--state", "closed", "--json")
+	if got := len(wrapper.sessionListQueries()); got != 2 {
+		t.Fatalf("--state closed --json session List count = %d, want 2", got)
+	}
+	closedRows := sessionListRows(t, decodeSessionListDoc(t, jsonClosedOut))
+	if len(closedRows) != 1 || closedRows[0]["id"] != ids.closed {
+		t.Fatalf("--state closed --json rows = %#v, want only %q", closedRows, ids.closed)
+	}
+	wrapper.resetQueries()
+	textClosedOut, _ := runSessionListCLI(t, h.cityPath, false, "--state", "closed")
+	if got := len(wrapper.sessionListQueries()); got != 2 {
+		t.Fatalf("--state closed (text) session List count = %d, want 2", got)
+	}
+	if !strings.Contains(textClosedOut, ids.closed) || strings.Contains(textClosedOut, ids.active) {
+		t.Errorf("--state closed text mismatch:\n%s", textClosedOut)
+	}
+
+	// 4. Hard backing-store List error fails cleanly in both JSON and text.
+	wrapper.failLists(errors.New("injected list failure"))
+	code, errJSON, _ := runSessionListCLIExit(t, h.cityPath, "--state", "all", "--json")
+	if code != 1 || !strings.Contains(errJSON, "injected list failure") {
+		t.Errorf("error --json = (%d, %q), want (1, injected list failure)", code, errJSON)
+	}
+	code, _, errText := runSessionListCLIExit(t, h.cityPath, "--state", "all")
+	if code != 1 || !strings.Contains(errText, "injected list failure") {
+		t.Errorf("error text = (%d, %q), want (1, injected list failure)", code, errText)
 	}
 }
