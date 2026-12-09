@@ -1971,6 +1971,11 @@ resource = "fixed_sleep"
 calls = 1
 
 [[count]]
+path = "internal/api/session_get_read_test.go"
+resource = "http_test_server"
+calls = 1
+
+[[count]]
 path = "internal/api/session_ops_test.go"
 resource = "fixed_sleep"
 calls = 7
