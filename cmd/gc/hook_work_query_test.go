@@ -41,7 +41,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 
 	t.Run("idle returns empty array", func(t *testing.T) {
 		mem := beads.NewMemStore()
-		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, baseEnv)
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, baseEnv)
 		if !handled || err != nil || out != "[]" {
 			t.Fatalf("got (%q, %v, %v), want ([], true, nil)", out, handled, err)
 		}
@@ -67,7 +67,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, baseEnv)
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, baseEnv)
 		if !handled || err != nil {
 			t.Fatalf("got (%v, %v)", handled, err)
 		}
@@ -87,7 +87,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, baseEnv)
+		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, baseEnv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +103,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 		if err := mem.Update(inProg.ID, beads.UpdateOpts{Status: &inProgStatus}); err != nil {
 			t.Fatal(err)
 		}
-		out, _, err = runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, baseEnv)
+		out, _, err = runDefaultWorkQueryInProcess(context.Background(), mem, agent, baseEnv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, baseEnv)
+		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, baseEnv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 			t.Fatal(err)
 		}
 		// With only the anchor, anchor is returned as fallback.
-		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, baseEnv)
+		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, baseEnv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +174,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, _, err = runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, baseEnv)
+		out, _, err = runDefaultWorkQueryInProcess(context.Background(), mem, agent, baseEnv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 			"GC_ALIAS":          "worker",
 			"GC_SESSION_ORIGIN": "named",
 		}
-		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, namedEnv)
+		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, namedEnv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,7 +215,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 			"GC_ALIAS":          "other",
 			"GC_SESSION_ORIGIN": "named",
 		}
-		out, _, err = runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, mismatchEnv)
+		out, _, err = runDefaultWorkQueryInProcess(context.Background(), mem, agent, mismatchEnv)
 		if err != nil || out != "" {
 			t.Fatalf("named mismatch = (%q, %v), want (\"\", nil): the shell gate exits printing nothing", out, err)
 		}
@@ -234,7 +234,7 @@ func TestDefaultWorkQueryInProcessParityCorpus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, baseEnv)
+		out, _, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, baseEnv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -263,7 +263,7 @@ func TestDefaultWorkQueryPresenceProbeFailOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapped := &failingPresenceStore{Store: mem}
-	out, handled, err := runDefaultWorkQueryInProcess(context.Background(), wrapped, true, &config.Agent{Name: "worker"}, map[string]string{"GC_SESSION_ID": "sess-1"})
+	out, handled, err := runDefaultWorkQueryInProcess(context.Background(), wrapped, &config.Agent{Name: "worker"}, map[string]string{"GC_SESSION_ID": "sess-1"})
 	if !handled || err != nil {
 		t.Fatalf("got (%v, %v), want (true, nil)", handled, err)
 	}
@@ -274,7 +274,7 @@ func TestDefaultWorkQueryPresenceProbeFailOpen(t *testing.T) {
 
 func TestInProcessWorkQueryRunnerFallsBackForCustomAndExec(t *testing.T) {
 	var shellCalls int
-	fallback := func(command, dir string, env []string) (string, error) {
+	fallback := func(_, _ string, _ []string) (string, error) {
 		shellCalls++
 		return "[]", nil
 	}
@@ -348,7 +348,7 @@ func createHookWorkQueryBead(t *testing.T, mem *beads.MemStore, b beads.Bead, st
 
 func runHookWorkQueryIDs(t *testing.T, mem beads.Store, a *config.Agent, env map[string]string) []string {
 	t.Helper()
-	out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, a, env)
+	out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, a, env)
 	if !handled || err != nil {
 		t.Fatalf("runDefaultWorkQueryInProcess = (%q, %v, %v), want handled with no error", out, handled, err)
 	}
@@ -500,7 +500,7 @@ func TestDefaultWorkQueryInProcessInProgressSkipsAssignedMail(t *testing.T) {
 
 		// The anchor and the task are two servable in_progress rows, whose
 		// order only the shell decides; the mail is not counted as one.
-		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, env)
 		if handled {
 			t.Fatalf("handled in process = (%q, %v), want the shell fallback", out, err)
 		}
@@ -526,7 +526,7 @@ func TestDefaultWorkQueryInProcessFallsBackOnMultipleInProgressRows(t *testing.T
 		}
 		createHookWorkQueryBead(t, mem, beads.Bead{Title: "newer-unblocked", Type: "task", Assignee: "sess-1"}, "in_progress")
 
-		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, env)
 		if handled {
 			t.Fatalf("handled in process = (%q, %v), want the shell fallback for two in_progress rows", out, err)
 		}
@@ -537,7 +537,7 @@ func TestDefaultWorkQueryInProcessFallsBackOnMultipleInProgressRows(t *testing.T
 		createHookWorkQueryBead(t, mem, beads.Bead{Title: "issue", Type: "task", Assignee: "sess-1"}, "in_progress")
 		createHookWorkQueryBead(t, mem, beads.Bead{Title: "wisp", Type: "task", Assignee: "sess-1", Ephemeral: true}, "in_progress")
 
-		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, env)
 		if handled {
 			t.Fatalf("handled in process = (%q, %v), want the shell fallback for an issue and a wisp", out, err)
 		}
@@ -570,7 +570,7 @@ func TestDefaultWorkQueryInProcessFallsBackOnWispReadyRowsUnderBD104(t *testing.
 		createHookWorkQueryBead(t, mem, beads.Bead{Title: "wisp", Type: "task", Assignee: "sess-1", Ephemeral: true}, "")
 		createHookWorkQueryBead(t, mem, beads.Bead{Title: "issue", Type: "task", Assignee: "sess-1"}, "")
 
-		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, env)
 		if handled {
 			t.Fatalf("handled in process = (%q, %v), want the shell fallback for a ready wisp", out, err)
 		}
@@ -580,7 +580,7 @@ func TestDefaultWorkQueryInProcessFallsBackOnWispReadyRowsUnderBD104(t *testing.
 		mem := beads.NewMemStore()
 		createHookWorkQueryBead(t, mem, beads.Bead{Title: "routed-wisp", Type: "task", Ephemeral: true, Metadata: map[string]string{beadmeta.RoutedToMetadataKey: "worker"}}, "")
 
-		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, true, agent, env)
+		out, handled, err := runDefaultWorkQueryInProcess(context.Background(), mem, agent, env)
 		if handled {
 			t.Fatalf("handled in process = (%q, %v), want the shell fallback for a routed wisp", out, err)
 		}
@@ -633,9 +633,9 @@ func TestInProcessWorkQueryRunnerFallsBackOnReadError(t *testing.T) {
 	}
 }
 
-// runDefaultWorkQueryInProcess is runDefaultWorkQueryInProcessFor over store
-// on the zero topology: a single-store city at the default bd-1.0.4
-// compatibility.
-func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, nativeEligible bool, a *config.Agent, envMap map[string]string) (string, bool, error) {
-	return runDefaultWorkQueryInProcessFor(ctx, readywork.Leg{Store: store}, nativeEligible, a, envMap, config.QueryTopology{})
+// runDefaultWorkQueryInProcess is runDefaultWorkQueryInProcessFor over a
+// native-eligible store on the zero topology: a single-store city at the
+// default bd-1.0.4 compatibility.
+func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, a *config.Agent, envMap map[string]string) (string, bool, error) {
+	return runDefaultWorkQueryInProcessFor(ctx, readywork.Leg{Store: store}, true, a, envMap, config.QueryTopology{})
 }

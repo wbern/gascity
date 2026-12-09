@@ -383,14 +383,12 @@ func sessionListHostedBy(t *testing.T, c *api.Client) {
 	apiRouteSupervisorGrantsHook = func() bool { return false }
 }
 
-// runSessionListCLIExit runs `gc session list` like runSessionListCLI but
-// returns the exit code instead of failing on a non-zero one.
-func runSessionListCLIExit(t *testing.T, cityPath string, noAPI bool, args ...string) (int, string, string) {
+// runSessionListCLIExit runs `gc session list` with the API route enabled
+// (GC_NO_API cleared) like runSessionListCLI, but returns the exit code
+// instead of failing on a non-zero one.
+func runSessionListCLIExit(t *testing.T, cityPath string, args ...string) (int, string, string) {
 	t.Helper()
 	t.Setenv("GC_NO_API", "")
-	if noAPI {
-		t.Setenv("GC_NO_API", "1")
-	}
 	clearBuiltinImportWarningCache()
 	full := append([]string{"--city", cityPath, "session", "list"}, args...)
 	var stdout, stderr bytes.Buffer
@@ -492,7 +490,7 @@ func TestSessionListAPIRouteRefusesAPartialAnswer(t *testing.T) {
 		if jsonOut {
 			args = append(args, "--json")
 		}
-		code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, false, args...)
+		code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, args...)
 		return result{code, stdout, stderr}
 	}
 	for _, lane := range []string{"supervisor-hosted", "remote"} {
@@ -573,7 +571,7 @@ func TestSessionListClosedHistoryReadFailureFailsTheList(t *testing.T) {
 	} {
 		listSessionHistory = tc.read
 		t.Run(tc.name+"/json", func(t *testing.T) {
-			code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, false, "--state", "all", "--json")
+			code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, "--state", "all", "--json")
 			if code != 1 {
 				t.Fatalf("exit = %d, want 1; stdout %q stderr %q", code, stdout, stderr)
 			}
@@ -593,7 +591,7 @@ func TestSessionListClosedHistoryReadFailureFailsTheList(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+"/text", func(t *testing.T) {
-			code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, false, "--state", "all")
+			code, stdout, stderr := runSessionListCLIExit(t, h.cityPath, "--state", "all")
 			if code != 1 {
 				t.Fatalf("exit = %d, want 1; stdout %q stderr %q", code, stdout, stderr)
 			}
@@ -1062,11 +1060,11 @@ func TestSessionListClosedHistoryUsesSingleStoreScanAndPreservesParity(t *testin
 
 	// 4. Hard backing-store List error fails cleanly in both JSON and text.
 	wrapper.failLists(errors.New("injected list failure"))
-	code, errJSON, _ := runSessionListCLIExit(t, h.cityPath, false, "--state", "all", "--json")
+	code, errJSON, _ := runSessionListCLIExit(t, h.cityPath, "--state", "all", "--json")
 	if code != 1 || !strings.Contains(errJSON, "injected list failure") {
 		t.Errorf("error --json = (%d, %q), want (1, injected list failure)", code, errJSON)
 	}
-	code, _, errText := runSessionListCLIExit(t, h.cityPath, false, "--state", "all")
+	code, _, errText := runSessionListCLIExit(t, h.cityPath, "--state", "all")
 	if code != 1 || !strings.Contains(errText, "injected list failure") {
 		t.Errorf("error text = (%d, %q), want (1, injected list failure)", code, errText)
 	}

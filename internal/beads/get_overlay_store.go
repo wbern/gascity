@@ -6,9 +6,22 @@ package beads
 // handle, a per-invocation memo) while every write stays on the store it
 // wraps.
 //
-// It is not a class layer: As and the XFor helpers do not see through it, so
-// the wrapped store's optional capabilities are hidden behind it, as they are
-// behind any wrapper that embeds the Store interface.
+// KNOWN DEBT — read before using it anywhere new (tracked in gcw-s16mn):
+//
+//   - It hides capabilities. It is not a class layer: As and the XFor
+//     helpers do not see through it, so any optional capability of the
+//     wrapped store is invisible to code handed the wrapper, which then takes
+//     its no-capability fallback path. Hand it only to code that needs plain
+//     Store methods, never to code that probes the store with As.
+//   - Only CloseAll invalidates. beforeCloseAll runs before CloseAll; no other
+//     write (Update, SetMetadata, Close, ...) touches the Get source, so a Get
+//     after such a write through the wrapper can return the pre-write bead
+//     when get serves from a memo.
+//   - It exists to keep cmd/gc's hook claim path inside the typed-store
+//     boundary (storeclass lint) without a redesign; its only callers are in
+//     cmd/gc/cmd_hook_claim.go. It is fork-local and must not go upstream
+//     as is: the fix is a layer As can unwrap, or ancestry reads that take a
+//     read-only typed handle instead of a full Store.
 type GetOverlayStore struct {
 	Store
 	get            func(id string) (Bead, error)

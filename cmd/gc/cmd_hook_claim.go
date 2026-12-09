@@ -1752,6 +1752,10 @@ func hookClaimWorkflowStop(ctx context.Context, candidate beads.Bead, actor stri
 	}
 	store := ops.WorkflowStore(ctx, dir, opts.Env, candidate.ID, actor)
 	if roots != nil && store != nil {
+		// GetOverlayStore (gcw-s16mn): ancestry Gets hit the claim-phase memo;
+		// the stop gate's CloseAll clears it first. The wrapper hides the bd
+		// store's capabilities from beads.As, which the stop-reason walk below
+		// does not use.
 		store = beads.NewGetOverlayStore(store, roots.getter(dir, store.Get), roots.clear)
 	}
 	// store may hold a graph or a v1 work molecule: a relabel until the T7 Molecule intent (typed-store T5a).
@@ -3080,6 +3084,9 @@ func hookInputDoneWithBdStore(roots *hookRootMemo) hookInputVerdictFunc {
 	return func(ctx context.Context, dir string, env []string, candidate beads.Bead, identityCandidates []string, prove workflowInputAbsenceProver) (workflowInputVerdict, error) {
 		var store beads.Store = hookClaimBdStoreContext(ctx, dir, env, "")
 		if roots != nil {
+			// GetOverlayStore (gcw-s16mn): the verdict's bead reads fill the shared
+			// root memo; workflowInputDone only reads, so the wrapper's CloseAll-only
+			// invalidation is enough here.
 			store = beads.NewGetOverlayStore(store, roots.getter(dir, store.Get), roots.clear)
 		}
 		return workflowInputDone(ctx, beads.WorkStore{Store: store}, candidate, identityCandidates, prove)
@@ -3994,6 +4001,9 @@ func hookWorkflowStoreWithBdStore(ctx context.Context, dir string, env []string,
 	if !proxied {
 		return write
 	}
+	// GetOverlayStore (gcw-s16mn): Get goes to the proxied read handle, every
+	// write to the actor-bound bd store. Callers must not probe the result with
+	// beads.As: the wrapper hides the bd store's capabilities.
 	return beads.NewGetOverlayStore(write, read.Get, nil)
 }
 
