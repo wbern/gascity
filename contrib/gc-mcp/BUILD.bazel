@@ -106,9 +106,11 @@ filegroup(
 
 filegroup(
     name = "tests",
-    srcs = glob(["test/**"]) + [
+    srcs = glob([
+        "scripts/**",
+        "test/**",
+    ]) + [
         "read-catalog.review.json",
-        "scripts/gen-read-catalog.mjs",
         "tsconfig.test.json",
         "vitest.config.ts",
         "//internal/api:openapi_json_bin",

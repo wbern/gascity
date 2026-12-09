@@ -10,10 +10,16 @@ requests, only to a loopback supervisor (`127.0.0.1`, `localhost`, `[::1]`),
 and needs no change to `gc`, the supervisor or any pack. Nothing in the SDK
 registers or depends on it.
 
-This package runs on your machine over **stdio**: the client starts
-`node dist/main.js` and talks to it over stdin/stdout. There is no network
-listener and no authentication, because whoever can start the process can
-already reach the loopback API it reads.
+It has two entry points:
+
+- **Local, over stdio** (`dist/main.js`): the client starts the process and
+  talks to it over stdin/stdout. There is no network listener and no
+  authentication, because whoever can start the process can already reach the
+  loopback API it reads.
+- **Remote, over HTTP with OAuth** (`dist/remote.js`): for assistants that
+  connect from the internet (Claude or ChatGPT connectors, voice mode). Every
+  connection is approved by the city's owner typing a passphrase; see
+  [Remote access](#remote-access).
 
 ## Run it
 
@@ -100,6 +106,138 @@ is partial or truncated, it refuses to guess.
 | `GC_MCP_DEFAULT_SESSION`    | _(none)_                      | What an omitted `session` argument means. Without it, session tools ask "which session?".                                                                                                                         |
 | `GC_MCP_READ_DENY_SESSIONS` | _(none)_                      | Comma-separated session patterns (`*` wildcard) that may not be read. Any read policy also disables `gc_api_read`.                                                                                                |
 | `GC_MCP_PEEK_ALLOW`         | _(all)_                       | When set, only sessions matching these patterns may be read.                                                                                                                                                      |
+
+## Remote access
+
+`dist/remote.js` serves the same tools over MCP Streamable HTTP, behind an
+OAuth 2.1 authorization server built into the process:
+
+- Authorization code with PKCE (S256); tokens are bound to this server's MCP
+  URL (RFC 8707) and carry the single scope `gc:read`.
+- There is one OAuth client, the owner's own. Its id is generated once into the
+  state directory (or set with `GC_MCP_CLIENT_ID`) and pasted into the
+  assistant's connector settings. There is no dynamic client registration.
+- Redirects are limited to Claude's callbacks plus exact URLs listed in
+  `GC_MCP_EXTRA_REDIRECTS`.
+- The consent page asks for the owner passphrase, which only the person at the
+  browser types; the model never sees it. Five wrong passphrases burn the
+  request; five per source, or thirty overall, lock consent out for a while.
+- Access tokens live in memory for an hour. Refresh tokens rotate on every use,
+  are stored only as hashes in `oauth-state.json` (mode `0600`), and reusing a
+  rotated-out one revokes its whole family.
+- It listens on `127.0.0.1` unless `GC_MCP_BIND_HOST` names a private address,
+  which then also requires `GC_MCP_PEER_ALLOW` (the proxy's exact address) and
+  `GC_MCP_TRUST_PROXY`.
+
+### Start it
+
+```bash
+cd contrib/gc-mcp && npm ci && npm run build
+node scripts/hash-passphrase.mjs          # prints scrypt1$...; type a passphrase of 12+ characters
+export GC_MCP_OWNER_HASH='scrypt1$...'    # single quotes: a shell expands $ inside double quotes
+export GC_MCP_PUBLIC_URL=https://gc.example.net   # the public https origin your tunnel or proxy serves
+export GC_MCP_CITY=my-city
+node dist/remote.js
+# gc-mcp: created OAuth client id (readable at ~/.local/state/gc-mcp/client-id)
+# gc-mcp: MCP URL to paste: https://gc.example.net/mcp
+```
+
+Expose `127.0.0.1:47811` at `GC_MCP_PUBLIC_URL` with any HTTPS tunnel or
+reverse proxy (Cloudflare Tunnel, Tailscale Funnel, Caddy, nginx). With a
+tunnel that connects from the same machine, leave `GC_MCP_TRUST_PROXY` at `0`.
+Behind a proxy that adds `X-Forwarded-For`, set it to the **exact** number of
+proxies in front of gc-mcp: one too many lets a caller choose its own address
+for the rate limits and `GC_MCP_ALLOW_CIDRS`, and one too few makes every caller
+look like the proxy.
+
+To check the whole flow locally before exposing it, run the demo against a
+loopback instance (it prints statuses only, never a token or the passphrase):
+
+```bash
+DEMO_PASSPHRASE='...' DEMO_CLIENT_ID="$(cat ~/.local/state/gc-mcp/client-id)" \
+  node scripts/oauth-demo.mjs http://127.0.0.1:47811
+```
+
+### Connect Claude
+
+1. In Claude, open Settings, Connectors, and add a custom connector.
+2. Paste the MCP URL the server printed (`https://gc.example.net/mcp`).
+3. Under the advanced settings, enter the OAuth client id from
+   `~/.local/state/gc-mcp/client-id`. Leave the client secret empty.
+4. Connect. A Gas City consent page opens; check that it names Claude's
+   callback, type the owner passphrase and approve.
+
+Claude's callbacks (`https://claude.ai/api/mcp/auth_callback` and
+`https://claude.com/api/mcp/auth_callback`) are always allowed.
+
+### Connect ChatGPT (remote)
+
+ChatGPT shows a connector's OAuth callback URL only once the connector exists,
+so the order matters:
+
+1. Start gc-mcp and expose it as above.
+2. In ChatGPT, create a connector (developer mode, custom connector) with the
+   MCP URL the server printed, OAuth authentication, the client id from
+   `~/.local/state/gc-mcp/client-id`, and no client secret.
+3. Copy the callback URL ChatGPT shows for the connector (it looks like
+   `https://chatgpt.com/connector/oauth/...`).
+4. Restart gc-mcp with that exact URL added:
+   `GC_MCP_EXTRA_REDIRECTS=https://chatgpt.com/connector/oauth/...`
+   (comma-separate several).
+5. Connect from ChatGPT, then approve on the consent page with the passphrase.
+
+Until step 4, the authorization request is refused with "Unregistered
+redirect_uri", which is the expected sign that the callback is missing.
+
+### Revoke access
+
+The state directory (`GC_MCP_STATE_DIR`, default `~/.local/state/gc-mcp`) holds
+two switches that take effect on the next request, without a restart:
+
+```bash
+touch ~/.local/state/gc-mcp/REVOKE_ALL   # drop every access and refresh token now; the file is consumed
+touch ~/.local/state/gc-mcp/DISABLED     # answer 503 to everything, /healthz included, until removed
+rm ~/.local/state/gc-mcp/DISABLED
+```
+
+Changing `GC_MCP_OWNER_HASH` only changes the passphrase for future approvals:
+refresh tokens already issued keep working. To cut existing connections off,
+touch `REVOKE_ALL` as well.
+
+### Limits
+
+- Tool calls are limited to 30 a minute per client. Behind a trusted proxy,
+  each client address also gets 300 requests a minute; with no trusted proxy
+  every caller shares the tunnel's address, so that per-address limit is off
+  rather than letting one caller lock out the owner.
+- Consent lockouts trade convenience for safety: a run of wrong passphrases
+  from anywhere blocks approvals for up to fifteen minutes, including the
+  owner's. Existing tokens keep working meanwhile.
+- `GC_MCP_ALLOW_CIDRS` can pin the MCP endpoint, `/token` and `/revoke` to an
+  assistant's published egress ranges. `/authorize` and the consent form are
+  never pinned, since they come from the owner's own browser. It requires
+  `GC_MCP_TRUST_PROXY` of at least 1.
+- Paths are matched exactly: `/MCP`, `/mcp/` or `/TOKEN` are answered 404 and
+  audited, so they cannot slip past the address checks.
+
+### Remote configuration
+
+These are read by `dist/remote.js` in addition to the variables above.
+
+| Variable                 | Default                   | Purpose                                                                                                                                                   |
+| ------------------------ | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GC_MCP_OWNER_HASH`      | _(required)_              | `scrypt1$<salt>$<hash>` from `scripts/hash-passphrase.mjs`. Quote it with single quotes.                                                                  |
+| `GC_MCP_PUBLIC_URL`      | `http://127.0.0.1:<port>` | Public issuer URL: https, or http for loopback only. May carry a path (`https://host/city`); the OAuth endpoints and the MCP endpoint then live under it. |
+| `GC_MCP_PORT`            | `47811`                   | Listen port.                                                                                                                                              |
+| `GC_MCP_PATH`            | issuer path, or `/mcp`    | Public path of the MCP endpoint.                                                                                                                          |
+| `GC_MCP_STATE_DIR`       | `~/.local/state/gc-mcp`   | Client id, OAuth state, audit log (`audit.jsonl`, rotated at 5 MB) and the kill switches. Created `0700`.                                                 |
+| `GC_MCP_CLIENT_ID`       | _(generated)_             | Use this owner client id instead of the generated one.                                                                                                    |
+| `GC_MCP_EXTRA_REDIRECTS` | _(none)_                  | Exact https redirect URLs allowed besides Claude's, such as a ChatGPT connector callback.                                                                 |
+| `GC_MCP_BIND_HOST`       | `127.0.0.1`               | Loopback or one private address; never `0.0.0.0`.                                                                                                         |
+| `GC_MCP_PEER_ALLOW`      | _(none)_                  | Exact TCP peers allowed to connect at all (required off loopback).                                                                                        |
+| `GC_MCP_TRUST_PROXY`     | `0`                       | Number of trusted proxy hops, `0` to `3`.                                                                                                                 |
+| `GC_MCP_ALLOW_CIDRS`     | _(none)_                  | IPv4 ranges allowed to reach the MCP endpoint, `/token` and `/revoke`.                                                                                    |
+| `GC_MCP_EXTRA_HOSTS`     | _(none)_                  | Extra `Host` names accepted besides the public host and loopback.                                                                                         |
 
 ## Develop
 
