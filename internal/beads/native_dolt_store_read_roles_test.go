@@ -757,3 +757,21 @@ func TestNativeDoltStoreReadyDeferredVisibilityIsUnchangedThroughTheRole(t *test
 		}
 	}
 }
+
+// TestNativeListReadRequestSkipsCounts holds the in-process list shape off the
+// three cardinality joins. beadFromNativeIssueRow never reads
+// DependencyCount/DependentCount/CommentCount, so hydrating them only made every
+// supervisor list pay for whole-table aggregates (the reverse-blocker one
+// unindexable). Labels stay hydrated: Bead.Labels is read from the row.
+func TestNativeListReadRequestSkipsCounts(t *testing.T) {
+	req := nativeListReadRequest()
+	if !req.SkipCounts {
+		t.Fatalf("nativeListReadRequest().SkipCounts = false; in-process lists must not hydrate counts nothing reads")
+	}
+	if req.SkipLabels {
+		t.Fatalf("nativeListReadRequest().SkipLabels = true; Bead.Labels is read from list rows")
+	}
+	if got := nativeListRequestFromListQuery(ListQuery{AllowScan: true}, nil); !got.SkipCounts {
+		t.Fatalf("nativeListRequestFromListQuery dropped SkipCounts: %+v", got)
+	}
+}
