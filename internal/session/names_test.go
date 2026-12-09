@@ -20,8 +20,10 @@ type noBroadSessionIdentifierStore struct {
 }
 
 func (s *noBroadSessionIdentifierStore) List(query beads.ListQuery) ([]beads.Bead, error) {
-	if query.Label == LabelSession && len(query.Metadata) == 0 {
-		s.t.Fatalf("session identifier availability used broad session label scan: %+v", query)
+	// The open session beads are read once (bounded by live sessions); what
+	// must never happen is a wholesale read of closed session history.
+	if query.Label == LabelSession && len(query.Metadata) == 0 && query.IncludeClosed {
+		s.t.Fatalf("session identifier availability used broad closed session label scan: %+v", query)
 	}
 	return s.MemStore.List(query)
 }

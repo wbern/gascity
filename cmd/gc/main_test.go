@@ -1325,8 +1325,10 @@ type noBroadSessionNameLookupStore struct {
 }
 
 func (s noBroadSessionNameLookupStore) List(query beads.ListQuery) ([]beads.Bead, error) {
-	if query.Label == sessionBeadLabel && len(query.Metadata) == 0 {
-		s.t.Fatalf("session name lookup used broad session label scan: %+v", query)
+	// One read of the open session beads is allowed (bounded by live
+	// sessions); a wholesale read of closed session history is not.
+	if query.Label == sessionBeadLabel && len(query.Metadata) == 0 && query.IncludeClosed {
+		s.t.Fatalf("session name lookup used broad closed session label scan: %+v", query)
 	}
 	return s.MemStore.List(query)
 }
@@ -8523,5 +8525,80 @@ func TestRunBufferedJSONFailureRecordWriteFailureIsReportedOnStderr(t *testing.T
 	}
 	if got := stderr.String(); !strings.Contains(got, "writing JSON output") || !strings.Contains(got, "write failed") {
 		t.Fatalf("stderr = %q, want the stdout write error named", got)
+	}
+}
+
+// TestFindSessionNameByTemplate_ReadsSessionsOnce pins the read cost of the
+// template lookup: one session read (the type+label union, two store.List
+// calls) serves the agent_name, agent label, template and common_name steps,
+// which used to issue one store.List each. The fixture only matches at the
+// last step, so the old shape paid all four.
+func TestFindSessionNameByTemplate_ReadsSessionsOnce(t *testing.T) {
+	store := &listCallCountingStore{MemStore: beads.NewMemStore()}
+	if _, err := store.Create(beads.Bead{
+		Title:    "worker",
+		Type:     sessionBeadType,
+		Labels:   []string{sessionBeadLabel},
+		Metadata: map[string]string{"common_name": "worker", "session_name": "s-common"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := findSessionNameByTemplate(store, "worker"); got != "s-common" {
+		t.Fatalf("findSessionNameByTemplate(worker) = %q, want s-common", got)
+	}
+	if store.listCalls != 2 {
+		t.Fatalf("store.List calls = %d, want 2 (one type+label session read)", store.listCalls)
+	}
+}
+
+// TestFindSessionNameByTemplate_StepPrecedence pins the step order the single
+// read must preserve: agent_name, then the agent:<template> label, then
+// template, then common_name; closed beads never match.
+func TestFindSessionNameByTemplate_StepPrecedence(t *testing.T) {
+	type row struct {
+		labels []string
+		meta   map[string]string
+		closed bool
+	}
+	common := row{meta: map[string]string{"common_name": "worker", "session_name": "s-common"}}
+	tmpl := row{meta: map[string]string{"template": "worker", "session_name": "s-template"}}
+	label := row{labels: []string{"agent:worker"}, meta: map[string]string{"session_name": "s-label"}}
+	agent := row{meta: map[string]string{"agent_name": "worker", "session_name": "s-agent"}}
+	closedAgent := row{meta: map[string]string{"agent_name": "worker", "session_name": "s-closed"}, closed: true}
+	cases := []struct {
+		name string
+		rows []row
+		want string
+	}{
+		{"common_name only", []row{common}, "s-common"},
+		{"template beats common_name", []row{common, tmpl}, "s-template"},
+		{"agent label beats template", []row{common, tmpl, label}, "s-label"},
+		{"agent_name beats agent label", []row{common, tmpl, label, agent}, "s-agent"},
+		{"closed agent_name is skipped", []row{closedAgent, tmpl}, "s-template"},
+		{"closed only", []row{closedAgent}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := beads.NewMemStore()
+			for _, r := range tc.rows {
+				b, err := store.Create(beads.Bead{
+					Title:    "worker",
+					Type:     sessionBeadType,
+					Labels:   append([]string{sessionBeadLabel}, r.labels...),
+					Metadata: r.meta,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.closed {
+					if err := store.Close(b.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if got := findSessionNameByTemplate(store, "worker"); got != tc.want {
+				t.Fatalf("findSessionNameByTemplate(worker) = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
