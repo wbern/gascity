@@ -594,7 +594,7 @@ func TestDefaultWorkQueryInProcessAnswersMergedWispsUnderBD105(t *testing.T) {
 	mem := beads.NewMemStore()
 	wisp := createHookWorkQueryBead(t, mem, beads.Bead{Title: "wisp", Type: "task", Assignee: "sess-1", Ephemeral: true}, "")
 	topo := config.QueryTopology{Beads: config.BeadsConfig{BDCompatibility: config.BeadsBDCompatibility105}}
-	out, handled, err := runDefaultWorkQueryInProcessFor(context.Background(), mem, true, &config.Agent{Name: "worker"}, map[string]string{"GC_SESSION_ID": "sess-1"}, topo)
+	out, handled, err := runDefaultWorkQueryInProcessFor(context.Background(), readywork.Leg{Store: mem}, true, &config.Agent{Name: "worker"}, map[string]string{"GC_SESSION_ID": "sess-1"}, topo)
 	if !handled || err != nil {
 		t.Fatalf("runDefaultWorkQueryInProcessFor = (%q, %v, %v), want handled", out, handled, err)
 	}
@@ -631,4 +631,11 @@ func TestInProcessWorkQueryRunnerFallsBackOnReadError(t *testing.T) {
 	if err != nil || shellCalls != 1 || out != "[]" {
 		t.Fatalf("runner = (%q, %v) with %d shell call(s), want the shell answer", out, err, shellCalls)
 	}
+}
+
+// runDefaultWorkQueryInProcess is runDefaultWorkQueryInProcessFor over store
+// on the zero topology: a single-store city at the default bd-1.0.4
+// compatibility.
+func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, nativeEligible bool, a *config.Agent, envMap map[string]string) (string, bool, error) {
+	return runDefaultWorkQueryInProcessFor(ctx, readywork.Leg{Store: store}, nativeEligible, a, envMap, config.QueryTopology{})
 }

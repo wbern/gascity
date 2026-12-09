@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -849,29 +848,19 @@ func TestSessionListTextRouteEquivalence(t *testing.T) {
 	}
 }
 
-type sessionListFallbackCountingStore struct {
-	beads.Store
+// sessionListQueryLog records the List queries that reach the stores a
+// command opens (through sessionListFallbackCountingStore), and can fail them.
+type sessionListQueryLog struct {
 	mu      sync.Mutex
 	queries []beads.ListQuery
 	listErr error
 }
 
-func (s *sessionListFallbackCountingStore) List(q beads.ListQuery) ([]beads.Bead, error) {
-	s.mu.Lock()
-	s.queries = append(s.queries, q)
-	errOverride := s.listErr
-	s.mu.Unlock()
-	if errOverride != nil {
-		return nil, errOverride
-	}
-	return s.Store.List(q)
-}
-
-func (s *sessionListFallbackCountingStore) sessionListQueries() []beads.ListQuery {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (l *sessionListQueryLog) sessionListQueries() []beads.ListQuery {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	var out []beads.ListQuery
-	for _, q := range s.queries {
+	for _, q := range l.queries {
 		if q.Type == session.BeadType || q.Label == session.LabelSession {
 			out = append(out, q)
 		}
@@ -879,10 +868,45 @@ func (s *sessionListFallbackCountingStore) sessionListQueries() []beads.ListQuer
 	return out
 }
 
-func (s *sessionListFallbackCountingStore) resetQueries() {
-	s.mu.Lock()
-	s.queries = nil
-	s.mu.Unlock()
+func (l *sessionListQueryLog) resetQueries() {
+	l.mu.Lock()
+	l.queries = nil
+	l.mu.Unlock()
+}
+
+func (l *sessionListQueryLog) failLists(err error) {
+	l.mu.Lock()
+	l.listErr = err
+	l.mu.Unlock()
+}
+
+type sessionListFallbackCountingStore struct {
+	beads.Store
+	log *sessionListQueryLog
+}
+
+func (s *sessionListFallbackCountingStore) List(q beads.ListQuery) ([]beads.Bead, error) {
+	s.log.mu.Lock()
+	s.log.queries = append(s.log.queries, q)
+	errOverride := s.log.listErr
+	s.log.mu.Unlock()
+	if errOverride != nil {
+		return nil, errOverride
+	}
+	return s.Store.List(q)
+}
+
+// countSessionListQueries wraps every store the process opens (the
+// observeOpenedStore seam) so its List queries land in the returned log.
+func countSessionListQueries(t *testing.T) *sessionListQueryLog {
+	t.Helper()
+	log := &sessionListQueryLog{}
+	orig := observeOpenedStore
+	t.Cleanup(func() { observeOpenedStore = orig })
+	observeOpenedStore = func(_ string, store beads.Store) beads.Store {
+		return &sessionListFallbackCountingStore{Store: store, log: log}
+	}
+	return log
 }
 
 func TestSessionListClosedHistoryUsesSingleStoreScanAndPreservesParity(t *testing.T) {
@@ -944,24 +968,11 @@ func TestSessionListClosedHistoryUsesSingleStoreScanAndPreservesParity(t *testin
 	}
 	fake.SetAttached("eq-active", true)
 
-	origOpen := openSessionListStore
-	t.Cleanup(func() { openSessionListStore = origOpen })
-	var wrapper *sessionListFallbackCountingStore
-	openSessionListStore = func(stderr io.Writer, cmdName string) (beads.Store, int) {
-		st, code := origOpen(stderr, cmdName)
-		if st == nil {
-			return nil, code
-		}
-		wrapper = &sessionListFallbackCountingStore{Store: st}
-		return wrapper, code
-	}
+	wrapper := countSessionListQueries(t)
 
 	// 1. --state all --json must issue ONLY 2 backing-store session List calls
 	//    (1 Type=session + 1 Label=gc:session, both IncludeClosed=true), never 4.
 	jsonAllOut, _ := runSessionListCLI(t, h.cityPath, false, "--state", "all", "--json")
-	if wrapper == nil {
-		t.Fatal("openSessionListStore was not called")
-	}
 	qs := wrapper.sessionListQueries()
 	if len(qs) != 2 {
 		t.Fatalf("--state all --json session List count = %d, want 2 (queries=%+v)", len(qs), qs)
@@ -1050,13 +1061,7 @@ func TestSessionListClosedHistoryUsesSingleStoreScanAndPreservesParity(t *testin
 	}
 
 	// 4. Hard backing-store List error fails cleanly in both JSON and text.
-	openSessionListStore = func(stderr io.Writer, cmdName string) (beads.Store, int) {
-		st, code := origOpen(stderr, cmdName)
-		if st == nil {
-			return nil, code
-		}
-		return &sessionListFallbackCountingStore{Store: st, listErr: errors.New("injected list failure")}, code
-	}
+	wrapper.failLists(errors.New("injected list failure"))
 	code, errJSON, _ := runSessionListCLIExit(t, h.cityPath, false, "--state", "all", "--json")
 	if code != 1 || !strings.Contains(errJSON, "injected list failure") {
 		t.Errorf("error --json = (%d, %q), want (1, injected list failure)", code, errJSON)

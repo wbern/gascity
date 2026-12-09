@@ -1072,14 +1072,12 @@ func sortSessionsCreatedDesc(sessions []session.Info) {
 }
 
 // doSessionListFallback is the direct-bd path for "gc session list".
-var openSessionListStore = openCityStore
-
 func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, stdout, stderr io.Writer) int {
 	storeStderr := stderr
 	if jsonOutput {
 		storeStderr = io.Discard
 	}
-	store, code := openSessionListStore(storeStderr, "gc session list")
+	store, code := openCityStore(storeStderr, "gc session list")
 	if store == nil {
 		if jsonOutput {
 			return writeJSONError(stdout, stderr, "store_open_failed", "gc session list: opening bead store failed", code)

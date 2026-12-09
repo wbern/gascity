@@ -52,7 +52,7 @@ func inProcessWorkQueryRunner(ctx context.Context, cityPath string, cfg *config.
 			closeBeadStoreHandle(result.Store)
 			return fallback(command, dir, env)
 		}
-		out, handled, runErr := runDefaultWorkQueryInProcessFor(ctx, result.Store, result.Diagnostic.NativeStoreEligible, a, envMap, topo)
+		out, handled, runErr := runDefaultWorkQueryInProcessFor(ctx, readywork.Leg{Store: result.Store}, result.Diagnostic.NativeStoreEligible, a, envMap, topo)
 		// A failed in-process read is not the shell's answer: the shell query
 		// reads the store its own way and reports its own failure.
 		if !handled || runErr != nil {
@@ -66,15 +66,9 @@ func inProcessWorkQueryRunner(ctx context.Context, cityPath string, cfg *config.
 // does not reproduce; the caller runs the shell query instead.
 var errWorkQueryNeedsShell = errors.New("work query needs the shell form")
 
-// runDefaultWorkQueryInProcess is runDefaultWorkQueryInProcessFor on the
-// zero topology: a single-store city at the default bd-1.0.4 compatibility.
-func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, nativeEligible bool, a *config.Agent, envMap map[string]string) (string, bool, error) {
-	return runDefaultWorkQueryInProcessFor(ctx, store, nativeEligible, a, envMap, config.QueryTopology{})
-}
-
 // runDefaultWorkQueryInProcessFor answers the default work_query
-// (buildWorkQuery for topo) in process, tier for tier in the shell form's
-// order. handled=false means the caller must run the shell query instead: this
+// (buildWorkQuery for topo) in process over leg, the one store the work query
+// reads, tier for tier in the shell form's order. handled=false means the caller must run the shell query instead: this
 // reader only answers the cases it reproduces.
 //
 // Its reads merge the issues and wisps tiers in readywork's canonical order
@@ -91,24 +85,24 @@ func runDefaultWorkQueryInProcess(ctx context.Context, store beads.Store, native
 //     compatibility `bd ready --include-ephemeral` merges the tiers itself,
 //     in the same default order (see routedReadyTierCommand), so the merged
 //     answer is used as is.
-func runDefaultWorkQueryInProcessFor(ctx context.Context, store beads.Store, nativeEligible bool, a *config.Agent, envMap map[string]string, topo config.QueryTopology) (string, bool, error) {
-	out, handled, err := runDefaultWorkQueryTiers(ctx, store, nativeEligible, a, envMap, topo.Beads.UsesBD105ReadySemantics())
+func runDefaultWorkQueryInProcessFor(ctx context.Context, leg readywork.Leg, nativeEligible bool, a *config.Agent, envMap map[string]string, topo config.QueryTopology) (string, bool, error) {
+	out, handled, err := runDefaultWorkQueryTiers(ctx, leg, nativeEligible, a, envMap, topo.Beads.UsesBD105ReadySemantics())
 	if errors.Is(err, errWorkQueryNeedsShell) {
 		return "", false, nil
 	}
 	return out, handled, err
 }
 
-func runDefaultWorkQueryTiers(ctx context.Context, store beads.Store, nativeEligible bool, a *config.Agent, envMap map[string]string, mergedReady bool) (string, bool, error) {
-	if store == nil || a == nil {
+func runDefaultWorkQueryTiers(ctx context.Context, leg readywork.Leg, nativeEligible bool, a *config.Agent, envMap map[string]string, mergedReady bool) (string, bool, error) {
+	if leg.Store == nil || a == nil {
 		return "", false, nil
 	}
 	identities, ok := defaultWorkQueryIdentities(envMap)
 	if !ok {
 		return "", false, nil
 	}
-	legs := []readywork.Leg{{Store: store}}
-	live := beads.LiveFor(store)
+	legs := []readywork.Leg{leg}
+	live := beads.LiveFor(leg.Store)
 	readReady := func(q readywork.Query) ([]readywork.ReadyBead, error) {
 		rows, err := readywork.ReadContext(ctx, legs, q)
 		if err != nil {
