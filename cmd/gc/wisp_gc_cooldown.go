@@ -35,7 +35,7 @@ func (r *orphanCooldownRegistry) complete(key beads.StoreIdentity, end time.Time
 
 func (m *memoryWispGC) runOrphanArm(store beads.Store, cutoff time.Time) (int, error) {
 	if reapOrphansEnforced() {
-		return reapOrphanedClosedWisps(store, cutoff, wispGCReapOrphanBatchCap)
+		return m.reapOrphanPage(store, cutoff)
 	}
 	clock := m.orphanNow
 	if clock == nil {
@@ -59,7 +59,15 @@ func (m *memoryWispGC) runOrphanArm(store beads.Store, cutoff time.Time) (int, e
 		}
 		log.Printf("wisp gc: orphan invocation completed start=%s end=%s", start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano))
 	}()
-	return reapOrphanedClosedWisps(store, cutoff, wispGCReapOrphanBatchCap)
+	return m.reapOrphanPage(store, cutoff)
+}
+
+// reapOrphanPage runs one bounded orphan-reap window from the tracker's resume
+// cursor and stores where the next sweep should continue.
+func (m *memoryWispGC) reapOrphanPage(store beads.Store, cutoff time.Time) (int, error) {
+	reaped, next, err := reapOrphanedClosedWispsPage(store, cutoff, wispGCReapOrphanBatchCap, wispGCReapOrphanScanCap, m.orphanReapCursor)
+	m.orphanReapCursor = next
+	return reaped, err
 }
 
 func (cr *CityRuntime) standaloneStoreResult() beads.StoreOpenResult {

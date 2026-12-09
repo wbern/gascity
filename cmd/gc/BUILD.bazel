@@ -2563,6 +2563,7 @@ go_test(
         "wisp_gc_cooldown_test.go",
         "wisp_gc_fenced_delete_test.go",
         "wisp_gc_lane_split_test.go",
+        "wisp_gc_orphan_bounded_test.go",
         "wisp_gc_rig_steps_test.go",
         "wisp_gc_round4_split_test.go",
         "wisp_gc_round5_split_test.go",

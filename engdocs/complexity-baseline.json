@@ -676,6 +676,12 @@
       "ccn": 35
     },
     {
+      "package": "main",
+      "function": "reapOrphanedClosedWispsPage",
+      "file": "cmd/gc/wisp_gc.go",
+      "ccn": 35
+    },
+    {
       "package": "productmetrics",
       "function": "(*spoolSweepState).reserveRelocationSlots",
       "file": "internal/productmetrics/spool.go",
@@ -793,12 +799,6 @@
       "package": "main",
       "function": "realizePoolDesiredSessionsAt",
       "file": "cmd/gc/build_desired_state.go",
-      "ccn": 33
-    },
-    {
-      "package": "main",
-      "function": "reapOrphanedClosedWisps",
-      "file": "cmd/gc/wisp_gc.go",
       "ccn": 33
     },
     {
