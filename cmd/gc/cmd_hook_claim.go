@@ -5172,7 +5172,7 @@ func hookClaimProxiedReadStore(ctx context.Context, dir string, env []string, ac
 		return nil, false
 	}
 	if !result.Diagnostic.NativeStoreEligible {
-		closeBeadStoreHandle(result.Store)
+		_ = closeBeadStoreHandle(result.Store) //nolint:errcheck // best-effort close of an ineligible store before falling back
 		return nil, false
 	}
 	return result.Store, true

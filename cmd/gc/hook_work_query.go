@@ -49,7 +49,7 @@ func inProcessWorkQueryRunner(ctx context.Context, cityPath string, cfg *config.
 			return fallback(command, dir, env)
 		}
 		if !result.Diagnostic.NativeStoreEligible {
-			closeBeadStoreHandle(result.Store)
+			_ = closeBeadStoreHandle(result.Store) //nolint:errcheck // best-effort close of an ineligible store before falling back
 			return fallback(command, dir, env)
 		}
 		out, handled, runErr := runDefaultWorkQueryInProcessFor(ctx, readywork.Leg{Store: result.Store}, result.Diagnostic.NativeStoreEligible, a, envMap, topo)
