@@ -242,7 +242,7 @@ type memoryWispGC struct {
 	sessionPurgeCursor *beads.SeekBoundary
 	// orphanReapCursor is where the orphaned-closed-wisp sweep resumes, in the
 	// same (created_at, id) order and with the same reset-at-end rule as
-	// sessionPurgeCursor (reapOrphanedClosedWispsPage).
+	// sessionPurgeCursor (reapOrphanedClosedWisps).
 	orphanReapCursor *beads.SeekBoundary
 	// notes are the refusals and per-root log lines this tracker remembers
 	// across passes (wispGCNotes).
@@ -724,20 +724,12 @@ func isOrderTrackingBead(b beads.Bead) bool {
 // dry-run notice. Per-bead delete errors are joined and never abort the sweep.
 // The batch cap bounds reaps per sweep so the backlog drains over multiple ticks.
 //
-// It is the one-pass form of reapOrphanedClosedWispsPage: the oldest
-// wispGCReapOrphanScanCap aged candidates, no resume cursor.
-func reapOrphanedClosedWisps(store beads.Store, cutoff time.Time, batchCap int) (int, error) {
-	reaped, _, err := reapOrphanedClosedWispsPage(store, cutoff, batchCap, wispGCReapOrphanScanCap, nil)
-	return reaped, err
-}
-
-// reapOrphanedClosedWispsPage is reapOrphanedClosedWisps over one bounded
-// window of the candidate set (gci-dnzgtd). The listing itself is bounded: only
-// closed wisp-tier rows created before cutoff are read (CreatedBefore rides down
-// to the backing query, so recent rows are never fetched), oldest first, at most
-// scanCap of them, resuming strictly after cursor in (created_at, id) order.
-// The unbounded "every closed wisp row" read this replaces is what timed out on
-// a ~105k-row wisps table and left the sweep purging nothing.
+// The listing itself is bounded too (gci-dnzgtd): only closed wisp-tier rows
+// created before cutoff are read (CreatedBefore rides down to the backing
+// query, so recent rows are never fetched), oldest first, at most scanCap of
+// them, resuming strictly after cursor in (created_at, id) order. The
+// unbounded "every closed wisp row" read this replaces is what timed out on a
+// ~105k-row wisps table and left the sweep purging nothing.
 //
 // A window is scanCap rather than batchCap rows because the safety fences skip
 // rows (live roots, tracking history, non-leaves); the cursor makes those skips
@@ -747,7 +739,7 @@ func reapOrphanedClosedWisps(store beads.Store, cutoff time.Time, batchCap int) 
 // aged candidate set is exhausted (the next pass starts over from the oldest).
 // A failed listing returns cursor unchanged. In dry-run the would-reap count is
 // therefore per window, not the whole backlog.
-func reapOrphanedClosedWispsPage(store beads.Store, cutoff time.Time, batchCap, scanCap int, cursor *beads.SeekBoundary) (int, *beads.SeekBoundary, error) {
+func reapOrphanedClosedWisps(store beads.Store, cutoff time.Time, batchCap, scanCap int, cursor *beads.SeekBoundary) (int, *beads.SeekBoundary, error) {
 	if store == nil {
 		return 0, cursor, fmt.Errorf("reaping orphaned closed wisps: bead store unavailable")
 	}

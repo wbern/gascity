@@ -3060,7 +3060,7 @@ func TestPurgeClosedInfraSessionsReReadsLive(t *testing.T) {
 func TestWispGC_ReapChecksRootlessEdgesLive(t *testing.T) {
 	withReapOrphansEnforced(t, true)
 	cache := closedRowCachedWithEdgeAddedBehind(t, "gcg-rootless", "task", true)
-	reaped, err := reapOrphanedClosedWisps(cache, time.Now().Add(time.Hour), 500)
+	reaped, _, err := reapOrphanedClosedWisps(cache, time.Now().Add(time.Hour), 500, wispGCReapOrphanScanCap, nil)
 	if err != nil {
 		t.Fatalf("reapOrphanedClosedWisps: %v", err)
 	}
@@ -3094,7 +3094,7 @@ func TestWispGC_ReapResolvesRootsLive(t *testing.T) {
 	if got, _ := cache.Get("gcg-root"); got.Status != "closed" {
 		t.Fatalf("precondition: cached root = %q, want the stale closed row", got.Status)
 	}
-	reaped, err := reapOrphanedClosedWisps(cache, time.Now().Add(time.Hour), 500)
+	reaped, _, err := reapOrphanedClosedWisps(cache, time.Now().Add(time.Hour), 500, wispGCReapOrphanScanCap, nil)
 	if err != nil {
 		t.Fatalf("reapOrphanedClosedWisps: %v", err)
 	}
@@ -3129,7 +3129,7 @@ func TestWispGC_ReapSkipsOrderTrackingRowsWithoutProbing(t *testing.T) {
 	store := newGCStore(existing)
 
 	logOutput := captureWispGCLog(t, func() {
-		reaped, err := reapOrphanedClosedWisps(store, now.Add(-time.Hour), 0)
+		reaped, _, err := reapOrphanedClosedWisps(store, now.Add(-time.Hour), 0, wispGCReapOrphanScanCap, nil)
 		if err != nil {
 			t.Fatalf("reapOrphanedClosedWisps: %v", err)
 		}
@@ -3171,7 +3171,7 @@ func TestWispGC_ReapDryRunEstimateExcludesOrderTrackingRows(t *testing.T) {
 	})
 
 	logOutput := captureWispGCLog(t, func() {
-		reaped, err := reapOrphanedClosedWisps(store, now.Add(-time.Hour), 0)
+		reaped, _, err := reapOrphanedClosedWisps(store, now.Add(-time.Hour), 0, wispGCReapOrphanScanCap, nil)
 		if err != nil {
 			t.Fatalf("reapOrphanedClosedWisps: %v", err)
 		}

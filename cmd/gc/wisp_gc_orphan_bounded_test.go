@@ -58,9 +58,9 @@ func TestWispGC_ReapOrphanListingIsBoundedByCutoffAndScanCap(t *testing.T) {
 	cutoff := now.Add(-time.Hour)
 	store := &orphanListRecorder{gcTestStore: newGCStore(orphanBacklog(now, 50, 5))}
 
-	reaped, next, err := reapOrphanedClosedWispsPage(store, cutoff, 3, 10, nil)
+	reaped, next, err := reapOrphanedClosedWisps(store, cutoff, 3, 10, nil)
 	if err != nil {
-		t.Fatalf("reapOrphanedClosedWispsPage: %v", err)
+		t.Fatalf("reapOrphanedClosedWisps: %v", err)
 	}
 	if reaped != 3 {
 		t.Fatalf("reaped = %d, want the batch cap 3", reaped)
@@ -87,18 +87,23 @@ func TestWispGC_ReapOrphanListingIsBoundedByCutoffAndScanCap(t *testing.T) {
 	}
 }
 
-// The one-pass wrapper the existing callers use is bounded too.
-func TestWispGC_ReapOrphanOnePassUsesScanCap(t *testing.T) {
+// The production arm (runOrphanArm, dry-run default) reads through the same
+// bounded listing.
+func TestWispGC_ReapOrphanArmUsesScanCap(t *testing.T) {
 	withReapOrphansEnforced(t, false)
 	withReapOrphanScanCap(t, 7)
 	now := time.Now()
 	store := &orphanListRecorder{gcTestStore: newGCStore(orphanBacklog(now, 20, 0))}
 
-	if _, err := reapOrphanedClosedWisps(store, now.Add(-time.Hour), 500); err != nil {
-		t.Fatalf("reapOrphanedClosedWisps: %v", err)
+	m := newWispGC(time.Minute, time.Hour, 0).(*memoryWispGC)
+	if _, err := m.runOrphanArm(store, now.Add(-time.Hour)); err != nil {
+		t.Fatalf("runOrphanArm: %v", err)
 	}
 	if len(store.queries) != 1 || store.queries[0].Limit != 7 || len(store.returned[0]) != 7 {
 		t.Fatalf("queries = %+v returned = %v, want one listing bounded to 7", store.queries, store.returned)
+	}
+	if m.orphanReapCursor == nil || m.orphanReapCursor.ID != "aged-006" {
+		t.Fatalf("orphanReapCursor = %+v, want resume after aged-006", m.orphanReapCursor)
 	}
 }
 
@@ -112,7 +117,7 @@ func TestWispGC_ReapOrphanNeverListsOrReapsRowsNewerThanCutoff(t *testing.T) {
 
 	var cursor *beads.SeekBoundary
 	for sweep := 0; sweep < 10; sweep++ {
-		_, next, err := reapOrphanedClosedWispsPage(store, cutoff, 2, 4, cursor)
+		_, next, err := reapOrphanedClosedWisps(store, cutoff, 2, 4, cursor)
 		if err != nil {
 			t.Fatalf("sweep %d: %v", sweep, err)
 		}

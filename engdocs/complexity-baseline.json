@@ -677,7 +677,7 @@
     },
     {
       "package": "main",
-      "function": "reapOrphanedClosedWispsPage",
+      "function": "reapOrphanedClosedWisps",
       "file": "cmd/gc/wisp_gc.go",
       "ccn": 35
     },
