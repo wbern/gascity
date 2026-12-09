@@ -85,6 +85,13 @@ func nativeListReadRequest() issueops.ListRequest {
 		IncludeGates:     true,
 		IncludeInfra:     true,
 		IncludeEphemeral: true,
+		// SkipCounts: beadFromNativeIssueRow reads only the Issue and Parent;
+		// DependencyCount/DependentCount/CommentCount are never consulted in
+		// process. Each count is its own whole-table aggregate join (the
+		// reverse-blocker one cannot use an index), so hydrating them made
+		// every in-process list pay for numbers nothing reads. Measured on
+		// GC3 hq: a gc:session list 0.68-0.88s with counts, 0.48-0.64s without.
+		SkipCounts: true,
 	}
 }
 
