@@ -4,6 +4,10 @@ import { describe, it, expect } from "vitest";
 import { GcClient } from "../src/gc-client.js";
 import { WriteGate, WRITE_SCOPE, type WriteConfig } from "../src/writes.js";
 import { buildTools, type Deps } from "../src/tools.js";
+import { AuditLog, clientTag } from "../src/audit.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const DOMAIN = ["mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling"] as const;
 const ARGS: Record<(typeof DOMAIN)[number], Record<string, unknown>> = {
@@ -153,5 +157,51 @@ describe("(g) per-client write buckets inside a global outer cap", () => {
     const s = setup({ perMinute: 1 });
     expect((await mail(s, { ...A, client: "ChatGPT" }, 1)).structured.sent).toBe(true);
     expect((await mail(s, { ...B, client: "ChatGPT" }, 1)).structured.sent).toBe(true);
+  });
+});
+
+describe("(b) every write audit line carries the OAuth client id tag and the target", () => {
+  it("sent and refused domain writes name the client tag (never the raw id) and whom they reach", async () => {
+    const s = setup({ allow: ["crm/*", "gas-city-wbern/*"], perMinute: 50 }, { mailFrom: "crm/steve" });
+    const tag = clientTag("oauth-client-chatgpt");
+    expect(tag).toMatch(/^[0-9a-f]{8}$/);
+    await s.call("mail_send");                                                   // sent
+    await s.call("mail_send", { to: "mayor", subject: "x" });                   // refused by the list
+    await s.call("mail_reply");                                                  // sent, recipient looked up
+    await s.call("mail_mark_read");
+    await s.call("bead_create");
+    await s.call("bead_sling");
+    await s.call("bead_sling", { target: "deployer", bead: "b9", rig: "gas-city-infra" });
+    const by = (r: string, t: string) => s.audit.find((e) => e.intent === r && e.target === t);
+    expect(by("mail_send", "crm/steve")).toMatchObject({ client: tag, app: "ChatGPT (owner client)", result: "sent", preview: "Hi: Hello there" });
+    expect(by("mail_send", "mayor")).toMatchObject({ client: tag, result: "not_in_allow_list" });
+    expect(by("mail_reply", "crm/steve")).toMatchObject({ client: tag, ref: "m1", result: "sent", preview: "Yes please" });
+    expect(by("mail_mark_read", "mail:m1")).toMatchObject({ client: tag, ref: "m1", result: "sent" });
+    expect(by("bead_create", "gas-city-wbern")).toMatchObject({ client: tag, rig: "gas-city-wbern", preview: "A task: Do the thing" });
+    expect(by("bead_sling", "gas-city-wbern/polecat")).toMatchObject({ client: tag, rig: "gas-city-wbern", ref: "b1", result: "sent" });
+    expect(by("bead_sling", "gas-city-infra/deployer")).toMatchObject({ client: tag, ref: "b9", result: "not_in_allow_list" });
+    for (const e of s.audit) { expect(e.client, JSON.stringify(e)).toBe(tag); expect(e.target, JSON.stringify(e)).toBeTruthy(); }
+    expect(JSON.stringify(s.audit)).not.toContain("oauth-client-chatgpt");
+  });
+  it("session writes carry the client tag and the resolved session as target, refused or sent", async () => {
+    const s = setup({ deny: ["claude-*"] });
+    await s.gate.submit(s.who, "steve", "please run the tests");
+    await s.gate.submit(s.who, "claude-william", "hi");
+    expect(s.audit[0]).toMatchObject({ client: clientTag("oauth-client-chatgpt"), target: "gc2-wisp-ste", result: "sent" });
+    expect(s.audit[1]).toMatchObject({ client: clientTag("oauth-client-chatgpt"), target: "gc2-wisp-www", result: "denied_session" });
+  });
+  it("without an OAuth principal the client tag hashes the display name; the JSONL line keeps an 80-char redacted preview", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-hard-"));
+    try {
+      const file = path.join(dir, "audit.jsonl"), log = new AuditLog(file);
+      const s = setup();
+      const gate = new WriteGate((s.gate as any).gc, { enabled: true }, (e) => log.write(e));
+      await gate.operation({ client: "Claude", scopes: [WRITE_SCOPE] }, "mail_send", "city", { to: "crm/steve", subject: "Status", body: "token=sk-abcdefghijklmnopqrstuvwxyz0123 " + "word ".repeat(40) });
+      const line = JSON.parse(fs.readFileSync(file, "utf8").trim());
+      expect(line).toMatchObject({ kind: "write", client: clientTag("Claude"), target: "crm/steve", result: "sent" });
+      expect(line.preview.length).toBeLessThanOrEqual(80);
+      expect(line.preview).toMatch(/^Status: /);
+      expect(line.preview).not.toContain("abcdefghijklmnopqrstuvwxyz0123");
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

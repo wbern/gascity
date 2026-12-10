@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import crypto from "node:crypto";
 import path from "node:path";
 import express from "express";
 import type http from "node:http";
@@ -14,7 +13,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createMcpServer } from "./server.js";
 import { OwnerApprovalProvider, RateLimiter, SCOPE, type ChatgptClientSpec } from "./oauth.js";
 import { SendMarkers, WriteGate, type WriteConfig } from "./writes.js";
-import { AuditLog } from "./audit.js";
+import { AuditLog, clientTag } from "./audit.js";
 import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
 
@@ -235,7 +234,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   }, askScopes, bearer, express.json({ limit: "64kb" }), async (req, res) => {
     const client = req.auth?.clientId ?? "?";
     if (!callLimiter.hit(client)) { res.status(429).json({ error: "rate_limited" }); return; }
-    const mcp = createMcpServer(deps, (c) => audit.write({ kind: "tool", client: crypto.createHash("sha256").update(client).digest("hex").slice(0, 8), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
+    const mcp = createMcpServer(deps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
       { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: req.auth?.scopes ?? [] });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => { void transport.close(); void mcp.close(); });
