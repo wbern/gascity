@@ -55,9 +55,6 @@ if (process.env.GC_MCP_CHATGPT_ENABLED === "1") {
   console.error(`gc-mcp: ChatGPT client enabled (${chatgpt.redirectUris.length} redirect URI(s), ${secretHash ? "confidential" : "public"})` + (chatgpt.redirectUris.length ? "" : ": it cannot authorize until GC_MCP_CHATGPT_REDIRECTS is set"));
 }
 
-// Phase 4 write control: OFF unless GC_MCP_WRITES_ENABLED=1. gc3 is the owner's machine: NO session is denied by default and every session is treated the same
-// (gc:write sends to any session). The lists below are OPTIONAL operator settings, empty by default: GC_MCP_WRITE_DENY_SESSIONS, GC_MCP_WRITE_ALLOW_SESSIONS,
-// GC_MCP_WRITE_ALLOW_ATTACHED=0 (refuse a session a person is attached to). The WRITES_DISABLED file in the state dir switches writes off for the next request.
 /** A 0/1 switch: unset = the default; anything other than 0 or 1 refuses to start (a typo must not silently flip a write rail). */
 function flag(name: string, dflt: boolean): boolean {
   const v = process.env[name];
@@ -72,6 +69,9 @@ function count(name: string): number | undefined {
   if (!/^\d{1,4}$/.test(v) || Number(v) < 1 || Number(v) > 1000) throw new Error(`${name} must be a whole number from 1 to 1000, got ${JSON.stringify(v).slice(0, 20)}`);
   return Number(v);
 }
+// Phase 4 write control: OFF unless GC_MCP_WRITES_ENABLED=1. gc3 is the owner's machine: NO session is denied by default and every session is treated the same
+// (gc:write sends to any session). The lists below are OPTIONAL operator settings, empty by default: GC_MCP_WRITE_DENY_SESSIONS, GC_MCP_WRITE_ALLOW_SESSIONS,
+// GC_MCP_WRITE_ALLOW_ATTACHED=0 (refuse a session a person is attached to). The WRITES_DISABLED file in the state dir switches writes off for the next request.
 let writes: WriteConfig | undefined;
 if (process.env.GC_MCP_WRITES_ENABLED === "1") {
   const csv = (v?: string) => (v ? v.split(",").map((s) => s.trim()).filter(Boolean) : undefined);
