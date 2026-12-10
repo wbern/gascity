@@ -16,8 +16,9 @@ export interface ToolDef {
   title: string;
   description: string;
   inputShape: z.ZodRawShape;
-  // Read tools say readOnlyHint. Write tools deliberately OMIT it (the MCP default is "not read-only") so clients treat them as writes.
-  annotations: { readOnlyHint: true; destructiveHint: false; openWorldHint: false } | { destructiveHint: false; openWorldHint: false; idempotentHint: false };
+  // Read tools say readOnlyHint. Write tools deliberately OMIT it (the MCP default is "not read-only") and say destructiveHint, so clients treat them as
+  // writes and may ask the person first; openWorldHint marks the writes whose text reaches an autonomous agent that can act outside Gas City.
+  annotations: { readOnlyHint: true; destructiveHint: false; openWorldHint: false } | { destructiveHint: true; openWorldHint: boolean; idempotentHint: boolean };
   isWrite?: true;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   handler: (args: any) => Promise<ToolResult>;
@@ -191,7 +192,12 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   // The handlers re-check everything, so a stale listing cannot send anything.
   if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return reads;
   const gate = d.writes;
-  const WRITE_ANN = { destructiveHint: false, openWorldHint: false, idempotentHint: false } as const;
+  const WRITE_ANN = { destructiveHint: true, openWorldHint: true, idempotentHint: false } as const;             // text an agent will act on
+  const DOMAIN_ANN: Record<DomainOp, ToolDef["annotations"]> = {
+    mail_send: WRITE_ANN, mail_reply: WRITE_ANN, bead_sling: WRITE_ANN,
+    bead_create: { destructiveHint: true, openWorldHint: false, idempotentHint: false },       // creates a record; routing it is a separate bead_sling
+    mail_mark_read: { destructiveHint: true, openWorldHint: false, idempotentHint: true },     // flips one flag in Gas City
+  };
   const writeTools: ToolDef[] = [
     {
       name: "send_to_session", title: "Say something to an agent", isWrite: true,
@@ -217,7 +223,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   };
   for(const kind of gate.domainActive?Object.keys(DOMAIN_SCHEMAS) as DomainOp[]:[]){
     const needsId=kind==='mail_reply'||kind==='mail_mark_read';
-    writeTools.push({name:kind,title:domainMeta[kind][0],description:domainMeta[kind][1],isWrite:true,annotations:WRITE_ANN,
+    writeTools.push({name:kind,title:domainMeta[kind][0],description:domainMeta[kind][1],isWrite:true,annotations:DOMAIN_ANN[kind],
       inputShape:{...DOMAIN_SCHEMAS[kind].shape,...(needsId?{id:z.string().min(1).max(128)}:{})},
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
