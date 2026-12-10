@@ -215,7 +215,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     bead_create:['Create a piece of work','Use when the owner asks you to create a new task in a named rig. Creates work; ask separately before routing it.'],
     bead_sling:['Route work to an agent','Use when the owner asks you to route an existing piece of work to a named worker or pool in a named rig. No forced reassignment.'],
   };
-  for(const kind of Object.keys(DOMAIN_SCHEMAS) as DomainOp[]){
+  for(const kind of gate.domainActive?Object.keys(DOMAIN_SCHEMAS) as DomainOp[]:[]){
     const needsId=kind==='mail_reply'||kind==='mail_mark_read';
     writeTools.push({name:kind,title:domainMeta[kind][0],description:domainMeta[kind][1],isWrite:true,annotations:WRITE_ANN,
       inputShape:{...DOMAIN_SCHEMAS[kind].shape,...(needsId?{id:z.string().min(1).max(128)}:{})},

@@ -63,6 +63,7 @@ export interface WriteConfig {
   defaultSession?: string;    // what an omitted `session` means
   journalFile?: string;       // private durable submit/respond intent guard; no payloads
   replayWindowMs?: number;    // default 60 s
+  domainWrites?: boolean;     // default TRUE (GC_MCP_DOMAIN_WRITES): false hides and refuses mail_send, mail_reply, mail_mark_read, bead_create, bead_sling
   confirm?: (ctx: ConfirmCtx) => Promise<Confirmation>;
 }
 export interface WriteCtx { client: string; principal?: string; scopes: string[] }
@@ -98,7 +99,10 @@ export class WriteGate {
 
   /** The deny and allow lists (deny always wins). Used by writes, and by the voice read tools to decide what a gc:write holder may read. */
   permits(hit: SessionRef): { ok: true } | { ok: false; reason: "denied_session" | "not_in_allow_list" } {
-    const names = identifiers(hit);
+    return this.permitsNames(identifiers(hit));
+  }
+  /** The same deny/allow test for plain names (a mail recipient, a sling target and their rig-qualified forms). */
+  permitsNames(names: string[]): { ok: true } | { ok: false; reason: "denied_session" | "not_in_allow_list" } {
     if (names.some((n) => this.deny.some((p) => globMatch(p, n)))) return { ok: false, reason: "denied_session" };
     if (this.allow && !names.some((n) => this.allow!.some((p) => globMatch(p, n)))) return { ok: false, reason: "not_in_allow_list" };
     return { ok: true };
@@ -120,6 +124,28 @@ export class WriteGate {
     }, { action, text, requestId });
   }
 
+  /** Mail and bead tools are on: writes are active and GC_MCP_DOMAIN_WRITES is not 0. */
+  get domainActive(): boolean { return this.active && this.cfg.domainWrites !== false; }
+  private get listsConfigured(): boolean { return this.deny.length > 0 || !!this.allow; }
+
+  /** Who a domain write reaches, for the session lists: the names to test and the label to say. Undefined = no recipient (bead_create, mail_mark_read). */
+  private async recipientOf(kind: DomainOp, id: string, body: Record<string, unknown>): Promise<{ names: string[]; label: string } | "unknown" | undefined> {
+    const qualified = (name: string, rig?: unknown) => {
+      const r = typeof rig === "string" && rig ? rig : undefined;
+      return { names: r && !name.startsWith(`${r}/`) ? [name, `${r}/${name}`] : [name], label: r && !name.startsWith(`${r}/`) ? `${r}/${name}` : name };
+    };
+    if (kind === "mail_send") return qualified(String(body.to), body.rig);
+    if (kind === "bead_sling") return qualified(String(body.target), body.rig);
+    if (kind === "mail_reply") {
+      if (!this.listsConfigured) return undefined;   // no lists: no lookup, nothing changes
+      try {
+        const m = (await this.gc.get(`/mail/${encodeURIComponent(id)}`)) as { from?: unknown; rig?: unknown };
+        return typeof m?.from === "string" && m.from ? qualified(m.from, m.rig) : "unknown";
+      } catch { return "unknown"; }
+    }
+    return undefined;
+  }
+
   /** Domain writes enter the same run boundary and share its limiter, replay cache, switches and audit. */
   operation(ctx:WriteCtx,kind:DomainOp,id:string,body:Record<string,unknown>):Promise<WriteResult>{
     return this.run(ctx,kind,id,JSON.stringify(body),undefined,async(target,key)=>
@@ -131,10 +157,16 @@ export class WriteGate {
     const refuse=(reason:string,text:string):WriteResult=>{log(reason,false);return{text,structured:{sent:false,reason}};};
     if(!ctx.scopes.includes(WRITE_SCOPE))return refuse('no_write_scope','This connection only has read access.');
     if(!this.active)return refuse('writes_disabled','Writes are switched off by the owner.');
+    if(this.cfg.domainWrites===false)return refuse('domain_writes_disabled','Mail and bead actions are switched off by the owner. Messages to sessions still work.');
     if(!Object.hasOwn(DOMAIN_SCHEMAS,kind)||!SESSION_ID.test(id)||Buffer.byteLength(preview,'utf8')>8000)return refuse('bad_input','That action has invalid or oversized input.');
     let body:unknown;try{body=JSON.parse(preview);}catch{return refuse('bad_input','That action has invalid input.');}
     const parsed=DOMAIN_SCHEMAS[kind].safeParse(body);
     if(!parsed.success)return refuse('bad_input','That action has invalid or unapproved fields.');
+    // The session deny/allow lists (deny wins) also guard who mail and routed work reach.
+    const to=await this.recipientOf(kind,id,parsed.data as Record<string,unknown>);
+    if(to==='unknown')return refuse('recipient_unknown','I could not look up who that mail came from, so nothing was sent.');
+    if(to){const perm=this.permitsNames(to.names);const label=clip(redactText(to.label),60);
+      if(!perm.ok)return refuse(perm.reason,perm.reason==='denied_session'?`${label} is on the do-not-write list, so nothing was sent.`:`${label} is not on the write allow list, so nothing was sent.`);}
     const digest=crypto.createHash('sha256').update([ctx.principal??ctx.client,kind,id,JSON.stringify(parsed.data)].join('\0')).digest('hex');
     const now=this.nowMs(),windowMs=this.cfg.replayWindowMs??REPLAY_WINDOW_MS;
     for(const[k,v]of this.replays)if(now-v.at>windowMs)this.replays.delete(k);
