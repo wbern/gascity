@@ -9872,3 +9872,73 @@ func TestSweepClosedOrderTrackingRetentionAcrossStoresBounded_NoTimeBound(t *tes
 		t.Fatalf("deleted = %d, want %d (CLI path has no time bound)", deleted, eligible)
 	}
 }
+
+// TestOrderTrackingRetentionWatchdog_ZeroProgressTimeoutKeepsFullInterval pins
+// that a pass which spends its time budget without deleting anything stamps
+// the normal interval rather than the catch-up one: a store stuck re-checking
+// the same expensive roots must not cost 30 s of lane and Dolt every minute.
+func TestOrderTrackingRetentionWatchdog_ZeroProgressTimeoutKeepsFullInterval(t *testing.T) {
+	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
+	seed := make([]beads.Bead, 0, minClosedOrderTrackingRetained+2)
+	for i := range minClosedOrderTrackingRetained + 2 {
+		seed = append(seed, beads.Bead{
+			ID:        fmt.Sprintf("stuck-%02d", i),
+			Title:     "order:stuck",
+			Status:    "closed",
+			Type:      "task",
+			CreatedAt: now.Add(-8*24*time.Hour + time.Duration(i)*time.Minute),
+			Labels:    []string{"order-run:stuck", labelOrderTracking},
+			Ephemeral: true,
+		})
+	}
+	store := beads.NewMemStoreFrom(100, seed, nil)
+	// Every clock read spends the whole budget, so the pass times out
+	// before its first delete.
+	wall := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	cr := &CityRuntime{
+		cityName:            "test-city",
+		cfg:                 &config.City{Workspace: config.Workspace{Name: "test-city"}},
+		standaloneCityStore: store,
+		stdout:              io.Discard,
+		stderr:              io.Discard,
+		logPrefix:           "gc test",
+		retentionNow: func() time.Time {
+			wall = wall.Add(orderTrackingRetentionWatchdogPassTimeBudget)
+			return wall
+		},
+	}
+	cr.runOrderTrackingRetentionWatchdog(cr.cfg, now)
+	if _, err := store.Get("stuck-00"); err != nil {
+		t.Fatalf("stuck-00 deleted by a pass that should have timed out first: %v", err)
+	}
+	if !cr.orderTrackingRetentionWatchdogLast.Equal(now) {
+		t.Fatalf("orderTrackingRetentionWatchdogLast = %v, want %v (zero-progress timeout keeps the full interval)", cr.orderTrackingRetentionWatchdogLast, now)
+	}
+}
+
+// TestBeginStartupReadiness_MarkReadyClearsStartupPending pins the gate's
+// production wiring: startup sets startupPending, and markReady — called on
+// readiness and deferred on every run() exit — clears it and closes the
+// readiness channel, idempotently.
+func TestBeginStartupReadiness_MarkReadyClearsStartupPending(t *testing.T) {
+	cr := &CityRuntime{}
+	ready, markReady := cr.beginStartupReadiness()
+	if !cr.startupPending.Load() {
+		t.Fatal("startupPending = false after beginStartupReadiness, want true")
+	}
+	select {
+	case <-ready:
+		t.Fatal("readiness channel closed before markReady")
+	default:
+	}
+	markReady()
+	markReady() // deferred exit path after readiness: must not panic
+	if cr.startupPending.Load() {
+		t.Fatal("startupPending = true after markReady, want false")
+	}
+	select {
+	case <-ready:
+	default:
+		t.Fatal("readiness channel still open after markReady")
+	}
+}

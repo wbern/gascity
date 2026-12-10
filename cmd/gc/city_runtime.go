@@ -780,15 +780,7 @@ func (cr *CityRuntime) run(ctx context.Context) {
 	// client-side timeout with no breadcrumbs (#gco-4pj); these log lines
 	// surface where startup is spending its budget.
 	startupBegan := time.Now()
-	startupReady := make(chan struct{})
-	var readyOnce sync.Once
-	cr.startupPending.Store(true)
-	markReady := func() {
-		readyOnce.Do(func() {
-			cr.startupPending.Store(false)
-			close(startupReady)
-		})
-	}
+	startupReady, markReady := cr.beginStartupReadiness()
 	defer markReady()
 	if total := cr.cfg.Daemon.StartReadyTimeoutDuration(); total > 0 {
 		go cr.startupReadinessWatchdog(ctx, startupReady, total/2, total)
@@ -2352,6 +2344,22 @@ func bulkDeleteMaxAge(_ *config.City) time.Duration {
 	return 24 * time.Hour
 }
 
+// beginStartupReadiness marks city startup pending and returns the readiness
+// channel plus an idempotent markReady that closes it and clears
+// startupPending. run() defers markReady, so the flag also clears when startup
+// gives up and run() exits.
+func (cr *CityRuntime) beginStartupReadiness() (<-chan struct{}, func()) {
+	startupReady := make(chan struct{})
+	var readyOnce sync.Once
+	cr.startupPending.Store(true)
+	return startupReady, func() {
+		readyOnce.Do(func() {
+			cr.startupPending.Store(false)
+			close(startupReady)
+		})
+	}
+}
+
 // runOrderTrackingRetentionWatchdog deletes closed order-tracking beads that
 // are past their TTL (defaulting to 7d) and beyond the retain-10 floor, at
 // most once every orderTrackingRetentionWatchdogInterval. It deletes at most
@@ -2409,12 +2417,20 @@ func (cr *CityRuntime) runOrderTrackingRetentionWatchdog(cfg *config.City, now t
 		fmt.Fprintf(cr.stderr, "%s: order-tracking retention watchdog: pruned %d closed bead(s)\n", cr.logPrefix, deleted) //nolint:errcheck // best-effort stderr
 	}
 	if timedOut {
-		// Work is left: make the next pass due after the catch-up interval
-		// rather than the full one, so a slow store still drains its backlog.
-		cr.orderTrackingRetentionWatchdogLast = now.Add(orderTrackingRetentionWatchdogCatchUpInterval - orderTrackingRetentionWatchdogInterval)
+		// A pass that made progress has work left: make the next pass due
+		// after the catch-up interval rather than the full one, so a slow
+		// store still drains its backlog. A pass that spent its budget without
+		// deleting anything (e.g. re-checking the same expensive roots) keeps
+		// the normal interval, so it does not burn the lane and Dolt every
+		// minute with no progress.
+		resumeIn := orderTrackingRetentionWatchdogInterval
+		if deleted > 0 {
+			resumeIn = orderTrackingRetentionWatchdogCatchUpInterval
+			cr.orderTrackingRetentionWatchdogLast = now.Add(orderTrackingRetentionWatchdogCatchUpInterval - orderTrackingRetentionWatchdogInterval)
+		}
 		if cr.stderr != nil {
-			fmt.Fprintf(cr.stderr, "%s: order-tracking retention watchdog: stopped at the %s pass time budget; resuming in %s\n", //nolint:errcheck // best-effort stderr
-				cr.logPrefix, orderTrackingRetentionWatchdogPassTimeBudget, orderTrackingRetentionWatchdogCatchUpInterval)
+			fmt.Fprintf(cr.stderr, "%s: order-tracking retention watchdog: stopped at the %s pass time budget after pruning %d; resuming in %s\n", //nolint:errcheck // best-effort stderr
+				cr.logPrefix, orderTrackingRetentionWatchdogPassTimeBudget, deleted, resumeIn)
 		}
 	}
 }
