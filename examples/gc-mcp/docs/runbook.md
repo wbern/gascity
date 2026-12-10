@@ -235,7 +235,7 @@ mail send/reply, sling), so Claude and ChatGPT may ask the person before calling
 | `GC_MCP_WRITE_ALLOW_ATTACHED` | `1` | `0` refuses a session a person is attached to |
 | `GC_MCP_WRITE_PER_MINUTE` | `20` | writes a minute for EACH OAuth client (by client id), 1 to 1000 |
 | `GC_MCP_WRITE_GLOBAL_PER_MINUTE` | `20` (or the per-client value if higher) | outer cap across all clients together, 1 to 1000, at least the per-client value |
-| `GC_MCP_PROVENANCE` | `0` | `1` starts session messages, mail bodies and bead descriptions with `[via gc-mcp · <client name>]`. Only `0` or `1` |
+| `GC_MCP_PROVENANCE` | `0` | `1` starts session messages, mail bodies and bead descriptions with `[via gc-mcp · <client name> · <client tag>]` (the tag is the audit's 8-hex OAuth client tag; the name is unverified). Only `0` or `1` |
 
 How the lists apply to mail and beads: `mail_send` tests the recipient `to` and, when `rig` is given, `rig/to`; `bead_sling` tests `target` and `rig/target`
 (so `gas-city-wbern/*` allows any agent in that rig); `mail_reply` looks up the original sender (`GET /mail/{id}`) only when a list is set, and refuses when that lookup

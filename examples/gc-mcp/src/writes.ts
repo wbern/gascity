@@ -51,17 +51,20 @@ export async function confirmWrite(_ctx: ConfirmCtx): Promise<Confirmation> {
 }
 
 /** THE provenance format: MCP-originated text (session messages, mail bodies, bead descriptions) starts with it when GC_MCP_PROVENANCE=1. */
-export const PROVENANCE_FORMAT = "[via gc-mcp · {client}]";
+export const PROVENANCE_FORMAT = "[via gc-mcp · {client} · {tag}]";
 const PROVENANCE_LEAD = /^\s*(?:\[via gc-mcp\b[^\]\n]{0,120}\]\s*)+/i;
-/** The prefix for one client. The display name is unverified (a registered app picks its own), so it is reduced to one plain line that cannot close the bracket. */
-export function provenancePrefix(client: string): string {
+/**
+ * The prefix for one client. The display name is unverified (a registered app picks its own), so it is reduced to one plain line that cannot close the
+ * bracket; the tag (clientTag of the OAuth client id, as in the audit) is what tells two apps with the same name apart.
+ */
+export function provenancePrefix(client: string, tag: string): string {
   const name = client.replace(/\s+/g, " ").replace(/[^\p{L}\p{N} ._()+:@'-]/gu, "").replace(/ {2,}/g, " ").trim().slice(0, 40).trim() || "unknown client";
-  return PROVENANCE_FORMAT.replace("{client}", name);
+  return PROVENANCE_FORMAT.replace("{client}", name).replace("{tag}", /^[0-9a-f]{8}$/.test(tag) ? tag : "unknown");
 }
 /** Text with exactly one provenance prefix: any leading prefix the caller typed (or spoofed) is replaced by the real one. */
-export function withProvenance(text: string, client: string): string {
+export function withProvenance(text: string, client: string, tag: string): string {
   const rest = text.replace(PROVENANCE_LEAD, "");
-  return rest ? `${provenancePrefix(client)} ${rest}` : provenancePrefix(client);
+  return rest ? `${provenancePrefix(client, tag)} ${rest}` : provenancePrefix(client, tag);
 }
 
 /** A domain write's recipient: the name as the supervisor will use it, and the identifiers of each session or agent it resolves to. */
@@ -167,7 +170,7 @@ export class WriteGate {
 
   submit(ctx: WriteCtx, session: string | undefined, text: string, intent: Intent = "default"): Promise<WriteResult> {
     return this.run(ctx, "submit", session, text, intent, async (id, key) => {
-      const r = (await this.gc.write("submit", id, { message: this.cfg.provenance ? withProvenance(text, ctx.client) : text, intent }, key)) as Record<string, unknown>;
+      const r = (await this.gc.write("submit", id, { message: this.cfg.provenance ? this.label(ctx, text) : text, intent }, key)) as Record<string, unknown>;
       return r;
     });
   }
@@ -180,6 +183,9 @@ export class WriteGate {
       return (await this.gc.write("respond", id, body, key)) as Record<string, unknown>;
     }, { action, text, requestId });
   }
+
+  /** Text as sent with provenance on: the client's display name and its OAuth client tag. */
+  private label(ctx: WriteCtx, text: string): string { return withProvenance(text, ctx.client, clientTag(ctx.principal ?? ctx.client)); }
 
   /** Spend one write from the caller's own bucket AND the global one, or neither. Returns the bucket that is full, if any. */
   private spend(ctx: WriteCtx): "client" | "global" | undefined {
@@ -247,7 +253,7 @@ export class WriteGate {
   private stamped(ctx:WriteCtx,kind:DomainOp,body:Record<string,unknown>):Record<string,unknown>{
     if(!this.cfg.provenance)return body;
     const field=kind==='mail_send'||kind==='mail_reply'?'body':kind==='bead_create'?'description':undefined;
-    return field?{...body,[field]:withProvenance(typeof body[field]==='string'?String(body[field]):'',ctx.client)}:body;
+    return field?{...body,[field]:this.label(ctx,typeof body[field]==='string'?String(body[field]):'')}:body;
   }
 
   private async runDomain(ctx:WriteCtx,kind:DomainOp,id:string,preview:string,send:(id:string,key:string)=>Promise<Record<string,unknown>>):Promise<WriteResult>{
