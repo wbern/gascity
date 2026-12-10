@@ -377,3 +377,23 @@ describe("(b) mail ids reach the audit only after validation, and redacted", () 
     expect(s.audit.at(-2)).toMatchObject({ ref: "[redacted]", target: "mail:[redacted]", result: "sent" });
   });
 });
+
+describe("(c) a session message that only fits without the provenance label is refused before anything is spent", () => {
+  const text = "漢".repeat(2650);   // 7950 bytes: fits the 8000-byte request cap alone, not with the label
+  it("provenance on: refused bad_text up front, nothing POSTed, the rate bucket untouched", async () => {
+    expect((await setup().gate.submit(setup().who, "steve", text)).structured.sent).toBe(true);
+    const s = setup({ provenance: true, perMinute: 1 });
+    const r = await s.gate.submit(s.who, "steve", text);
+    expect(r.structured).toMatchObject({ sent: false, reason: "bad_text" });
+    expect(r.text).toMatch(/too large to send/);
+    expect(s.posts).toHaveLength(0);
+    expect((await s.gate.submit(s.who, "steve", "short one")).structured.sent).toBe(true);   // the bucket of 1 was not spent
+  });
+  it("provenance off: a message over the byte cap is refused the same way instead of failing after the attempt", async () => {
+    const s = setup({ perMinute: 1 });
+    const r = await s.gate.submit(s.who, "steve", "漢".repeat(2700));
+    expect(r.structured).toMatchObject({ sent: false, reason: "bad_text" });
+    expect(s.posts).toHaveLength(0);
+    expect((await s.gate.submit(s.who, "steve", "short one")).structured.sent).toBe(true);
+  });
+});

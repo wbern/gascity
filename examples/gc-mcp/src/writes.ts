@@ -324,6 +324,9 @@ export class WriteGate {
     if (kind === "submit") {
       if (!text.trim() || text.length > MAX_WRITE_TEXT || CONTROL.test(text)) return refuse("bad_text", `The message must be 1 to ${MAX_WRITE_TEXT} characters of plain text.`);
       if (!INTENTS.includes(intent as Intent)) return refuse("bad_intent", "The intent must be default, follow_up or interrupt_now.");
+      // The supervisor request cap applies to the message as sent (with any provenance label): refuse here, before the rate bucket, rather than fail after the attempt.
+      if (Buffer.byteLength(JSON.stringify({ message: this.cfg.provenance ? this.label(ctx, text) : text, intent }), "utf8") > MAX_WRITE_BYTES)
+        return refuse("bad_text", `The message is too large to send${this.cfg.provenance ? " once its origin label is added" : ""}; make it shorter.`);
     } else {
       if (!extra || !ACTION.test(extra.action)) return refuse("bad_action", "The action must be a short lowercase word such as allow or deny.");
       if (text.length > MAX_WRITE_TEXT || CONTROL.test(text)) return refuse("bad_text", `The reply text must be at most ${MAX_WRITE_TEXT} characters of plain text.`);
