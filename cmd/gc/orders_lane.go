@@ -307,11 +307,15 @@ func (cr *CityRuntime) dispatchOrdersLocked(ctx context.Context, cityRoot string
 	// against the outgoing dispatcher.
 	cr.installPendingOrderDispatcherLocked(ctx)
 	cr.runOrderTrackingSweepWatchdog(cfg, now)
-	cr.runOrderTrackingRetentionWatchdog(cfg, now)
 	cr.runNudgeMailSweepWatchdog(cfg, now)
 	if cr.od != nil {
 		cr.od.dispatch(ctx, cityRoot, now)
 	}
+	// Retention runs last, still inside the locked pass: due orders never
+	// wait behind pruning (up to orderTrackingRetentionWatchdogPassTimeBudget)
+	// and dispatch never evaluates cron/cooldown against a now made stale
+	// by it.
+	cr.runOrderTrackingRetentionWatchdog(cfg, now)
 }
 
 // stageOrderDispatcher is the reload-side stage: it records next as the

@@ -106,6 +106,10 @@ type CityRuntime struct {
 	// beadsQuiescent is true while the city is suspended and no session runs:
 	// the controller then touches no bead store (beads_quiescence.go).
 	beadsQuiescent atomic.Bool
+	// startupPending is true from the start of run() until startup readiness
+	// is published (or run() exits). Work that must never delay readiness —
+	// the order-tracking retention watchdog — stands down while it is set.
+	startupPending atomic.Bool
 	// retiredScopes are the suspended scopes whose bd-owned proxy and Dolt
 	// this controller already stopped; a scope leaves the set when it resumes.
 	retiredScopes suspendedScopeRetirements
@@ -237,8 +241,11 @@ type CityRuntime struct {
 	orderSweepWatchdogNotClosedDue     time.Time
 	orderSweepWatchdogNotClosedBackoff time.Duration
 	orderTrackingRetentionWatchdogLast time.Time
-	nudgeMailSweepWatchdogLast         time.Time
-	wispIndexMigrationApplied          bool
+	// retentionNow is the retention watchdog's wall clock for its pass time
+	// budget; nil reads time.Now. Tests set it to drive the bound.
+	retentionNow               func() time.Time
+	nudgeMailSweepWatchdogLast time.Time
+	wispIndexMigrationApplied  bool
 
 	rec events.Recorder
 	cs  *controllerState // nil when controller-managed bead stores are unavailable
@@ -773,9 +780,7 @@ func (cr *CityRuntime) run(ctx context.Context) {
 	// client-side timeout with no breadcrumbs (#gco-4pj); these log lines
 	// surface where startup is spending its budget.
 	startupBegan := time.Now()
-	startupReady := make(chan struct{})
-	var readyOnce sync.Once
-	markReady := func() { readyOnce.Do(func() { close(startupReady) }) }
+	startupReady, markReady := cr.beginStartupReadiness()
 	defer markReady()
 	if total := cr.cfg.Daemon.StartReadyTimeoutDuration(); total > 0 {
 		go cr.startupReadinessWatchdog(ctx, startupReady, total/2, total)
@@ -2339,12 +2344,37 @@ func bulkDeleteMaxAge(_ *config.City) time.Duration {
 	return 24 * time.Hour
 }
 
+// beginStartupReadiness marks city startup pending and returns the readiness
+// channel plus an idempotent markReady that closes it and clears
+// startupPending. run() defers markReady, so the flag also clears when startup
+// gives up and run() exits.
+func (cr *CityRuntime) beginStartupReadiness() (<-chan struct{}, func()) {
+	startupReady := make(chan struct{})
+	var readyOnce sync.Once
+	cr.startupPending.Store(true)
+	return startupReady, func() {
+		readyOnce.Do(func() {
+			cr.startupPending.Store(false)
+			close(startupReady)
+		})
+	}
+}
+
 // runOrderTrackingRetentionWatchdog deletes closed order-tracking beads that
 // are past their TTL (defaulting to 7d) and beyond the retain-10 floor, at
 // most once every orderTrackingRetentionWatchdogInterval. It deletes at most
-// orderTrackingRetentionWatchdogDeleteBudget beads per invocation. The orders
-// lane runs it with its pass's config snapshot.
+// orderTrackingRetentionWatchdogDeleteBudget beads per invocation, and stops
+// once orderTrackingRetentionWatchdogPassTimeBudget of wall clock is spent,
+// bringing the next pass forward to orderTrackingRetentionWatchdogCatchUpInterval.
+// It does not run at all until city startup is ready: pruning is never worth
+// delaying readiness (gci-klzno5). The orders lane runs it with its pass's
+// config snapshot.
 func (cr *CityRuntime) runOrderTrackingRetentionWatchdog(cfg *config.City, now time.Time) {
+	// Skip without stamping the interval, so the first pass after readiness
+	// runs promptly instead of 15 minutes later.
+	if cr.startupPending.Load() {
+		return
+	}
 	if !cr.orderTrackingRetentionWatchdogLast.IsZero() &&
 		now.Sub(cr.orderTrackingRetentionWatchdogLast) < orderTrackingRetentionWatchdogInterval {
 		return
@@ -2372,13 +2402,36 @@ func (cr *CityRuntime) runOrderTrackingRetentionWatchdog(cfg *config.City, now t
 	}
 
 	policy := orderTrackingRetentionPolicyForConfig(cfg)
-	deleted, sweepErr := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
-		stores, now, policy, nil, orderTrackingRetentionWatchdogDeleteBudget)
+	wallNow := cr.retentionNow
+	if wallNow == nil {
+		wallNow = time.Now
+	}
+	deadline := wallNow().Add(orderTrackingRetentionWatchdogPassTimeBudget)
+	expired := func() bool { return !wallNow().Before(deadline) }
+	deleted, timedOut, sweepErr := sweepClosedOrderTrackingRetentionAcrossStoresWithin(
+		stores, now, policy, nil, orderTrackingRetentionWatchdogDeleteBudget, expired)
 	if err := errors.Join(storeErr, sweepErr); err != nil && cr.stderr != nil {
 		fmt.Fprintf(cr.stderr, "%s: order-tracking retention watchdog: %v\n", cr.logPrefix, err) //nolint:errcheck // best-effort stderr
 	}
 	if deleted > 0 && cr.stderr != nil {
 		fmt.Fprintf(cr.stderr, "%s: order-tracking retention watchdog: pruned %d closed bead(s)\n", cr.logPrefix, deleted) //nolint:errcheck // best-effort stderr
+	}
+	if timedOut {
+		// A pass that made progress has work left: make the next pass due
+		// after the catch-up interval rather than the full one, so a slow
+		// store still drains its backlog. A pass that spent its budget without
+		// deleting anything (e.g. re-checking the same expensive roots) keeps
+		// the normal interval, so it does not burn the lane and Dolt every
+		// minute with no progress.
+		resumeIn := orderTrackingRetentionWatchdogInterval
+		if deleted > 0 {
+			resumeIn = orderTrackingRetentionWatchdogCatchUpInterval
+			cr.orderTrackingRetentionWatchdogLast = now.Add(orderTrackingRetentionWatchdogCatchUpInterval - orderTrackingRetentionWatchdogInterval)
+		}
+		if cr.stderr != nil {
+			fmt.Fprintf(cr.stderr, "%s: order-tracking retention watchdog: stopped at the %s pass time budget after pruning %d; resuming in %s\n", //nolint:errcheck // best-effort stderr
+				cr.logPrefix, orderTrackingRetentionWatchdogPassTimeBudget, deleted, resumeIn)
+		}
 	}
 }
 

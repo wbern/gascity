@@ -4685,10 +4685,10 @@ func TestSweepClosedOrderTrackingRetentionBoundedRetainsRootsThatStillOwnOpenSte
 	})
 	store := beads.NewMemStoreFrom(100, seed, nil)
 
-	deleted, err := sweepClosedOrderTrackingRetentionBounded(store, now, orderTrackingRetentionPolicy{
+	deleted, _, err := sweepClosedOrderTrackingRetentionBounded(store, now, orderTrackingRetentionPolicy{
 		deleteAfterClose: 24 * time.Hour,
 		retainLast:       minClosedOrderTrackingRetained,
-	}, nil, 10)
+	}, nil, 10, nil)
 	if err != nil {
 		t.Fatalf("sweepClosedOrderTrackingRetentionBounded: %v", err)
 	}
@@ -4770,7 +4770,7 @@ func runRetentionSweepVariants(t *testing.T, now time.Time, goneIDs, failIDs []s
 	})
 	t.Run("bounded", func(t *testing.T) {
 		store := newRetentionRaceStore(now, goneIDs, failIDs)
-		deleted, err := sweepClosedOrderTrackingRetentionBounded(store, now, policy, nil, 100)
+		deleted, _, err := sweepClosedOrderTrackingRetentionBounded(store, now, policy, nil, 100, nil)
 		check(t, store, deleted, err)
 	})
 }

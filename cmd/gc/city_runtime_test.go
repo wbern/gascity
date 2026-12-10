@@ -9688,3 +9688,257 @@ func TestCityRuntimeShutdownSweepsWhenAttestationTurnsOnDuringTheListing(t *test
 		t.Fatalf("probe-1 survived the shutdown: the blind listing was read as attested; stderr = %q", stderr.String())
 	}
 }
+
+// TestOrderTrackingRetentionWatchdog_StandsDownUntilStartupReady pins that the
+// retention watchdog never runs while city startup is pending: on 2026-12-10
+// the startup-orders pass spent minutes in this sweep and two GC3 supervisor
+// bounces rolled back on the 600 s readiness window (gci-klzno5). It must also
+// leave the interval unstamped, so the first pass after readiness runs.
+func TestOrderTrackingRetentionWatchdog_StandsDownUntilStartupReady(t *testing.T) {
+	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
+	seed := make([]beads.Bead, 0, minClosedOrderTrackingRetained+2)
+	for i := range minClosedOrderTrackingRetained + 2 {
+		seed = append(seed, beads.Bead{
+			ID:        fmt.Sprintf("startup-%02d", i),
+			Title:     "order:startup",
+			Status:    "closed",
+			Type:      "task",
+			CreatedAt: now.Add(-8*24*time.Hour + time.Duration(i)*time.Minute),
+			Labels:    []string{"order-run:startup", labelOrderTracking},
+			Ephemeral: true,
+		})
+	}
+	store := beads.NewMemStoreFrom(100, seed, nil)
+	cr := &CityRuntime{
+		cityName:            "test-city",
+		cfg:                 &config.City{Workspace: config.Workspace{Name: "test-city"}},
+		standaloneCityStore: store,
+		stdout:              io.Discard,
+		stderr:              io.Discard,
+		logPrefix:           "gc test",
+	}
+	cr.startupPending.Store(true)
+	cr.runOrderTrackingRetentionWatchdog(cr.cfg, now)
+
+	for i := range minClosedOrderTrackingRetained + 2 {
+		id := fmt.Sprintf("startup-%02d", i)
+		if _, err := store.Get(id); err != nil {
+			t.Fatalf("%s must survive a watchdog call during startup: %v", id, err)
+		}
+	}
+	if !cr.orderTrackingRetentionWatchdogLast.IsZero() {
+		t.Fatalf("orderTrackingRetentionWatchdogLast = %v, want zero (startup skip must not consume the interval)", cr.orderTrackingRetentionWatchdogLast)
+	}
+
+	// Once startup is ready the very next call prunes.
+	cr.startupPending.Store(false)
+	cr.runOrderTrackingRetentionWatchdog(cr.cfg, now.Add(time.Second))
+	for _, id := range []string{"startup-00", "startup-01"} {
+		if _, err := store.Get(id); !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Get(%s) err = %v, want ErrNotFound after startup is ready", id, err)
+		}
+	}
+}
+
+// retentionSlowDeleteStore is a MemStore whose every Delete costs simulated
+// wall-clock time, standing in for a native Dolt store where one graph-aware
+// delete took ~0.6 s (gci-klzno5).
+type retentionSlowDeleteStore struct {
+	*beads.MemStore
+	cost    time.Duration
+	clock   *time.Time
+	deletes int
+}
+
+func (s *retentionSlowDeleteStore) Delete(id string) error {
+	*s.clock = s.clock.Add(s.cost)
+	s.deletes++
+	return s.MemStore.Delete(id)
+}
+
+// TestOrderTrackingRetentionWatchdog_StopsAtPassTimeBudgetAndResumes pins the
+// wall-clock bound: a pass on a slow store stops once
+// orderTrackingRetentionWatchdogPassTimeBudget is spent, well short of the
+// delete budget, leaves the rest for a catch-up pass due after
+// orderTrackingRetentionWatchdogCatchUpInterval, and later passes drain the
+// backlog without touching the retain floor.
+func TestOrderTrackingRetentionWatchdog_StopsAtPassTimeBudgetAndResumes(t *testing.T) {
+	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
+	const eligible = 5
+	total := minClosedOrderTrackingRetained + eligible
+	seed := make([]beads.Bead, 0, total)
+	for i := range total {
+		seed = append(seed, beads.Bead{
+			ID:        fmt.Sprintf("slow-%02d", i),
+			Title:     "order:slow",
+			Status:    "closed",
+			Type:      "task",
+			CreatedAt: now.Add(-8*24*time.Hour + time.Duration(i)*time.Minute),
+			Labels:    []string{"order-run:slow", labelOrderTracking},
+			Ephemeral: true,
+		})
+	}
+	wall := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	// Two deletes fit in one pass: the third would start at the budget.
+	store := &retentionSlowDeleteStore{
+		MemStore: beads.NewMemStoreFrom(100, seed, nil),
+		cost:     orderTrackingRetentionWatchdogPassTimeBudget / 2,
+		clock:    &wall,
+	}
+	var stderrBuf bytes.Buffer
+	cr := &CityRuntime{
+		cityName:            "test-city",
+		cfg:                 &config.City{Workspace: config.Workspace{Name: "test-city"}},
+		standaloneCityStore: store,
+		stdout:              io.Discard,
+		stderr:              &stderrBuf,
+		logPrefix:           "gc test",
+		retentionNow:        func() time.Time { return wall },
+	}
+	remaining := func() int {
+		n := 0
+		for i := range total {
+			if _, err := store.Get(fmt.Sprintf("slow-%02d", i)); err == nil {
+				n++
+			}
+		}
+		return n
+	}
+
+	cr.runOrderTrackingRetentionWatchdog(cr.cfg, now)
+	if store.deletes != 2 {
+		t.Fatalf("first pass deleted %d bead(s), want 2 (stopped at the %s time budget)", store.deletes, orderTrackingRetentionWatchdogPassTimeBudget)
+	}
+	if got, want := remaining(), total-2; got != want {
+		t.Fatalf("after first pass %d bead(s) remain, want %d", got, want)
+	}
+	if got := stderrBuf.String(); !strings.Contains(got, "pass time budget") {
+		t.Fatalf("stderr = %q, want the time-budget stop logged", got)
+	}
+
+	// A pass just before the catch-up interval does nothing; at it, the
+	// next pass resumes rather than waiting the full 15 minutes.
+	cr.runOrderTrackingRetentionWatchdog(cr.cfg, now.Add(orderTrackingRetentionWatchdogCatchUpInterval-time.Second))
+	if store.deletes != 2 {
+		t.Fatalf("pass before the catch-up interval deleted; deletes = %d, want 2", store.deletes)
+	}
+	next := now.Add(orderTrackingRetentionWatchdogCatchUpInterval)
+	cr.runOrderTrackingRetentionWatchdog(cr.cfg, next)
+	if store.deletes != 4 {
+		t.Fatalf("catch-up pass: deletes = %d, want 4", store.deletes)
+	}
+	next = next.Add(orderTrackingRetentionWatchdogCatchUpInterval)
+	cr.runOrderTrackingRetentionWatchdog(cr.cfg, next)
+	if got := remaining(); got != minClosedOrderTrackingRetained {
+		t.Fatalf("after draining %d bead(s) remain, want the retain floor %d", got, minClosedOrderTrackingRetained)
+	}
+	// The draining pass finished inside its budget, so it stamps the full
+	// interval again.
+	if !cr.orderTrackingRetentionWatchdogLast.Equal(next) {
+		t.Fatalf("orderTrackingRetentionWatchdogLast = %v, want %v after a pass that completed", cr.orderTrackingRetentionWatchdogLast, next)
+	}
+}
+
+// TestSweepClosedOrderTrackingRetentionAcrossStoresBounded_NoTimeBound pins
+// that the `gc order sweep-tracking --limit` path keeps its old behavior: no
+// wall-clock stop, however slow the store.
+func TestSweepClosedOrderTrackingRetentionAcrossStoresBounded_NoTimeBound(t *testing.T) {
+	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
+	const eligible = 5
+	seed := make([]beads.Bead, 0, minClosedOrderTrackingRetained+eligible)
+	for i := range minClosedOrderTrackingRetained + eligible {
+		seed = append(seed, beads.Bead{
+			ID:        fmt.Sprintf("cli-%02d", i),
+			Title:     "order:cli",
+			Status:    "closed",
+			Type:      "task",
+			CreatedAt: now.Add(-8*24*time.Hour + time.Duration(i)*time.Minute),
+			Labels:    []string{"order-run:cli", labelOrderTracking},
+			Ephemeral: true,
+		})
+	}
+	wall := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	store := &retentionSlowDeleteStore{
+		MemStore: beads.NewMemStoreFrom(100, seed, nil),
+		cost:     time.Hour,
+		clock:    &wall,
+	}
+	deleted, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
+		[]beads.Store{store}, now, orderTrackingRetentionPolicyForConfig(nil), nil, 100)
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if deleted != eligible {
+		t.Fatalf("deleted = %d, want %d (CLI path has no time bound)", deleted, eligible)
+	}
+}
+
+// TestOrderTrackingRetentionWatchdog_ZeroProgressTimeoutKeepsFullInterval pins
+// that a pass which spends its time budget without deleting anything stamps
+// the normal interval rather than the catch-up one: a store stuck re-checking
+// the same expensive roots must not cost 30 s of lane and Dolt every minute.
+func TestOrderTrackingRetentionWatchdog_ZeroProgressTimeoutKeepsFullInterval(t *testing.T) {
+	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
+	seed := make([]beads.Bead, 0, minClosedOrderTrackingRetained+2)
+	for i := range minClosedOrderTrackingRetained + 2 {
+		seed = append(seed, beads.Bead{
+			ID:        fmt.Sprintf("stuck-%02d", i),
+			Title:     "order:stuck",
+			Status:    "closed",
+			Type:      "task",
+			CreatedAt: now.Add(-8*24*time.Hour + time.Duration(i)*time.Minute),
+			Labels:    []string{"order-run:stuck", labelOrderTracking},
+			Ephemeral: true,
+		})
+	}
+	store := beads.NewMemStoreFrom(100, seed, nil)
+	// Every clock read spends the whole budget, so the pass times out
+	// before its first delete.
+	wall := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	cr := &CityRuntime{
+		cityName:            "test-city",
+		cfg:                 &config.City{Workspace: config.Workspace{Name: "test-city"}},
+		standaloneCityStore: store,
+		stdout:              io.Discard,
+		stderr:              io.Discard,
+		logPrefix:           "gc test",
+		retentionNow: func() time.Time {
+			wall = wall.Add(orderTrackingRetentionWatchdogPassTimeBudget)
+			return wall
+		},
+	}
+	cr.runOrderTrackingRetentionWatchdog(cr.cfg, now)
+	if _, err := store.Get("stuck-00"); err != nil {
+		t.Fatalf("stuck-00 deleted by a pass that should have timed out first: %v", err)
+	}
+	if !cr.orderTrackingRetentionWatchdogLast.Equal(now) {
+		t.Fatalf("orderTrackingRetentionWatchdogLast = %v, want %v (zero-progress timeout keeps the full interval)", cr.orderTrackingRetentionWatchdogLast, now)
+	}
+}
+
+// TestBeginStartupReadiness_MarkReadyClearsStartupPending pins the gate's
+// production wiring: startup sets startupPending, and markReady — called on
+// readiness and deferred on every run() exit — clears it and closes the
+// readiness channel, idempotently.
+func TestBeginStartupReadiness_MarkReadyClearsStartupPending(t *testing.T) {
+	cr := &CityRuntime{}
+	ready, markReady := cr.beginStartupReadiness()
+	if !cr.startupPending.Load() {
+		t.Fatal("startupPending = false after beginStartupReadiness, want true")
+	}
+	select {
+	case <-ready:
+		t.Fatal("readiness channel closed before markReady")
+	default:
+	}
+	markReady()
+	markReady() // deferred exit path after readiness: must not panic
+	if cr.startupPending.Load() {
+		t.Fatal("startupPending = true after markReady, want false")
+	}
+	select {
+	case <-ready:
+	default:
+		t.Fatal("readiness channel still open after markReady")
+	}
+}
