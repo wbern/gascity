@@ -55,6 +55,20 @@ if (process.env.GC_MCP_CHATGPT_ENABLED === "1") {
   console.error(`gc-mcp: ChatGPT client enabled (${chatgpt.redirectUris.length} redirect URI(s), ${secretHash ? "confidential" : "public"})` + (chatgpt.redirectUris.length ? "" : ": it cannot authorize until GC_MCP_CHATGPT_REDIRECTS is set"));
 }
 
+/** A 0/1 switch: unset = the default; anything other than 0 or 1 refuses to start (a typo must not silently flip a write rail). */
+function flag(name: string, dflt: boolean): boolean {
+  const v = process.env[name];
+  if (v === undefined || v === "") return dflt;
+  if (v === "0" || v === "1") return v === "1";
+  throw new Error(`${name} must be 0 or 1, got ${JSON.stringify(v).slice(0, 20)}`);
+}
+/** A positive whole number of writes a minute (1..1000); unset = the built-in default. */
+function count(name: string): number | undefined {
+  const v = process.env[name];
+  if (v === undefined || v === "") return undefined;
+  if (!/^\d{1,4}$/.test(v) || Number(v) < 1 || Number(v) > 1000) throw new Error(`${name} must be a whole number from 1 to 1000, got ${JSON.stringify(v).slice(0, 20)}`);
+  return Number(v);
+}
 // Phase 4 write control: OFF unless GC_MCP_WRITES_ENABLED=1. gc3 is the owner's machine: NO session is denied by default and every session is treated the same
 // (gc:write sends to any session). The lists below are OPTIONAL operator settings, empty by default: GC_MCP_WRITE_DENY_SESSIONS, GC_MCP_WRITE_ALLOW_SESSIONS,
 // GC_MCP_WRITE_ALLOW_ATTACHED=0 (refuse a session a person is attached to). The WRITES_DISABLED file in the state dir switches writes off for the next request.
@@ -65,9 +79,12 @@ if (process.env.GC_MCP_WRITES_ENABLED === "1") {
     const deny = csv(process.env.GC_MCP_WRITE_DENY_SESSIONS), allow = csv(process.env.GC_MCP_WRITE_ALLOW_SESSIONS);
     if (deny) validatePatterns(deny, "GC_MCP_WRITE_DENY_SESSIONS");
     if (allow) validatePatterns(allow, "GC_MCP_WRITE_ALLOW_SESSIONS");
-    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir };
+    const domainWrites = flag("GC_MCP_DOMAIN_WRITES", true);
+    const perMinute = count("GC_MCP_WRITE_PER_MINUTE"), globalPerMinute = count("GC_MCP_WRITE_GLOBAL_PER_MINUTE");
+    if (perMinute && globalPerMinute && globalPerMinute < perMinute) throw new Error("GC_MCP_WRITE_GLOBAL_PER_MINUTE must be at least GC_MCP_WRITE_PER_MINUTE");
+    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites, perMinute, globalPerMinute, provenance: flag("GC_MCP_PROVENANCE", false) };
   } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-  console.error(`gc-mcp: WRITES ENABLED (send_to_session, respond_to_session; scope gc:write). Kill switch: ${path.join(stateDir, "WRITES_DISABLED")}`);
+  console.error(`gc-mcp: WRITES ENABLED (send_to_session, respond_to_session${writes.domainWrites ? ", mail_send, mail_reply, mail_mark_read, bead_create, bead_sling" : "; mail and bead writes OFF (GC_MCP_DOMAIN_WRITES=0)"}; scope gc:write; provenance label ${writes.provenance ? "ON" : "off"}). Kill switch: ${path.join(stateDir, "WRITES_DISABLED")}`);
 }
 
 // What an omitted `session` means (voice: nobody says session ids). Empty = no default: tools then ask "which session?".

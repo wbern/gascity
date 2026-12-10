@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { redactText } from "./redact.js";
@@ -18,7 +19,13 @@ export interface AuditEvent {
   length?: number;
   preview?: string;
   result?: string;
+  target?: string;   // whom a write reaches: session id, mail recipient, sling target (rig-qualified), "mail:<id>"
+  rig?: string;
+  ref?: string;      // the mail message or bead the write acts on
 }
+
+/** A stable, non-secret tag for an OAuth client id: the first 8 hex characters of its SHA-256 (the same tag the tool lines use). */
+export const clientTag = (clientId: string): string => crypto.createHash("sha256").update(clientId).digest("hex").slice(0, 8);
 
 // Append-only JSONL, size-rotated (keeps .1 .2 .3). Arguments and notes are redacted and
 // clipped; tokens and passphrases are never passed in.

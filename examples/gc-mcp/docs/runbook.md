@@ -27,7 +27,8 @@ and must never be public.
 
 Anyone who gets past auth can read agent transcripts, mail subjects and bead text. So:
 
-- **Read-only tools only** (`readOnlyHint`). No write tools exist. Mail bodies are never returned.
+- **Read-only tools by default** (`readOnlyHint`). Write tools exist only with `GC_MCP_WRITES_ENABLED=1` and a `gc:write` token
+  (see "Phase 4: write control"). Read tools never return mail bodies.
 - **One static OAuth client, no dynamic registration by default.** The client id is generated
   on first start (`<state>/client-id`, 0600) and pasted into Claude's *Use your own OAuth
   client* field. `/register` does not exist (404). Only the exact Claude callback URLs
@@ -207,13 +208,63 @@ shape, and whether it works with a public client. Failed secret attempts are lim
 
 ## Phase 4: write control (optional, OFF by default)
 
-**What it is.** With `GC_MCP_WRITES_ENABLED=1` a client holding the `gc:write` scope can message agents: `send_to_session` (like typing into the session's terminal, via the
-supervisor's `submit-session`) and `respond_to_session` (answer a waiting agent, via `respond-session`). Nothing else mutates: the client has no stop, kill, reset, delete, close,
-config, hold, bead or generic POST path (fixed operation table, tested).
+**What it is.** With `GC_MCP_WRITES_ENABLED=1` a client holding the `gc:write` scope gets seven write tools, each bound to one supervisor operation:
+
+| Tool | What it does | Supervisor operation | Switch |
+|---|---|---|---|
+| `send_to_session` | types a message into a session (like its terminal) | `submit-session` | writes |
+| `respond_to_session` | answers a waiting agent (allow, deny, a short reply) | `respond-session` | writes |
+| `mail_send` | sends mail from `human` to an agent | `send-mail` | writes + domain |
+| `mail_reply` | replies from `human` to a mail message | `reply-mail` | writes + domain |
+| `mail_mark_read` | marks one mail message read | `POST /mail/{id}/read` | writes + domain |
+| `bead_create` | creates a bead (task, bug, feature, epic) in a named rig | `create-bead` | writes + domain |
+| `bead_sling` | routes an existing bead to a named agent or pool in a rig (never forced) | `POST /sling` | writes + domain |
+
+Nothing else mutates: the client has no stop, kill, reset, delete, close, config, hold, forced reassignment or generic POST path (fixed operation table, tested).
+Write tools are annotated `destructiveHint: true` (never `readOnlyHint`), and `openWorldHint: true` where the text reaches an autonomous agent (send, respond,
+mail send/reply, sling), so Claude and ChatGPT may ask the person before calling one; they still work.
+
+**Settings** (all optional; unset keeps the behaviour of the previous release):
+
+| Variable | Default | Effect |
+|---|---|---|
+| `GC_MCP_WRITES_ENABLED` | off | `1` enables the write tools and the `gc:write` scope |
+| `GC_MCP_DOMAIN_WRITES` | `1` | `0` hides and refuses the five mail and bead tools (reason `domain_writes_disabled`); session writes keep working. Only `0` or `1` |
+| `GC_MCP_WRITE_DENY_SESSIONS` | none | comma list of `*` patterns: never write to these. Also applies to the mail recipient and the sling target |
+| `GC_MCP_WRITE_ALLOW_SESSIONS` | none | comma list of `*` patterns: when set, write ONLY to these (deny still wins). Also applies to the mail recipient and the sling target |
+| `GC_MCP_WRITE_ALLOW_ATTACHED` | `1` | `0` refuses a session a person is attached to |
+| `GC_MCP_WRITE_PER_MINUTE` | `20` | writes a minute for EACH OAuth client (by client id), 1 to 1000 |
+| `GC_MCP_WRITE_GLOBAL_PER_MINUTE` | `20` (or the per-client value if higher) | outer cap across all clients together, 1 to 1000, at least the per-client value |
+| `GC_MCP_PROVENANCE` | `0` | `1` starts session messages, mail bodies and bead descriptions with `[via gc-mcp · <client name> · <client tag>]` (the tag is the audit's 8-hex OAuth client tag; the name is unverified). Only `0` or `1` |
+
+How the lists apply to mail and beads: the recipient is resolved the way the supervisor resolves it, and every name it can reach is tested.
+`mail_send` takes `to` as given (`rig` only selects the mail store, so it never qualifies the recipient); `mail_reply` takes the original sender (`GET /mail/{id}`);
+`bead_sling` takes `rig/target` only when an agent or pool of that name exists, as the supervisor does, and otherwise the bare `target`. That name then stands
+for every live session that carries it as an id, alias, session_name, template or agent name (an exact match, like the session resolver's first tier, never a
+partial one) and every configured agent or pool of that name (`GET /agents`). Like the supervisor, a slash-less name also reaches rig-scoped sessions
+and agents by basename (`steve` reaches `crm/steve`), and a pool instance name (`<pool>-<N>`) stands for its pool. Deny refuses when the name or any identifier of what it reaches is denied, so a
+denied session cannot be reached by its id or another name; allow needs every session or agent it reaches to have an allowed name of its own. With a list set, a
+name that resolves to nothing, or an incomplete session or agent list, is refused (`recipient_unknown`); with no list nothing is looked up, as before.
+`bead_create` and `mail_mark_read` reach no agent, so the lists do not apply to them. Refusals use the session wording and reasons (`denied_session`, `not_in_allow_list`).
+
+Provenance (`GC_MCP_PROVENANCE=1`) labels session messages, mail bodies and bead descriptions. `respond_to_session` answers are deliberately NOT labelled: they
+answer a prompt the agent is already showing (a permission request or a question) with an action word such as `allow` or `deny` and an optional short reply, and
+a label in front could change the meaning of that answer (a free-text reply would read as starting with the label). Responses are still audited with the client tag.
+A message that would exceed the supervisor's 8000-byte request cap once labelled is refused before anything is sent or counted (`bad_text` / `bad_input`).
+
+Rate limits: each OAuth client has its own bucket inside the global cap. With neither variable set both are 20, so the total is the same 20 a minute as before
+and one client can still use all of it; set the per-client value below the global one (for example `GC_MCP_WRITE_PER_MINUTE=10`, global 20) so another token
+holder cannot use up the owner's writes. A refusal says
+`reason: rate_limited` with `limit: client` or `limit: global`; a write spends both buckets or neither.
+
+Audit (`audit.jsonl` in the state dir): every write attempt, sent or refused, is one line with `app` (the client's display name), `client` (the first 8 hex characters of the
+SHA-256 of the OAuth client id, the same tag the tool lines carry; never the id itself), `target` (session id, resolved mail recipient or sling target, or `mail:<id>`; ids appear only once validated, and redacted),
+`rig` and `ref` (mail or bead id) where they apply, `intent` (the tool or the send intent), the outcome, and an 80-character redacted `preview` of the message, mail
+subject and body, or bead title and description.
 
 **The new risk, plainly.** A stolen token, or anyone with the owner passphrase, can now instruct agents, and agents can act on their own repos and PRs. There is no per-action approval page
 (by decision); a second factor is a later feature with a hook ready (`confirmWrite`). Mitigations that are in place: a separate scope the client must ask for and the owner sees on the consent
-page; no session is protected by default (gc3 is the owner's machine); optional operator deny and allow lists; attached sessions are treated like any other unless `GC_MCP_WRITE_ALLOW_ATTACHED=0`; 20 writes a minute; 4000-character plain text; every attempt audited with the client's name; the
+page, which lists every kind of write; no session is protected by default (gc3 is the owner's machine); optional operator deny and allow lists; attached sessions are treated like any other unless `GC_MCP_WRITE_ALLOW_ATTACHED=0`; 20 writes a minute per client under a global cap; 4000-character plain text; every attempt audited with the client tag and target; the
 `WRITES_DISABLED` kill switch (`touch /var/lib/gc-mcp/WRITES_DISABLED`; reads keep working), plus `DISABLED` and `REVOKE_ALL`. Untrusted-content labels stay on every read tool, but prompt injection through
 what the assistant reads remains an accepted risk: it can now ask an agent to do something.
 

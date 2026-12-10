@@ -590,4 +590,12 @@ describe("the consent page says plainly what is being granted", () => {
     expect(html).toContain("never stop, kill, reset");
     expect(html).toContain("Scopes granted: <code>gc:read gc:write</code>");
   });
+  it("read and write: lists the mail and bead writes too, and drops them when GC_MCP_DOMAIN_WRITES=0", async () => {
+    const on = await (await boot({ writes: { enabled: true } })).login(CLAUDE, CB, "gc:read gc:write");
+    for (const w of ["send and reply to mail", "mark mail read", "create beads", "route beads to agents"]) expect(on.html).toContain(w);
+    const off = await (await boot({ writes: { enabled: true, domainWrites: false } })).login(CLAUDE, CB, "gc:read gc:write");
+    expect(off.html).toContain("send messages to your agents");
+    for (const w of ["mail", "beads to agents", "create beads"]) expect(off.html).not.toContain(w + "</b>");
+    expect(off.html).not.toContain("send and reply to mail");
+  });
 });

@@ -107,6 +107,7 @@ export interface ProviderOpts {
   staticClientId?: string;       // the owner's own OAuth client (recommended)
   chatgpt?: ChatgptClientSpec;   // optional second static client for ChatGPT; absent = disabled
   writesEnabled?: boolean;       // Phase 4: gc:write can be requested and granted; OFF by default (tokens stay gc:read)
+  domainWrites?: boolean;        // the consent page lists mail and bead writes too (GC_MCP_DOMAIN_WRITES, default on when writes are on)
   consentPath?: string;          // where the consent form posts (default /consent; follows the issuer path)
   allowDcr?: boolean;            // OFF by default
   redirectAllow?: string[];      // exact redirect URIs for the STATIC Claude client (default: Claude callbacks)
@@ -325,7 +326,7 @@ export class OwnerApprovalProvider implements OAuthServerProvider {
 <body style="font:16px system-ui;max-width:28em;margin:2em auto;padding:0 1em">
 <h2>Approve Gas City access?</h2>
 ${scopes.includes(WRITE_SCOPE)
-  ? `<p>An application (<b>${esc(name)}</b>, unverified name) wants <b>READ AND WRITE</b> access: it can read Gas City status, sessions, mail subjects and beads, <b>and send messages to your agents</b> (never stop, kill, reset, delete or change configuration).</p>
+  ? `<p>An application (<b>${esc(name)}</b>, unverified name) wants <b>READ AND WRITE</b> access: it can read Gas City status, sessions, mail subjects and beads, <b>and send messages to your agents${this.o.domainWrites === false ? "" : ", send and reply to mail, mark mail read, create beads and route beads to agents"}</b> (never stop, kill, reset, delete or change configuration).</p>
 <p>Scopes granted: <code>${esc(scopes.join(" "))}</code></p>`
   : `<p>An application (<b>${esc(name)}</b>, unverified name) wants <b>read-only</b> access to Gas City status, sessions, mail subjects and beads; it cannot send anything.</p>
 <p>Scopes granted: <code>${esc(scopes.join(" "))}</code></p>`}
