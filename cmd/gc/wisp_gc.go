@@ -577,28 +577,107 @@ func (p *wispGCPassLog) logSuspension() {
 // residue. A v1 POURED molecule root is work class and has no finalizer; an
 // open step under a closed one is a step someone reopened, which is live
 // work, not residue, and is left alone (the closure purge refuses it too).
+//
+// A closed entry that is itself a plain member of another closed entry in the
+// same list (a graph.v2 step or a workflow-finalize bead: it matches the
+// graph.v2 root selector but carries gc.root_bead_id naming its owner) is not
+// walked on its own. Its owner's walk already covers it: ListSubtree(owner)
+// reads every bead stamped with the owner's id — the member included — and the
+// parent-child closure over all of them, which is everything ListSubtree(member)
+// could reach, because a plain member owns no gc.root_bead_id members of its
+// own (the same rule nestedRootCandidates relies on). Walking it separately
+// cost a Get, a both-tier metadata scan and a children read per member, every
+// pass, for no additional close. If the owner's walk fails, the members it
+// would have covered are walked individually, exactly as before.
 func closeGeneratedMembersForClosedRoots(store beads.Store) (int, error) {
 	roots, err := closedWispGCEntries(store)
 	if err != nil {
 		return 0, err
 	}
+	walkedOwners := closedGeneratedMemberOwners(roots)
 	closed := 0
 	var closeErr error
-	for _, root := range roots {
-		if coordclass.Classify(root) == coordclass.ClassWork {
-			continue
-		}
+	closeSubtree := func(rootID string) error {
 		// store may hold a graph or a v1 work molecule: a relabel until the T7 Molecule intent (typed-store T5a).
-		n, err := molecule.CloseSubtreeWithMetadata(beads.GraphMolecule(beads.GraphStore{Store: store}), root.ID, map[string]string{
+		n, err := molecule.CloseSubtreeWithMetadata(beads.GraphMolecule(beads.GraphStore{Store: store}), rootID, map[string]string{
 			beadmeta.OutcomeMetadataKey: beadmeta.OutcomeSkipped,
 			"close_reason":              sourceworkflow.WorkflowSkippedCloseReason,
 		})
 		closed += n
 		if err != nil {
-			closeErr = errors.Join(closeErr, fmt.Errorf("closing terminal workflow subtree %s: %w", root.ID, err))
+			closeErr = errors.Join(closeErr, fmt.Errorf("closing terminal workflow subtree %s: %w", rootID, err))
+		}
+		return err
+	}
+	covered := make(map[string][]string)
+	failedOwners := make(map[string]bool)
+	for _, root := range roots {
+		if coordclass.Classify(root) == coordclass.ClassWork {
+			continue
+		}
+		if owner, ok := coveringClosedOwner(root, walkedOwners); ok {
+			covered[owner] = append(covered[owner], root.ID)
+			continue
+		}
+		if err := closeSubtree(root.ID); err != nil {
+			failedOwners[root.ID] = true
+		}
+	}
+	for _, root := range roots {
+		if !failedOwners[root.ID] {
+			continue
+		}
+		for _, memberID := range covered[root.ID] {
+			_ = closeSubtree(memberID) // joined into closeErr
 		}
 	}
 	return closed, closeErr
+}
+
+// closedGeneratedMemberOwners returns the ids of the entries
+// closeGeneratedMembersForClosedRoots walks on their own: every graph-class
+// entry that is not itself a plain member (closedGeneratedMemberOf).
+func closedGeneratedMemberOwners(roots []beads.Bead) map[string]bool {
+	owners := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		if root.ID == "" || coordclass.Classify(root) == coordclass.ClassWork {
+			continue
+		}
+		if _, member := closedGeneratedMemberOf(root); member {
+			continue
+		}
+		owners[root.ID] = true
+	}
+	return owners
+}
+
+// coveringClosedOwner reports the owner whose walk covers b, when b is a plain
+// member whose owner is walked on its own in the same pass.
+func coveringClosedOwner(b beads.Bead, walkedOwners map[string]bool) (string, bool) {
+	owner, member := closedGeneratedMemberOf(b)
+	if !member || !walkedOwners[owner] {
+		return "", false
+	}
+	return owner, true
+}
+
+// closedGeneratedMemberOf reports the owning root of b when b is a plain
+// workflow member: it carries a gc.root_bead_id naming another bead and is no
+// shape that can own gc.root_bead_id members of its own — not a molecule, not
+// gc.kind=wisp, not gc.kind=workflow (a nested workflow keeps being walked even
+// though IsWorkflowRoot does not count it as a root).
+func closedGeneratedMemberOf(b beads.Bead) (string, bool) {
+	owner := strings.TrimSpace(b.Metadata[beadmeta.RootBeadIDMetadataKey])
+	if owner == "" || owner == b.ID {
+		return "", false
+	}
+	if beads.IsMoleculeType(b.Type) || isWispPolicyMetadata(b.Metadata) {
+		return "", false
+	}
+	if strings.EqualFold(strings.TrimSpace(b.Metadata[beadmeta.KindMetadataKey]), beadmeta.KindWorkflow) {
+		return "", false
+	}
+	return owner, true
 }
 
 // wispGCRootSelector pairs a List selector with a short label used for error
