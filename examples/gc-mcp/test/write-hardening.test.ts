@@ -350,3 +350,23 @@ describe("(d) write tools are annotated destructive; read tools are unchanged", 
     for (const t of tools.filter((t) => !t.isWrite)) expect(t.annotations, t.name).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
   });
 });
+
+describe("(b) mail ids reach the audit only after validation, and redacted", () => {
+  it("an invalid mail id is never logged; a valid but secret-shaped one is redacted in ref, target and session", async () => {
+    const s = setup();
+    const bad = "x y/../z\n<script>";
+    for (const kind of ["mail_reply", "mail_mark_read"] as const) {
+      const r = await s.gate.operation(s.who, kind, bad, kind === "mail_reply" ? { body: "hi" } : {});
+      expect(r.structured.reason, kind).toBe("bad_input");
+    }
+    expect(JSON.stringify(s.audit)).not.toContain("script");
+    expect(JSON.stringify(s.audit)).not.toContain("../");
+    const secret = "sk-abcdefghijklmnopqrstuvwx";
+    await s.call("mail_mark_read", { id: secret });
+    await s.call("mail_reply", { id: secret, body: "ok" });
+    expect(s.posts).toHaveLength(2);
+    expect(JSON.stringify(s.audit)).not.toContain("abcdefghijklmnopqrstuvwx");
+    expect(s.audit.at(-1)).toMatchObject({ ref: "[redacted]", result: "sent" });
+    expect(s.audit.at(-2)).toMatchObject({ ref: "[redacted]", target: "mail:[redacted]", result: "sent" });
+  });
+});

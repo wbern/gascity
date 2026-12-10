@@ -254,17 +254,20 @@ export class WriteGate {
     // Audit: the client tag, whom the write reaches and an (AuditLog-clipped, redacted) preview of mail or bead text. Raw fields are only described, never trusted.
     let raw:Record<string,unknown>={};try{const v=JSON.parse(preview);if(v&&typeof v==='object'&&!Array.isArray(v))raw=v;}catch{/* refused below as bad_input */}
     const str=(v:unknown)=>typeof v==='string'&&v?clip(redactText(v),64):undefined;
-    const rig=str(raw.rig),ref=kind==='bead_sling'?str(raw.bead):kind==='mail_reply'||kind==='mail_mark_read'?clip(id,64):undefined;
-    const q=(n?:string)=>n&&rig&&!n.startsWith(`${rig}/`)?`${rig}/${n}`:n;
-    let target=kind==='mail_send'?q(str(raw.to)):kind==='bead_sling'?q(str(raw.target)):kind==='bead_create'?rig:kind==='mail_reply'?`sender of mail:${clip(id,64)}`:`mail:${clip(id,64)}`;
+    // The mail id is logged only once it passed validation, and redacted like any other field. Rig never qualifies a name here: the resolved recipient replaces the target.
+    let idOk=false,resolved:string|undefined;
+    const rig=str(raw.rig),safeId=()=>idOk&&id!=='city'?clip(redactText(id),64):undefined;
+    const ref=()=>kind==='bead_sling'?str(raw.bead):kind==='mail_reply'||kind==='mail_mark_read'?safeId():undefined;
+    const target=()=>resolved??(kind==='mail_send'?str(raw.to):kind==='bead_sling'?str(raw.target):kind==='bead_create'?rig:safeId()?(kind==='mail_reply'?`sender of mail:${safeId()}`:`mail:${safeId()}`):undefined);
     const joined=(a:unknown,b:unknown)=>[a,b].filter((x)=>typeof x==='string'&&x).join(': ');
     const text=kind==='mail_send'?joined(raw.subject,raw.body):kind==='mail_reply'?joined(raw.body,undefined):kind==='bead_create'?joined(raw.title,raw.description):'';
-    const log=(result:string,ok:boolean)=>this.audit({kind:'write',app:ctx.client,client:clientTag(ctx.principal??ctx.client),session:id,target:target??'unknown',rig,ref,intent:kind,length:preview.length,preview:text||undefined,result,ok});
+    const log=(result:string,ok:boolean)=>this.audit({kind:'write',app:ctx.client,client:clientTag(ctx.principal??ctx.client),session:safeId()??(id==='city'?'city':undefined),target:target()??'unknown',rig,ref:ref(),intent:kind,length:preview.length,preview:text||undefined,result,ok});
     const refuse=(reason:string,text:string,more:Record<string,unknown>={}):WriteResult=>{log(reason,false);return{text,structured:{sent:false,reason,...more}};};
     if(!ctx.scopes.includes(WRITE_SCOPE))return refuse('no_write_scope','This connection only has read access.');
     if(!this.active)return refuse('writes_disabled','Writes are switched off by the owner.');
     if(this.cfg.domainWrites===false)return refuse('domain_writes_disabled','Mail and bead actions are switched off by the owner. Messages to sessions still work.');
     if(!Object.hasOwn(DOMAIN_SCHEMAS,kind)||!SESSION_ID.test(id)||Buffer.byteLength(preview,'utf8')>8000)return refuse('bad_input','That action has invalid or oversized input.');
+    idOk=true;
     let body:unknown;try{body=JSON.parse(preview);}catch{return refuse('bad_input','That action has invalid input.');}
     const parsed=DOMAIN_SCHEMAS[kind].safeParse(body);
     if(!parsed.success)return refuse('bad_input','That action has invalid or unapproved fields.');
@@ -273,7 +276,7 @@ export class WriteGate {
     // The session deny/allow lists (deny wins) also guard who mail and routed work reach.
     const to=await this.recipientOf(kind,id,parsed.data as Record<string,unknown>);
     if(to&&'unknown'in to)return refuse('recipient_unknown',to.unknown);
-    if(to)target=clip(redactText(to.label),64);
+    if(to)resolved=clip(redactText(to.label),64);
     if(to){const perm=this.permitsParty(to);const label=clip(redactText(to.label),60);
       if(!perm.ok)return refuse(perm.reason,perm.reason==='denied_session'?`${label} is on the do-not-write list, so nothing was sent.`:`${label} is not on the write allow list, so nothing was sent.`);}
     const digest=crypto.createHash('sha256').update([ctx.principal??ctx.client,kind,id,JSON.stringify(parsed.data)].join('\0')).digest('hex');
