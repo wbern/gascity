@@ -82,9 +82,9 @@ if (process.env.GC_MCP_WRITES_ENABLED === "1") {
     const domainWrites = flag("GC_MCP_DOMAIN_WRITES", true);
     const perMinute = count("GC_MCP_WRITE_PER_MINUTE"), globalPerMinute = count("GC_MCP_WRITE_GLOBAL_PER_MINUTE");
     if (perMinute && globalPerMinute && globalPerMinute < perMinute) throw new Error("GC_MCP_WRITE_GLOBAL_PER_MINUTE must be at least GC_MCP_WRITE_PER_MINUTE");
-    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites, perMinute, globalPerMinute };
+    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites, perMinute, globalPerMinute, provenance: flag("GC_MCP_PROVENANCE", false) };
   } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-  console.error(`gc-mcp: WRITES ENABLED (send_to_session, respond_to_session${writes.domainWrites ? ", mail_send, mail_reply, mail_mark_read, bead_create, bead_sling" : "; mail and bead writes OFF (GC_MCP_DOMAIN_WRITES=0)"}; scope gc:write). Kill switch: ${path.join(stateDir, "WRITES_DISABLED")}`);
+  console.error(`gc-mcp: WRITES ENABLED (send_to_session, respond_to_session${writes.domainWrites ? ", mail_send, mail_reply, mail_mark_read, bead_create, bead_sling" : "; mail and bead writes OFF (GC_MCP_DOMAIN_WRITES=0)"}; scope gc:write; provenance label ${writes.provenance ? "ON" : "off"}). Kill switch: ${path.join(stateDir, "WRITES_DISABLED")}`);
 }
 
 // What an omitted `session` means (voice: nobody says session ids). Empty = no default: tools then ask "which session?".

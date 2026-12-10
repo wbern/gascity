@@ -6,7 +6,7 @@ import { DOMAIN_SCHEMAS, type DomainOp } from "./domain.js";
 import { redactDeep } from "./redact.js";
 import fs from "node:fs";
 import path from "node:path";
-import { GcClient, GcError } from "./gc-client.js";
+import { GcClient, GcError, MAX_WRITE_BYTES } from "./gc-client.js";
 import { RateLimiter, WRITE_SCOPE } from "./oauth.js";
 import { redactText } from "./redact.js";
 import { disambiguation, identifiers, labelOf, normalize, resolveSession, type SessionRef } from "./sessions.js";
@@ -50,6 +50,20 @@ export async function confirmWrite(_ctx: ConfirmCtx): Promise<Confirmation> {
   return { allow: true };
 }
 
+/** THE provenance format: MCP-originated text (session messages, mail bodies, bead descriptions) starts with it when GC_MCP_PROVENANCE=1. */
+export const PROVENANCE_FORMAT = "[via gc-mcp · {client}]";
+const PROVENANCE_LEAD = /^\s*(?:\[via gc-mcp\b[^\]\n]{0,120}\]\s*)+/i;
+/** The prefix for one client. The display name is unverified (a registered app picks its own), so it is reduced to one plain line that cannot close the bracket. */
+export function provenancePrefix(client: string): string {
+  const name = client.replace(/\s+/g, " ").replace(/[^\p{L}\p{N} ._()+:@'-]/gu, "").replace(/ {2,}/g, " ").trim().slice(0, 40).trim() || "unknown client";
+  return PROVENANCE_FORMAT.replace("{client}", name);
+}
+/** Text with exactly one provenance prefix: any leading prefix the caller typed (or spoofed) is replaced by the real one. */
+export function withProvenance(text: string, client: string): string {
+  const rest = text.replace(PROVENANCE_LEAD, "");
+  return rest ? `${provenancePrefix(client)} ${rest}` : provenancePrefix(client);
+}
+
 export const markerOf = (ms: number) => `m${ms}`;
 export const parseMarker = (s?: string): number | undefined => (s && /^m\d{10,16}$/.test(s) ? Number(s.slice(1)) : undefined);
 
@@ -64,6 +78,7 @@ export interface WriteConfig {
   defaultSession?: string;    // what an omitted `session` means
   journalFile?: string;       // private durable submit/respond intent guard; no payloads
   replayWindowMs?: number;    // default 60 s
+  provenance?: boolean;       // default FALSE (GC_MCP_PROVENANCE): true prefixes session messages, mail bodies and bead descriptions with PROVENANCE_FORMAT
   domainWrites?: boolean;     // default TRUE (GC_MCP_DOMAIN_WRITES): false hides and refuses mail_send, mail_reply, mail_mark_read, bead_create, bead_sling
   confirm?: (ctx: ConfirmCtx) => Promise<Confirmation>;
 }
@@ -114,7 +129,7 @@ export class WriteGate {
 
   submit(ctx: WriteCtx, session: string | undefined, text: string, intent: Intent = "default"): Promise<WriteResult> {
     return this.run(ctx, "submit", session, text, intent, async (id, key) => {
-      const r = (await this.gc.write("submit", id, { message: text, intent }, key)) as Record<string, unknown>;
+      const r = (await this.gc.write("submit", id, { message: this.cfg.provenance ? withProvenance(text, ctx.client) : text, intent }, key)) as Record<string, unknown>;
       return r;
     });
   }
@@ -163,7 +178,20 @@ export class WriteGate {
   /** Domain writes enter the same run boundary and share its limiter, replay cache, switches and audit. */
   operation(ctx:WriteCtx,kind:DomainOp,id:string,body:Record<string,unknown>):Promise<WriteResult>{
     return this.run(ctx,kind,id,JSON.stringify(body),undefined,async(target,key)=>
-      await this.gc.write(kind,target,kind==='mail_send'||kind==='mail_reply'?{...body,from:'human'}:body,key) as Record<string,unknown>);
+      await this.gc.write(kind,target,this.outgoing(ctx,kind,body),key) as Record<string,unknown>);
+  }
+
+  /** Exactly what is POSTed: mail is sent from human; provenance is stamped when on. */
+  private outgoing(ctx:WriteCtx,kind:DomainOp,body:Record<string,unknown>):Record<string,unknown>{
+    const b=this.stamped(ctx,kind,body);
+    return kind==='mail_send'||kind==='mail_reply'?{...b,from:'human'}:b;
+  }
+
+  /** The body as sent: with provenance on, the mail body or bead description carries the prefix (added even when it was left out). */
+  private stamped(ctx:WriteCtx,kind:DomainOp,body:Record<string,unknown>):Record<string,unknown>{
+    if(!this.cfg.provenance)return body;
+    const field=kind==='mail_send'||kind==='mail_reply'?'body':kind==='bead_create'?'description':undefined;
+    return field?{...body,[field]:withProvenance(typeof body[field]==='string'?String(body[field]):'',ctx.client)}:body;
   }
 
   private async runDomain(ctx:WriteCtx,kind:DomainOp,id:string,preview:string,send:(id:string,key:string)=>Promise<Record<string,unknown>>):Promise<WriteResult>{
@@ -184,6 +212,8 @@ export class WriteGate {
     let body:unknown;try{body=JSON.parse(preview);}catch{return refuse('bad_input','That action has invalid input.');}
     const parsed=DOMAIN_SCHEMAS[kind].safeParse(body);
     if(!parsed.success)return refuse('bad_input','That action has invalid or unapproved fields.');
+    // The supervisor request cap applies to the body as sent (with from and any provenance label): refuse here rather than fail after the attempt.
+    if(Buffer.byteLength(JSON.stringify(this.outgoing(ctx,kind,parsed.data as Record<string,unknown>)),'utf8')>MAX_WRITE_BYTES)return refuse('bad_input','That action is too large to send.');
     // The session deny/allow lists (deny wins) also guard who mail and routed work reach.
     const to=await this.recipientOf(kind,id,parsed.data as Record<string,unknown>);
     if(to==='unknown')return refuse('recipient_unknown','I could not look up who that mail came from, so nothing was sent.');
