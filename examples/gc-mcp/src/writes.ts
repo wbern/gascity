@@ -58,7 +58,8 @@ export interface WriteConfig {
   deny?: string[];            // optional operator list; default none
   allow?: string[];           // optional: when set, ONLY these (and never a denied one)
   allowAttached?: boolean;    // default TRUE: every session is treated the same; false refuses a session a person is attached to (optional operator setting)
-  perMinute?: number;         // default 20
+  perMinute?: number;         // per OAuth client (GC_MCP_WRITE_PER_MINUTE), default 20
+  globalPerMinute?: number;   // outer cap across all clients (GC_MCP_WRITE_GLOBAL_PER_MINUTE), default 3 x perMinute
   controlDir?: string;        // holds WRITES_DISABLED
   defaultSession?: string;    // what an omitted `session` means
   journalFile?: string;       // private durable submit/respond intent guard; no payloads
@@ -70,7 +71,8 @@ export interface WriteCtx { client: string; principal?: string; scopes: string[]
 export interface WriteResult { text: string; structured: Record<string, unknown> }
 
 export class WriteGate {
-  private limiter: RateLimiter;
+  private limiter: RateLimiter;          // per OAuth client
+  private globalLimiter: RateLimiter;    // all clients together
   private deny: string[];
   private allow?: string[];
   private sessionPending = new Map<string, Promise<WriteResult>>();
@@ -81,7 +83,9 @@ export class WriteGate {
   constructor(private gc: GcClient, private cfg: WriteConfig, private audit: (e: AuditEvent) => void, private nowMs: () => number = Date.now, markers?: SendMarkers) {
     this.deny = validatePatterns(cfg.deny ?? DEFAULT_WRITE_DENY, "write deny list");
     this.allow = cfg.allow?.length ? validatePatterns(cfg.allow, "write allow list") : undefined;
-    this.limiter = new RateLimiter(cfg.perMinute ?? 20, 60_000, nowMs);
+    const perClient = cfg.perMinute ?? 20;
+    this.limiter = new RateLimiter(perClient, 60_000, nowMs);
+    this.globalLimiter = new RateLimiter(cfg.globalPerMinute ?? 3 * perClient, 60_000, nowMs);
     this.markers = markers ?? new SendMarkers();
     this.journal = cfg.journalFile ? new SendJournal(cfg.journalFile, nowMs) : undefined;
   }
@@ -124,6 +128,16 @@ export class WriteGate {
     }, { action, text, requestId });
   }
 
+  /** Spend one write from the caller's own bucket AND the global one, or neither. Returns the bucket that is full, if any. */
+  private spend(ctx: WriteCtx): "client" | "global" | undefined {
+    const key = `client:${ctx.principal ?? ctx.client}`;
+    if (this.limiter.blocked(key)) return "client";
+    if (this.globalLimiter.blocked("all")) return "global";
+    this.limiter.hit(key);
+    this.globalLimiter.hit("all");
+    return undefined;
+  }
+
   /** Mail and bead tools are on: writes are active and GC_MCP_DOMAIN_WRITES is not 0. */
   get domainActive(): boolean { return this.active && this.cfg.domainWrites !== false; }
   private get listsConfigured(): boolean { return this.deny.length > 0 || !!this.allow; }
@@ -154,7 +168,7 @@ export class WriteGate {
 
   private async runDomain(ctx:WriteCtx,kind:DomainOp,id:string,preview:string,send:(id:string,key:string)=>Promise<Record<string,unknown>>):Promise<WriteResult>{
     const log=(result:string,ok:boolean)=>this.audit({kind:'write',app:ctx.client,session:id,intent:kind,length:preview.length,result,ok});
-    const refuse=(reason:string,text:string):WriteResult=>{log(reason,false);return{text,structured:{sent:false,reason}};};
+    const refuse=(reason:string,text:string,more:Record<string,unknown>={}):WriteResult=>{log(reason,false);return{text,structured:{sent:false,reason,...more}};};
     if(!ctx.scopes.includes(WRITE_SCOPE))return refuse('no_write_scope','This connection only has read access.');
     if(!this.active)return refuse('writes_disabled','Writes are switched off by the owner.');
     if(this.cfg.domainWrites===false)return refuse('domain_writes_disabled','Mail and bead actions are switched off by the owner. Messages to sessions still work.');
@@ -172,7 +186,7 @@ export class WriteGate {
     for(const[k,v]of this.replays)if(now-v.at>windowMs)this.replays.delete(k);
     const seen=this.replays.get(digest);if(seen){log('replayed',seen.res.structured.sent===true);return{...seen.res,structured:{...seen.res.structured,replayed:true}};}
     const pending=this.domainPending.get(digest);if(pending){const r=await pending;log('replayed',r.structured.sent===true);return{...r,structured:{...r.structured,replayed:true}};}
-    if(!this.limiter.hit('writes'))return refuse('rate_limited','Too many actions in the last minute. Try again shortly.');
+    const full=this.spend(ctx);if(full)return refuse('rate_limited','Too many actions in the last minute. Try again shortly.',{limit:full});
     const attempt=(async():Promise<WriteResult>=>{
       let confirmation:Confirmation;
       try{confirmation=await(this.cfg.confirm??confirmWrite)({client:ctx.client,session:id,kind,length:preview.length});}
@@ -253,7 +267,8 @@ export class WriteGate {
     }
     const attempt = (async (): Promise<WriteResult> => {
       // 6. rate limit (a replay or a refusal above never spends it)
-      if (!this.limiter.hit("writes")) return refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id);
+      const full = this.spend(ctx);
+      if (full) return refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full });
       // 7. the second-factor hook (allow today)
       const c = await (this.cfg.confirm ?? confirmWrite)({ client: ctx.client, session: String(hit.id), kind, intent, length });
       if (!c.allow) return refuse("confirmation_refused", `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);

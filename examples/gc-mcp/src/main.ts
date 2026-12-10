@@ -65,6 +65,13 @@ function flag(name: string, dflt: boolean): boolean {
   if (v === "0" || v === "1") return v === "1";
   throw new Error(`${name} must be 0 or 1, got ${JSON.stringify(v).slice(0, 20)}`);
 }
+/** A positive whole number of writes a minute (1..1000); unset = the built-in default. */
+function count(name: string): number | undefined {
+  const v = process.env[name];
+  if (v === undefined || v === "") return undefined;
+  if (!/^\d{1,4}$/.test(v) || Number(v) < 1 || Number(v) > 1000) throw new Error(`${name} must be a whole number from 1 to 1000, got ${JSON.stringify(v).slice(0, 20)}`);
+  return Number(v);
+}
 let writes: WriteConfig | undefined;
 if (process.env.GC_MCP_WRITES_ENABLED === "1") {
   const csv = (v?: string) => (v ? v.split(",").map((s) => s.trim()).filter(Boolean) : undefined);
@@ -73,7 +80,9 @@ if (process.env.GC_MCP_WRITES_ENABLED === "1") {
     if (deny) validatePatterns(deny, "GC_MCP_WRITE_DENY_SESSIONS");
     if (allow) validatePatterns(allow, "GC_MCP_WRITE_ALLOW_SESSIONS");
     const domainWrites = flag("GC_MCP_DOMAIN_WRITES", true);
-    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites };
+    const perMinute = count("GC_MCP_WRITE_PER_MINUTE"), globalPerMinute = count("GC_MCP_WRITE_GLOBAL_PER_MINUTE");
+    if (perMinute && globalPerMinute && globalPerMinute < perMinute) throw new Error("GC_MCP_WRITE_GLOBAL_PER_MINUTE must be at least GC_MCP_WRITE_PER_MINUTE");
+    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites, perMinute, globalPerMinute };
   } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
   console.error(`gc-mcp: WRITES ENABLED (send_to_session, respond_to_session${writes.domainWrites ? ", mail_send, mail_reply, mail_mark_read, bead_create, bead_sling" : "; mail and bead writes OFF (GC_MCP_DOMAIN_WRITES=0)"}; scope gc:write). Kill switch: ${path.join(stateDir, "WRITES_DISABLED")}`);
 }

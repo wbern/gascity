@@ -121,3 +121,37 @@ describe("(a) the session write lists also guard mail recipients and sling targe
     expect((await s.call("mail_mark_read")).structured.sent).toBe(true);
   });
 });
+
+describe("(g) per-client write buckets inside a global outer cap", () => {
+  const A = { client: "Claude (owner client)", principal: "oauth-a", scopes: ["gc:read", WRITE_SCOPE] };
+  const B = { client: "Some registered app", principal: "oauth-b", scopes: ["gc:read", WRITE_SCOPE] };
+  const mail = (s: ReturnType<typeof setup>, who: typeof A, n: number) => s.gate.operation(who, "mail_send", "city", { to: "crm/steve", subject: `s${n}` });
+  it("one client exhausting its bucket does not block another", async () => {
+    const s = setup({ perMinute: 2 });
+    for (const n of [1, 2]) expect((await mail(s, B, n)).structured.sent).toBe(true);
+    const r = await mail(s, B, 3);
+    expect(r.structured).toMatchObject({ sent: false, reason: "rate_limited", limit: "client" });
+    expect((await mail(s, A, 1)).structured.sent).toBe(true);                    // the owner is not starved
+    expect((await s.gate.submit(A, "steve", "hello")).structured.sent).toBe(true); // session writes share the per-client bucket
+    expect((await mail(s, A, 2)).structured).toMatchObject({ reason: "rate_limited", limit: "client" });
+  });
+  it("the global cap stays an outer bound across clients, and a global refusal spends nothing", async () => {
+    const s = setup({ perMinute: 2, globalPerMinute: 3 });
+    for (const n of [1, 2]) expect((await mail(s, B, n)).structured.sent).toBe(true);
+    expect((await mail(s, A, 1)).structured.sent).toBe(true);
+    const r = await mail(s, A, 2);
+    expect(r.structured).toMatchObject({ sent: false, reason: "rate_limited", limit: "global" });
+    expect(s.posts).toHaveLength(3);
+  });
+  it("defaults: a single client still gets 20 a minute; the global default allows three clients that many", async () => {
+    const s = setup();
+    for (let n = 0; n < 20; n++) expect((await mail(s, A, n)).structured.sent, `write ${n}`).toBe(true);
+    expect((await mail(s, A, 20)).structured.reason).toBe("rate_limited");
+    for (let n = 0; n < 20; n++) expect((await mail(s, B, n)).structured.sent, `B write ${n}`).toBe(true);
+  });
+  it("clients with the same display name but different OAuth ids get separate buckets", async () => {
+    const s = setup({ perMinute: 1 });
+    expect((await mail(s, { ...A, client: "ChatGPT" }, 1)).structured.sent).toBe(true);
+    expect((await mail(s, { ...B, client: "ChatGPT" }, 1)).structured.sent).toBe(true);
+  });
+});
