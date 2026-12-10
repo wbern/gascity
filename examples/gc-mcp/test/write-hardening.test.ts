@@ -200,11 +200,19 @@ describe("(g) per-client write buckets inside a global outer cap", () => {
     expect(r.structured).toMatchObject({ sent: false, reason: "rate_limited", limit: "global" });
     expect(s.posts).toHaveLength(3);
   });
-  it("defaults: a single client still gets 20 a minute; the global default allows three clients that many", async () => {
+  it("defaults: with no env set the total is today's 20 a minute (per client 20, global 20)", async () => {
     const s = setup();
     for (let n = 0; n < 20; n++) expect((await mail(s, A, n)).structured.sent, `write ${n}`).toBe(true);
-    expect((await mail(s, A, 20)).structured.reason).toBe("rate_limited");
-    for (let n = 0; n < 20; n++) expect((await mail(s, B, n)).structured.sent, `B write ${n}`).toBe(true);
+    expect((await mail(s, A, 20)).structured).toMatchObject({ reason: "rate_limited" });
+    expect((await mail(s, B, 0)).structured).toMatchObject({ reason: "rate_limited", limit: "global" });
+    expect(s.posts).toHaveLength(20);
+  });
+  it("a per-client limit below the global one keeps the owner's share free", async () => {
+    const s = setup({ perMinute: 10 });
+    for (let n = 0; n < 10; n++) expect((await mail(s, B, n)).structured.sent).toBe(true);
+    expect((await mail(s, B, 10)).structured).toMatchObject({ reason: "rate_limited", limit: "client" });
+    for (let n = 0; n < 10; n++) expect((await mail(s, A, n)).structured.sent).toBe(true);
+    expect((await mail(s, A, 10)).structured.reason).toBe("rate_limited");
   });
   it("clients with the same display name but different OAuth ids get separate buckets", async () => {
     const s = setup({ perMinute: 1 });

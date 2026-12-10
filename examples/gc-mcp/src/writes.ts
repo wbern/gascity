@@ -114,7 +114,7 @@ export interface WriteConfig {
   allow?: string[];           // optional: when set, ONLY these (and never a denied one)
   allowAttached?: boolean;    // default TRUE: every session is treated the same; false refuses a session a person is attached to (optional operator setting)
   perMinute?: number;         // per OAuth client (GC_MCP_WRITE_PER_MINUTE), default 20
-  globalPerMinute?: number;   // outer cap across all clients (GC_MCP_WRITE_GLOBAL_PER_MINUTE), default 3 x perMinute
+  globalPerMinute?: number;   // outer cap across all clients (GC_MCP_WRITE_GLOBAL_PER_MINUTE), default 20 (or perMinute if higher)
   controlDir?: string;        // holds WRITES_DISABLED
   defaultSession?: string;    // what an omitted `session` means
   journalFile?: string;       // private durable submit/respond intent guard; no payloads
@@ -141,7 +141,7 @@ export class WriteGate {
     this.allow = cfg.allow?.length ? validatePatterns(cfg.allow, "write allow list") : undefined;
     const perClient = cfg.perMinute ?? 20;
     this.limiter = new RateLimiter(perClient, 60_000, nowMs);
-    this.globalLimiter = new RateLimiter(cfg.globalPerMinute ?? 3 * perClient, 60_000, nowMs);
+    this.globalLimiter = new RateLimiter(cfg.globalPerMinute ?? Math.max(20, perClient), 60_000, nowMs);   // unset: today's 20 in total
     this.markers = markers ?? new SendMarkers();
     this.journal = cfg.journalFile ? new SendJournal(cfg.journalFile, nowMs) : undefined;
   }
