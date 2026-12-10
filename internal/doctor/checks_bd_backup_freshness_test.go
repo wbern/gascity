@@ -9,6 +9,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/fsys"
+	"github.com/gastownhall/gascity/internal/suspensionstate"
 )
 
 // testScopeDoltDatabase is the Dolt database the freshness tests' scope names in
@@ -104,6 +105,85 @@ func TestBulkDeleteSafe(t *testing.T) {
 		}
 		if !strings.Contains(reason, "ago") {
 			t.Fatalf("reason should describe the stale age, got %q", reason)
+		}
+	})
+}
+
+// TestBulkDeleteSafeSkipsSuspendedRigs pins the gate to the rig set the backup
+// job maintains: mol-dog-backup leaves suspended rigs cold, so a suspended
+// rig's backup ages without bound and must not block retention city-wide,
+// while an active rig and the city scope still fail the gate closed.
+func TestBulkDeleteSafeSkipsSuspendedRigs(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	maxAge := 24 * time.Hour
+	stale := now.Add(-412 * time.Hour).Format(time.RFC3339)
+	fresh := now.Add(-1 * time.Hour).Format(time.RFC3339)
+
+	// setup builds a city with an active rig "alpha" and a rig "parked" that
+	// is suspended through runtime state only (no authored suspended flag),
+	// matching how `gc rig suspend` records it today.
+	setup := func(t *testing.T, cityTS, alphaTS, parkedTS string) (string, *config.City, string, string) {
+		t.Helper()
+		city := t.TempDir()
+		alpha := filepath.Join(city, "rigs", "alpha")
+		parked := filepath.Join(city, "rigs", "parked")
+		writeBackupStateForFreshness(t, city, cityTS)
+		writeBackupStateForFreshness(t, alpha, alphaTS)
+		writeBackupStateForFreshness(t, parked, parkedTS)
+		suspended := true
+		st := suspensionstate.State{Rigs: map[string]suspensionstate.Override{"parked": {Suspended: &suspended}}}
+		if err := suspensionstate.Save(fsys.OSFS{}, city, st); err != nil {
+			t.Fatalf("save suspension state: %v", err)
+		}
+		cfg := &config.City{Rigs: []config.Rig{
+			{Name: "alpha", Path: "rigs/alpha"},
+			{Name: "parked", Path: "rigs/parked"},
+		}}
+		return city, cfg, alpha, parked
+	}
+
+	t.Run("stale backup on a suspended rig does not block", func(t *testing.T) {
+		city, cfg, _, _ := setup(t, fresh, fresh, stale)
+		if safe, reason := BulkDeleteSafe(city, cfg, maxAge, now); !safe {
+			t.Fatalf("suspended rig stale: want safe=true, got safe=false, reason=%q", reason)
+		}
+		r := NewBdBackupFreshnessCheckForConfig(city, cfg, nil).Run(nil)
+		if r.Status != StatusOK {
+			t.Fatalf("doctor check: suspended rig stale: want OK, got %v: %s", r.Status, r.Message)
+		}
+	})
+
+	t.Run("stale backup on an active rig still blocks", func(t *testing.T) {
+		city, cfg, alpha, _ := setup(t, fresh, stale, stale)
+		safe, reason := BulkDeleteSafe(city, cfg, maxAge, now)
+		if safe {
+			t.Fatalf("active rig stale: want safe=false, got safe=true")
+		}
+		if !strings.Contains(reason, "alpha") || strings.Contains(reason, "parked") {
+			t.Fatalf("reason should name the active rig %q and not the suspended one, got %q", alpha, reason)
+		}
+	})
+
+	t.Run("stale city scope still blocks", func(t *testing.T) {
+		city, cfg, _, _ := setup(t, stale, fresh, stale)
+		safe, reason := BulkDeleteSafe(city, cfg, maxAge, now)
+		if safe {
+			t.Fatalf("city stale: want safe=false, got safe=true")
+		}
+		if strings.Contains(reason, "parked") {
+			t.Fatalf("reason should not name the suspended rig, got %q", reason)
+		}
+	})
+
+	t.Run("resumed rig is checked again", func(t *testing.T) {
+		city, cfg, _, _ := setup(t, fresh, fresh, stale)
+		resumed := false
+		st := suspensionstate.State{Rigs: map[string]suspensionstate.Override{"parked": {Suspended: &resumed}}}
+		if err := suspensionstate.Save(fsys.OSFS{}, city, st); err != nil {
+			t.Fatalf("save suspension state: %v", err)
+		}
+		if safe, _ := BulkDeleteSafe(city, cfg, maxAge, now); safe {
+			t.Fatalf("resumed rig stale: want safe=false, got safe=true")
 		}
 	})
 }
