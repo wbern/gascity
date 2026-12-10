@@ -72,6 +72,9 @@ interface Party { label: string; entities: string[][] }
 interface Unknown { unknown: string }
 class DirectoryIncomplete extends Error {}
 interface AgentRow { name?: unknown; pool?: unknown; display_name?: unknown }
+/** The name after the last slash: the supervisor resolves a bare name to a rig-scoped named session by it. */
+const basename = (n: string) => n.slice(n.lastIndexOf("/") + 1);
+
 /** The live session list and the configured agent list, each read at most once per write and only when complete. */
 class Directory {
   private sessions?: Promise<SessionRef[]>;
@@ -88,7 +91,11 @@ class Directory {
     }));
   }
   async agentExists(name: string): Promise<boolean> { return (await this.configuredAgents()).some((a) => a.name === name || a.pool === name); }
-  /** The name and everything it can reach: matched like the session resolver's exact tier (normalize), never by partial match. */
+  /**
+   * The name and everything it can reach: matched like the session resolver's exact tier (normalize), never by partial match. A slash-less name also
+   * reaches sessions and agents whose name has that basename (crm/steve for steve). The widening
+   * only adds entities: deny gets no weaker, allow no looser.
+   */
   async party(raw: string): Promise<Party | Unknown> {
     const label = raw.trim();
     if (label === "human") return { label, entities: [["human"]] };
@@ -96,10 +103,12 @@ class Directory {
     if (!key) return { unknown: "That recipient is not a valid name, so nothing was sent." };
     const [sessions, agents] = await Promise.all([this.liveSessions(), this.configuredAgents()]);
     const named = (xs: unknown[]) => xs.filter((x): x is string => typeof x === "string" && !!x);
-    const entities: string[][] = sessions.filter((s) => identifiers(s).some((n) => normalize(n) === key)).map((s) => identifiers(s));
+    const bare = !label.includes("/");
+    const hits = (n: string) => normalize(n) === key || (bare && n.includes("/") && normalize(basename(n)) === key);
+    const entities: string[][] = sessions.filter((s) => identifiers(s).some(hits)).map((s) => identifiers(s));
     for (const a of agents) {
       const names = named([a.name, a.pool]);
-      if (!names.some((n) => normalize(n) === key)) continue;
+      if (!names.some(hits)) continue;
       const own = sessions.filter((s) => named([s.template, s.agent_name]).some((n) => names.includes(n)));
       entities.push([...names, ...named([a.display_name]), ...own.flatMap((s) => identifiers(s))]);
     }

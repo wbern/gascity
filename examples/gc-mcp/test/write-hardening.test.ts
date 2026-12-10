@@ -28,14 +28,15 @@ const AGENTS = [
 ];
 
 interface Post { path: string; body: any }
-function setup(cfg: Partial<WriteConfig> = {}, opts: { mailFrom?: string; mailGet?: "fail"; sessionsPartial?: boolean; agentsFail?: boolean } = {}) {
+function setup(cfg: Partial<WriteConfig> = {}, opts: { mailFrom?: string; mailGet?: "fail"; sessionsPartial?: boolean; agentsFail?: boolean; sessions?: unknown[]; agents?: unknown[]; sessionsBody?: unknown; agentsBody?: unknown } = {}) {
   const posts: Post[] = [], gets: string[] = [], audit: any[] = [];
   const fetchImpl = (async (u: string, o: RequestInit) => {
     const p = new URL(u).pathname.replace(/^\/v0\/city\/[^/]+/, "");
     if (o?.method === "POST") { posts.push({ path: p, body: JSON.parse(String(o.body)) }); return new Response(JSON.stringify({ id: "created-1", status: "accepted", request_id: "r1" }), { status: 202 }); }
     gets.push(p);
-    if (p === "/sessions") return new Response(JSON.stringify({ items: SESS, total: SESS.length, partial: !!opts.sessionsPartial }), { status: 200 });
-    if (p === "/agents") return opts.agentsFail ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ items: AGENTS, total: AGENTS.length }), { status: 200 });
+    const ss = opts.sessions ?? SESS, as = opts.agents ?? AGENTS;
+    if (p === "/sessions") return new Response(JSON.stringify(opts.sessionsBody ?? { items: ss, total: ss.length, partial: !!opts.sessionsPartial }), { status: 200 });
+    if (p === "/agents") return opts.agentsFail ? new Response("{}", { status: 500 }) : new Response(JSON.stringify(opts.agentsBody ?? { items: as, total: as.length }), { status: 200 });
     if (/^\/mail\/[^/]+$/.test(p)) {
       if (opts.mailGet === "fail") return new Response("{}", { status: 500 });
       return new Response(JSON.stringify({ id: p.split("/")[2], from: opts.mailFrom ?? "crm/steve", to: "human", subject: "s", body: "b" }), { status: 200 });
@@ -395,5 +396,32 @@ describe("(c) a session message that only fits without the provenance label is r
     expect(r.structured).toMatchObject({ sent: false, reason: "bad_text" });
     expect(s.posts).toHaveLength(0);
     expect((await s.gate.submit(s.who, "steve", "short one")).structured.sent).toBe(true);
+  });
+});
+
+describe("review round 2: names the supervisor resolves beyond an exact match", () => {
+  it("a bare name reaches a rig-scoped named session by basename: city agent steve and named crm/steve (no steve alias) under deny crm/steve are refused", async () => {
+    const sessions = [{ id: "gc2-wisp-k1", session_name: "s-crm-steve", template: "crm/steve", agent_name: "crm/steve", state: "active", running: true }];
+    const agents = [{ name: "steve" }, { name: "crm/steve" }];
+    const s = setup({ deny: ["crm/steve"] }, { sessions, agents });
+    expect((await s.call("mail_send", { to: "steve", subject: "Hi" })).structured).toMatchObject({ sent: false, reason: "denied_session" });
+    expect((await s.call("bead_sling", { target: "steve", bead: "b1", rig: "other" })).structured).toMatchObject({ sent: false, reason: "denied_session" });
+    expect(s.posts).toHaveLength(0);
+    const a = setup({ allow: ["steve"] }, { sessions, agents });                 // allow: the bare name alone does not admit crm/steve
+    expect((await a.call("mail_send", { to: "steve", subject: "Hi" })).structured).toMatchObject({ sent: false, reason: "not_in_allow_list" });
+    const q = setup({ deny: ["steve"] }, { sessions, agents });                  // a qualified name is not widened by basename
+    expect((await q.call("mail_send", { to: "crm/steve", subject: "Hi" })).structured.sent).toBe(true);
+  });
+  it("the live supervisor's list shapes (observed read-only on this host) pass the completeness check", async () => {
+    // Shapes as GET /v0/city/gc2/sessions?limit=200 and /agents returned them on 2026-12-10: {items, total} with total === items.length, no next_cursor or partial.
+    const sessionsBody = { total: 1, items: [{ id: "gc2-xyz", alias: "mayor", session_name: "s-mayor", template: "mayor", agent_name: "mayor", agent_kind: "named", kind: "session", pool: "mayor", rig: "", state: "active", running: true, attached: false, display_name: "mayor", provider: "claude", options: {}, submission_capabilities: {} }] };
+    const agentsBody = { total: 3, items: [{ name: "mayor", pool: null, display_name: "mayor", pack: "core", pack_derived: false, provider: "claude", running: true, state: "running", suspended: false, available: true, pool_limits: null },
+      { name: "crm/gastown.claude-polecat-kb-1", pool: "crm/gastown.claude-polecat-kb", pool_limits: { min: 0, max: 6 }, running: false, available: true },
+      { name: "crm/gastown.claude-polecat-kb-2", pool: "crm/gastown.claude-polecat-kb", pool_limits: { min: 0, max: 6 }, running: false, available: true }] };
+    const s = setup({ deny: ["nobody"] }, { sessionsBody, agentsBody });
+    expect((await s.call("mail_send", { to: "mayor", subject: "Hi" })).structured.sent).toBe(true);
+    expect((await s.call("bead_sling", { target: "gastown.claude-polecat-kb", bead: "b1", rig: "crm" })).structured.sent).toBe(true);
+    const cut = setup({ deny: ["nobody"] }, { sessionsBody, agentsBody: { ...agentsBody, next_cursor: "c2" } });
+    expect((await cut.call("mail_send", { to: "mayor", subject: "Hi" })).structured.reason).toBe("recipient_unknown");
   });
 });
