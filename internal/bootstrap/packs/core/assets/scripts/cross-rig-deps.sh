@@ -46,7 +46,9 @@ __SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #
 # Anchoring the cursor on closed_at rather than this host's clock means a
 # skewed host clock cannot open a gap; MARGIN only has to cover closes that
-# commit slightly out of closed_at order and skew between bd writers. A late
+# commit out of closed_at order and skew between bd writers. It defaults to
+# 10m, close to the old 15m window's tolerance: with the done set, closes the
+# overlap re-returns cost no dep list fork, so a wide margin is cheap. A late
 # or skipped run covers its whole gap because the window starts at the
 # cursor, not at now. Failures are not covered by re-scanning a wide window
 # (which re-forks dep list for every close in it) but by `pending`, so one
@@ -58,7 +60,7 @@ __SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 CITY="${GC_CITY:-.}"
 LOOKBACK="${CROSS_RIG_LOOKBACK:-15m}"
-MARGIN="${CROSS_RIG_CURSOR_MARGIN:-2m}"
+MARGIN="${CROSS_RIG_CURSOR_MARGIN:-10m}"
 MAX_LOOKBACK="${CROSS_RIG_MAX_LOOKBACK:-24h}"
 
 PACK_STATE_DIR="${GC_PACK_STATE_DIR:-${GC_CITY_RUNTIME_DIR:-$CITY/.gc/runtime}/packs/core}"
@@ -97,7 +99,7 @@ duration_setting() {
 }
 
 LOOKBACK_S=$(duration_setting CROSS_RIG_LOOKBACK "$LOOKBACK" 15m)
-MARGIN_S=$(duration_setting CROSS_RIG_CURSOR_MARGIN "$MARGIN" 2m)
+MARGIN_S=$(duration_setting CROSS_RIG_CURSOR_MARGIN "$MARGIN" 10m)
 MAX_LOOKBACK_S=$(duration_setting CROSS_RIG_MAX_LOOKBACK "$MAX_LOOKBACK" 24h)
 NOW_EPOCH=$(date -u +%s)
 
@@ -182,7 +184,10 @@ WORK=$(printf '%s\n%s\n' "$STATE" "$CLOSED" | jq -r -s "$JQ_EPOCH"'
     | ([.[1][] | {id, t: (.closed_at | epoch)}]
        + [$st.pending | to_entries[] | {id: .key, t: .value}])
     | unique_by(.id)
-    | map(select($st.done[.id] == null))
+    # Skip a close only if it was handled at this same closed_at: a bead
+    # reopened and closed again inside the overlap has a new closed_at and
+    # is walked again.
+    | map(select($st.done[.id] == null or (.t != null and $st.done[.id] != .t)))
     | .[] | "\(.id)\t\(.t // "")"')
 NEWEST=$(printf '%s\n' "$CLOSED" | jq -r "$JQ_EPOCH"'[.[] | .closed_at | epoch | select(. != null)] | max // empty')
 
@@ -252,8 +257,10 @@ while IFS=$'\t' read -r closed_id closed_t; do
                 continue
             fi
             if ! gc bd dep add "$dep_id" "external:$closed_id" --type=related 2>/dev/null; then
-                # The block is already gone (dependent unblocked); only the
-                # related audit link is missing.
+                # The related add is NOT retried: the blocks dep is already
+                # gone, so the dependent is unblocked and a later dep list no
+                # longer shows it. Only the related audit link is missing, so
+                # log a warning and move on.
                 warn "removed blocks dep $dep_id -> external:$closed_id but could not add the related link"
                 complete=0
                 continue

@@ -349,7 +349,7 @@ func TestCrossRigDepsFirstRunUsesLookbackAndAnchorsCursorOnStoreClock(t *testing
 }
 
 // TestCrossRigDepsSteadyStateWindowTracksCadence pins the perf fix: with a
-// cursor 5m old (the order's cooldown) the window is cursor - 2m, not the old
+// cursor 5m old (the order's cooldown) the window is cursor - 10m, not the old
 // fixed 15m that re-walked every close ~3 times.
 func TestCrossRigDepsSteadyStateWindowTracksCadence(t *testing.T) {
 	stateDir := t.TempDir()
@@ -357,7 +357,7 @@ func TestCrossRigDepsSteadyStateWindowTracksCadence(t *testing.T) {
 	seedCrossRigDepsCursor(t, stateDir, last)
 	run := runCrossRigDepsWithState(t, crossRigDepsGC("[]", ""), stateDir)
 	mustSucceed(t, run)
-	assertSinceEquals(t, run, last.Add(-2*time.Minute))
+	assertSinceEquals(t, run, last.Add(-10*time.Minute))
 }
 
 // TestCrossRigDepsDoneCloseIsNotRewalked pins the other half of the perf fix
@@ -396,7 +396,7 @@ func TestCrossRigDepsLateRunCoversGap(t *testing.T) {
 	seedCrossRigDepsCursor(t, stateDir, last)
 	run := runCrossRigDepsWithState(t, crossRigDepsGC("[]", ""), stateDir)
 	mustSucceed(t, run)
-	assertSinceEquals(t, run, last.Add(-2*time.Minute))
+	assertSinceEquals(t, run, last.Add(-10*time.Minute))
 }
 
 // TestCrossRigDepsLateRunIsCappedAtMaxLookback pins the bound on a very stale
@@ -416,7 +416,7 @@ func TestCrossRigDepsFutureCursorIsTreatedAsNow(t *testing.T) {
 	seedCrossRigDepsCursor(t, stateDir, time.Now().UTC().Add(time.Hour))
 	run := runCrossRigDepsWithState(t, crossRigDepsGC("[]", ""), stateDir)
 	mustSucceed(t, run)
-	assertSinceAgo(t, run, 2*time.Minute)
+	assertSinceAgo(t, run, 10*time.Minute)
 }
 
 // TestCrossRigDepsCursorNeverAheadOfHost pins that a close stamped in the
@@ -553,7 +553,7 @@ func TestCrossRigDepsLateRunDepListFailureOnOldClose(t *testing.T) {
 	}
 	second := runCrossRigDepsWithState(t, crossRigDepsGC("[]", "bd\\ dep\\ list\\ gb-old*) printf '[{\"id\":\"external:dep-9\"}]\\n' ;;\n"), stateDir)
 	mustSucceed(t, second)
-	assertSinceEquals(t, second, newest.Add(-2*time.Minute))
+	assertSinceEquals(t, second, newest.Add(-10*time.Minute))
 	if !strings.Contains(second.log, "gc bd dep add external:dep-9 external:gb-old --type=related") {
 		t.Fatalf("the old close must be converted on retry, log:\n%s", second.log)
 	}
@@ -619,5 +619,30 @@ exit 0
 	mustSucceed(t, run)
 	if _, ok := readCrossRigDepsState(t, stateDir); ok {
 		t.Fatalf("a skipped run must not write state")
+	}
+}
+
+// TestCrossRigDepsReopenedCloseInOverlapIsRewalked pins that the done set
+// skips a close only at the closed_at it was handled at: a bead reopened and
+// closed again inside the overlap band (new closed_at, possibly with new
+// cross-rig dependents) is walked again.
+func TestCrossRigDepsReopenedCloseInOverlapIsRewalked(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC()
+	first := runCrossRigDepsWithState(t, crossRigDepsGC(closedJSON(map[string]time.Time{"ga-blocker": now.Add(-5 * time.Minute)}), ""), stateDir)
+	mustSucceed(t, first)
+	if !strings.Contains(first.out, "resolved 1 cross-rig dependencies") {
+		t.Fatalf("first close: expected one resolved dependency, got:\n%s", first.out)
+	}
+	reclosed := crossRigDepsGC(closedJSON(map[string]time.Time{"ga-blocker": now.Add(-time.Minute)}), "")
+	second := runCrossRigDepsWithState(t, reclosed, stateDir)
+	mustSucceed(t, second)
+	if !strings.Contains(second.log, "gc bd dep list ga-blocker") || !strings.Contains(second.out, "resolved 1 cross-rig dependencies") {
+		t.Fatalf("a reclosed bead must be walked again, log:\n%s\nout:\n%s", second.log, second.out)
+	}
+	third := runCrossRigDepsWithState(t, reclosed, stateDir)
+	mustSucceed(t, third)
+	if strings.Contains(third.log, "dep list") {
+		t.Fatalf("the same close must not be walked twice, log:\n%s", third.log)
 	}
 }
