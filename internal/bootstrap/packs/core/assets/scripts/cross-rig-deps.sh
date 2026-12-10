@@ -7,8 +7,11 @@
 # converts satisfied cross-rig blocks deps to related, preserving the
 # audit trail while removing blocking semantics.
 #
-# Uses a fixed lookback window (15 minutes) to find recently closed
-# issues. Idempotent — converting an already-related dep is a no-op.
+# Finds issues closed since the last successful run (a persisted cursor,
+# minus a small overlap margin) rather than a fixed window, so each close
+# is walked about once instead of ~3 times. Idempotent — converting an
+# already-related dep is a no-op — which is what makes the overlap safe.
+# See "Step 1" below for the window rules.
 #
 # Becomes unnecessary when beads supports cross-rig computeBlockedIDs.
 #
@@ -23,12 +26,80 @@ __SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$__SCRIPT_DIR/order_outcome.sh"
 
 CITY="${GC_CITY:-.}"
+# Window used when there is no usable cursor (first run, state wiped or
+# unwritable). This was the old fixed window, so a cursor-less run behaves
+# exactly as before.
 LOOKBACK="${CROSS_RIG_LOOKBACK:-15m}"
+# Overlap re-scanned before the last successful run's start. Covers closes
+# whose closed_at was stamped just before that run's query but committed
+# just after it, plus small clock skew against an HTTP-backed store.
+MARGIN="${CROSS_RIG_CURSOR_MARGIN:-2m}"
+# Upper bound on how far back a late run reaches. A city that was down for
+# longer than this only re-scans the last MAX_LOOKBACK of closes.
+MAX_LOOKBACK="${CROSS_RIG_MAX_LOOKBACK:-24h}"
 
-# Step 1: Find recently closed issues.
-# Use a fixed lookback window rather than tracking patrol time.
-SINCE=$(date -u -d "-${LOOKBACK%m} minutes" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || \
-        date -u -v-"${LOOKBACK%m}"M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || exit 0
+PACK_STATE_DIR="${GC_PACK_STATE_DIR:-${GC_CITY_RUNTIME_DIR:-$CITY/.gc/runtime}/packs/core}"
+CURSOR_FILE="$PACK_STATE_DIR/cross-rig-deps-last-success"
+
+# Convert a simple Go-style duration (Ns/Nm/Nh, bare = seconds) to whole
+# seconds; print the fallback when the value is malformed.
+duration_to_seconds() {
+    case "$1" in
+        ''|*[!0-9smh]*|*[smh]?*|[smh]*) echo "$2" ;;
+        *h) echo $(( 10#${1%h} * 3600 )) ;;
+        *m) echo $(( 10#${1%m} * 60 )) ;;
+        *s) echo $(( 10#${1%s} )) ;;
+        *)  echo $(( 10#$1 )) ;;
+    esac
+}
+
+# Persist where the next run should resume: the epoch it may treat as
+# fully covered. Best-effort — if the state dir is unwritable the next run
+# simply falls back to LOOKBACK.
+write_cursor() {
+    mkdir -p "$PACK_STATE_DIR" 2>/dev/null || return 0
+    local tmp
+    tmp=$(mktemp "$PACK_STATE_DIR/.cross-rig-deps-last-success.XXXXXX" 2>/dev/null) || return 0
+    if printf '%s\n' "$1" > "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$CURSOR_FILE" 2>/dev/null || rm -f "$tmp"
+    else
+        rm -f "$tmp"
+    fi
+}
+
+# Step 1: Find issues closed since the last successful run.
+#
+# The order runs on a 5m cooldown. A fixed 15m window re-walked every close
+# ~3 times (one `bd dep list` fork per close per run). Instead:
+#
+#   since = last_success_start - MARGIN        (cursor present)
+#   since = now - LOOKBACK                     (no usable cursor)
+#   since >= now - MAX_LOOKBACK                (always)
+#
+# In steady state the window is cadence + MARGIN (~7m), so a close is walked
+# ~1.4 times. A late or skipped run still covers the whole gap because the
+# window is anchored to the last success, not to now. The cursor records
+# the run's START time and is only written after the query succeeded, so a
+# failed run is re-covered by the next one.
+LOOKBACK_S=$(duration_to_seconds "$LOOKBACK" 900)
+MARGIN_S=$(duration_to_seconds "$MARGIN" 120)
+MAX_LOOKBACK_S=$(duration_to_seconds "$MAX_LOOKBACK" 86400)
+NOW_EPOCH=$(date -u +%s)
+SINCE_EPOCH=$((NOW_EPOCH - LOOKBACK_S))
+LAST_SUCCESS=$(cat "$CURSOR_FILE" 2>/dev/null || true)
+case "$LAST_SUCCESS" in
+    ''|*[!0-9]*) LAST_SUCCESS="" ;;
+esac
+if [ -n "$LAST_SUCCESS" ]; then
+    # A cursor in the future (clock stepped back) is treated as "now".
+    [ "$LAST_SUCCESS" -le "$NOW_EPOCH" ] || LAST_SUCCESS=$NOW_EPOCH
+    SINCE_EPOCH=$((LAST_SUCCESS - MARGIN_S))
+fi
+if [ "$SINCE_EPOCH" -lt $((NOW_EPOCH - MAX_LOOKBACK_S)) ]; then
+    SINCE_EPOCH=$((NOW_EPOCH - MAX_LOOKBACK_S))
+fi
+SINCE=$(date -u -d "@$SINCE_EPOCH" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || \
+        date -u -r "$SINCE_EPOCH" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || exit 0
 
 # Use the query language rather than --closed-after: HTTP-backed stores
 # (e.g. maintainer-city) don't serve the listIssues ClosedAfter filter, but
@@ -63,6 +134,7 @@ fi
 [ -z "$QUERY_ERR" ] || printf '%s\n' "$QUERY_ERR" >&2
 [ "$QUERY_RC" -eq 0 ] || exit "$QUERY_RC"
 if [ -z "$CLOSED" ] || [ "$CLOSED" = "[]" ]; then
+    write_cursor "$NOW_EPOCH"
     exit 0
 fi
 
@@ -73,6 +145,9 @@ fi
 # survives to the summary echo below. CLOSED is pre-validated as a
 # non-empty array above, so CLOSED_IDS is non-empty here.
 RESOLVED=0
+# Set when a close's dependents could not be read, so this run did not
+# fully cover its window (see the cursor write at the end).
+INCOMPLETE=0
 CLOSED_IDS=$(echo "$CLOSED" | jq -r '.[].id' 2>/dev/null)
 # Bead-id prefixes of suspended rigs. A suspended rig is left cold: any bd
 # read restarts its retired proxy, so its beads wait for it to resume.
@@ -83,7 +158,7 @@ while IFS= read -r closed_id; do
         continue
     fi
     # Find beads that have a blocks dep on this closed issue.
-    DEPS=$(gc bd dep list "$closed_id" --direction=up --type=blocks --json 2>/dev/null) || continue
+    DEPS=$(gc bd dep list "$closed_id" --direction=up --type=blocks --json 2>/dev/null) || { INCOMPLETE=1; continue; }
     if [ -z "$DEPS" ] || [ "$DEPS" = "[]" ]; then
         continue
     fi
@@ -106,6 +181,18 @@ while IFS= read -r closed_id; do
         RESOLVED=$((RESOLVED + 1))
     done <<< "$EXTERNAL_DEPS"
 done <<< "$CLOSED_IDS"
+
+# Advance the cursor. A fully covered run resumes from its own start. If
+# any close's dependents could not be read, the next run instead reaches
+# back LOOKBACK from this run's start (since = cursor - MARGIN), giving those
+# closes the same bounded retry the old fixed window gave them. Holding the
+# cursor still instead would let one persistently unreadable bead grow every
+# later window to MAX_LOOKBACK.
+if [ "$INCOMPLETE" -eq 0 ]; then
+    write_cursor "$NOW_EPOCH"
+else
+    write_cursor "$((NOW_EPOCH - LOOKBACK_S + MARGIN_S))"
+fi
 
 if [ "$RESOLVED" -gt 0 ]; then
     echo "cross-rig-deps: resolved $RESOLVED cross-rig dependencies"
