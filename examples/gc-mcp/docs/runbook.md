@@ -237,10 +237,19 @@ mail send/reply, sling), so Claude and ChatGPT may ask the person before calling
 | `GC_MCP_WRITE_GLOBAL_PER_MINUTE` | `20` (or the per-client value if higher) | outer cap across all clients together, 1 to 1000, at least the per-client value |
 | `GC_MCP_PROVENANCE` | `0` | `1` starts session messages, mail bodies and bead descriptions with `[via gc-mcp · <client name> · <client tag>]` (the tag is the audit's 8-hex OAuth client tag; the name is unverified). Only `0` or `1` |
 
-How the lists apply to mail and beads: `mail_send` tests the recipient `to` and, when `rig` is given, `rig/to`; `bead_sling` tests `target` and `rig/target`
-(so `gas-city-wbern/*` allows any agent in that rig); `mail_reply` looks up the original sender (`GET /mail/{id}`) only when a list is set, and refuses when that lookup
-fails (`recipient_unknown`). `bead_create` and `mail_mark_read` reach no agent, so the lists do not apply to them. Refusals use the session wording and reasons
-(`denied_session`, `not_in_allow_list`). The patterns are matched against these names as written; a mail recipient is not resolved to a live session first.
+How the lists apply to mail and beads: the recipient is resolved the way the supervisor resolves it, and every name it can reach is tested.
+`mail_send` takes `to` as given (`rig` only selects the mail store, so it never qualifies the recipient); `mail_reply` takes the original sender (`GET /mail/{id}`);
+`bead_sling` takes `rig/target` only when an agent or pool of that name exists, as the supervisor does, and otherwise the bare `target`. That name then stands
+for every live session that carries it as an id, alias, session_name, template or agent name (an exact match, like the session resolver's first tier, never a
+partial one) and every configured agent or pool of that name (`GET /agents`). Deny refuses when the name or any identifier of what it reaches is denied, so a
+denied session cannot be reached by its id or another name; allow needs every session or agent it reaches to have an allowed name of its own. With a list set, a
+name that resolves to nothing, or an incomplete session or agent list, is refused (`recipient_unknown`); with no list nothing is looked up, as before.
+`bead_create` and `mail_mark_read` reach no agent, so the lists do not apply to them. Refusals use the session wording and reasons (`denied_session`, `not_in_allow_list`).
+
+Provenance (`GC_MCP_PROVENANCE=1`) labels session messages, mail bodies and bead descriptions. `respond_to_session` answers are deliberately NOT labelled: they
+answer a prompt the agent is already showing (a permission request or a question) with an action word such as `allow` or `deny` and an optional short reply, and
+a label in front could change the meaning of that answer (a free-text reply would read as starting with the label). Responses are still audited with the client tag.
+A message that would exceed the supervisor's 8000-byte request cap once labelled is refused before anything is sent or counted (`bad_text` / `bad_input`).
 
 Rate limits: each OAuth client has its own bucket inside the global cap. With neither variable set both are 20, so the total is the same 20 a minute as before
 and one client can still use all of it; set the per-client value below the global one (for example `GC_MCP_WRITE_PER_MINUTE=10`, global 20) so another token
@@ -248,7 +257,7 @@ holder cannot use up the owner's writes. A refusal says
 `reason: rate_limited` with `limit: client` or `limit: global`; a write spends both buckets or neither.
 
 Audit (`audit.jsonl` in the state dir): every write attempt, sent or refused, is one line with `app` (the client's display name), `client` (the first 8 hex characters of the
-SHA-256 of the OAuth client id, the same tag the tool lines carry; never the id itself), `target` (session id, mail recipient, rig-qualified sling target, or `mail:<id>`),
+SHA-256 of the OAuth client id, the same tag the tool lines carry; never the id itself), `target` (session id, resolved mail recipient or sling target, or `mail:<id>`; ids appear only once validated, and redacted),
 `rig` and `ref` (mail or bead id) where they apply, `intent` (the tool or the send intent), the outcome, and an 80-character redacted `preview` of the message, mail
 subject and body, or bead title and description.
 
