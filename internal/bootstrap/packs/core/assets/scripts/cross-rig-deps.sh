@@ -7,11 +7,10 @@
 # converts satisfied cross-rig blocks deps to related, preserving the
 # audit trail while removing blocking semantics.
 #
-# Finds issues closed since the last successful run (a persisted cursor,
-# minus a small overlap margin) rather than a fixed window, so each close
-# is walked about once instead of ~3 times. Idempotent — converting an
-# already-related dep is a no-op — which is what makes the overlap safe.
-# See "Step 1" below for the window rules.
+# Walks each close about once instead of re-walking a fixed 15m window
+# every 5m (~3x). Progress lives in a small state file; see "Window and
+# state" below. Idempotent — converting an already-related dep is a no-op —
+# which is what makes the deliberate overlap safe.
 #
 # Becomes unnecessary when beads supports cross-rig computeBlockedIDs.
 #
@@ -25,75 +24,109 @@ __SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$__SCRIPT_DIR/order_outcome.sh"
 
+# Window and state
+# ----------------
+# The order runs on a 5m cooldown. A fixed 15m lookback re-walked every
+# close ~3 times (one `bd dep list` fork per close per run). Instead the
+# state file ($PACK_STATE_DIR/cross-rig-deps-state.json) keeps:
+#
+#   cursor   newest closed_at seen so far, on the STORE's clock (the
+#            closed_at values bd returns), never ahead of this host's now.
+#   done     closes fully handled whose closed_at is still inside the
+#            overlap band, so a re-returned close is not walked again.
+#   pending  closes that could not be fully handled (dep list failed, a
+#            dep remove/add failed, or a rig involved is suspended), keyed
+#            by id with their closed_at. They are retried by id every run
+#            until handled or older than MAX_LOOKBACK.
+#
+# Query window:
+#   since = cursor - MARGIN        (cursor present)
+#   since = now - LOOKBACK         (no usable cursor: first run, state lost)
+#   since >= now - MAX_LOOKBACK    (always)
+#
+# Anchoring the cursor on closed_at rather than this host's clock means a
+# skewed host clock cannot open a gap; MARGIN only has to cover closes that
+# commit slightly out of closed_at order and skew between bd writers. A late
+# or skipped run covers its whole gap because the window starts at the
+# cursor, not at now. Failures are not covered by re-scanning a wide window
+# (which re-forks dep list for every close in it) but by `pending`, so one
+# stuck close costs one retry per run, not a 24h re-scan.
+#
+# Durations accept Ns / Nm / Nh; a bare number means minutes (the old
+# CROSS_RIG_LOOKBACK semantics). Malformed values fall back to the default
+# with a warning on stderr.
+
 CITY="${GC_CITY:-.}"
-# Window used when there is no usable cursor (first run, state wiped or
-# unwritable). This was the old fixed window, so a cursor-less run behaves
-# exactly as before.
 LOOKBACK="${CROSS_RIG_LOOKBACK:-15m}"
-# Overlap re-scanned before the last successful run's start. Covers closes
-# whose closed_at was stamped just before that run's query but committed
-# just after it, plus small clock skew against an HTTP-backed store.
 MARGIN="${CROSS_RIG_CURSOR_MARGIN:-2m}"
-# Upper bound on how far back a late run reaches. A city that was down for
-# longer than this only re-scans the last MAX_LOOKBACK of closes.
 MAX_LOOKBACK="${CROSS_RIG_MAX_LOOKBACK:-24h}"
 
 PACK_STATE_DIR="${GC_PACK_STATE_DIR:-${GC_CITY_RUNTIME_DIR:-$CITY/.gc/runtime}/packs/core}"
-CURSOR_FILE="$PACK_STATE_DIR/cross-rig-deps-last-success"
+STATE_FILE="$PACK_STATE_DIR/cross-rig-deps-state.json"
 
-# Convert a simple Go-style duration (Ns/Nm/Nh, bare = seconds) to whole
-# seconds; print the fallback when the value is malformed.
-duration_to_seconds() {
+QUERY_ERR_FILE=""
+STATE_TMP=""
+cleanup() {
+    if [ -n "$QUERY_ERR_FILE" ]; then rm -f "$QUERY_ERR_FILE"; fi
+    if [ -n "$STATE_TMP" ]; then rm -f "$STATE_TMP"; fi
+}
+trap cleanup EXIT
+
+warn() { printf 'cross-rig-deps: %s\n' "$*" >&2; }
+
+# Print a duration in whole seconds; fail on a malformed value.
+to_seconds() {
     case "$1" in
-        ''|*[!0-9smh]*|*[smh]?*|[smh]*) echo "$2" ;;
+        ''|*[!0-9smh]*|*[smh]?*|[smh]*) return 1 ;;
         *h) echo $(( 10#${1%h} * 3600 )) ;;
         *m) echo $(( 10#${1%m} * 60 )) ;;
         *s) echo $(( 10#${1%s} )) ;;
-        *)  echo $(( 10#$1 )) ;;
+        *)  echo $(( 10#$1 * 60 )) ;;
     esac
 }
 
-# Persist where the next run should resume: the epoch it may treat as
-# fully covered. Best-effort — if the state dir is unwritable the next run
-# simply falls back to LOOKBACK.
-write_cursor() {
-    mkdir -p "$PACK_STATE_DIR" 2>/dev/null || return 0
-    local tmp
-    tmp=$(mktemp "$PACK_STATE_DIR/.cross-rig-deps-last-success.XXXXXX" 2>/dev/null) || return 0
-    if printf '%s\n' "$1" > "$tmp" 2>/dev/null; then
-        mv -f "$tmp" "$CURSOR_FILE" 2>/dev/null || rm -f "$tmp"
+# duration_setting NAME VALUE DEFAULT
+duration_setting() {
+    local secs
+    if secs=$(to_seconds "$2"); then
+        echo "$secs"
     else
-        rm -f "$tmp"
+        warn "ignoring malformed $1=\"$2\"; using $3"
+        to_seconds "$3"
     fi
 }
 
-# Step 1: Find issues closed since the last successful run.
-#
-# The order runs on a 5m cooldown. A fixed 15m window re-walked every close
-# ~3 times (one `bd dep list` fork per close per run). Instead:
-#
-#   since = last_success_start - MARGIN        (cursor present)
-#   since = now - LOOKBACK                     (no usable cursor)
-#   since >= now - MAX_LOOKBACK                (always)
-#
-# In steady state the window is cadence + MARGIN (~7m), so a close is walked
-# ~1.4 times. A late or skipped run still covers the whole gap because the
-# window is anchored to the last success, not to now. The cursor records
-# the run's START time and is only written after the query succeeded, so a
-# failed run is re-covered by the next one.
-LOOKBACK_S=$(duration_to_seconds "$LOOKBACK" 900)
-MARGIN_S=$(duration_to_seconds "$MARGIN" 120)
-MAX_LOOKBACK_S=$(duration_to_seconds "$MAX_LOOKBACK" 86400)
+LOOKBACK_S=$(duration_setting CROSS_RIG_LOOKBACK "$LOOKBACK" 15m)
+MARGIN_S=$(duration_setting CROSS_RIG_CURSOR_MARGIN "$MARGIN" 2m)
+MAX_LOOKBACK_S=$(duration_setting CROSS_RIG_MAX_LOOKBACK "$MAX_LOOKBACK" 24h)
 NOW_EPOCH=$(date -u +%s)
-SINCE_EPOCH=$((NOW_EPOCH - LOOKBACK_S))
-LAST_SUCCESS=$(cat "$CURSOR_FILE" 2>/dev/null || true)
-case "$LAST_SUCCESS" in
-    ''|*[!0-9]*) LAST_SUCCESS="" ;;
-esac
-if [ -n "$LAST_SUCCESS" ]; then
-    # A cursor in the future (clock stepped back) is treated as "now".
-    [ "$LAST_SUCCESS" -le "$NOW_EPOCH" ] || LAST_SUCCESS=$NOW_EPOCH
-    SINCE_EPOCH=$((LAST_SUCCESS - MARGIN_S))
+
+# Load state. A missing or unreadable file starts fresh (old behaviour).
+EMPTY_STATE='{"cursor":null,"done":{},"pending":{}}'
+STATE_RAW=$(cat "$STATE_FILE" 2>/dev/null || true)
+STATE=""
+if [ -n "$STATE_RAW" ]; then
+    STATE=$(printf '%s\n' "$STATE_RAW" | jq -c '
+        def numobj: if type == "object" then with_entries(select(.value | type == "number")) else {} end;
+        if type != "object" then error("not an object") else . end
+        | {cursor: (if (.cursor | type) == "number" then (.cursor | floor) else null end),
+           done: (.done | numobj),
+           pending: (.pending | numobj)}' 2>/dev/null) || STATE=""
+    [ -n "$STATE" ] || warn "ignoring unreadable state file $STATE_FILE"
+fi
+[ -n "$STATE" ] || STATE="$EMPTY_STATE"
+
+CURSOR=$(printf '%s\n' "$STATE" | jq -r '.cursor // empty')
+if [ -n "$CURSOR" ] && [ "$CURSOR" -gt "$NOW_EPOCH" ]; then
+    # Future-dated cursor (host clock stepped back, or a writer far ahead):
+    # never let it hide closes stamped up to now.
+    CURSOR=$NOW_EPOCH
+fi
+
+if [ -n "$CURSOR" ]; then
+    SINCE_EPOCH=$((CURSOR - MARGIN_S))
+else
+    SINCE_EPOCH=$((NOW_EPOCH - LOOKBACK_S))
 fi
 if [ "$SINCE_EPOCH" -lt $((NOW_EPOCH - MAX_LOOKBACK_S)) ]; then
     SINCE_EPOCH=$((NOW_EPOCH - MAX_LOOKBACK_S))
@@ -101,6 +134,8 @@ fi
 SINCE=$(date -u -d "@$SINCE_EPOCH" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || \
         date -u -r "$SINCE_EPOCH" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || exit 0
 
+# Step 1: Find issues closed since the window start.
+#
 # Use the query language rather than --closed-after: HTTP-backed stores
 # (e.g. maintainer-city) don't serve the listIssues ClosedAfter filter, but
 # they do serve bd query. Dolt/local rigs support both; query gives one
@@ -113,13 +148,12 @@ SINCE=$(date -u -d "@$SINCE_EPOCH" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || \
 # exit code (and its message must reach stderr), not look like "nothing
 # closed recently". The one refusal that is not a failure is a city whose
 # beads provider is not bd (file- or exec-backed): there is nothing for this
-# order to do there, so the run is declared skipped. Only a genuine empty
-# result exits 0 otherwise.
+# order to do there, so the run is declared skipped. A failed or skipped
+# run leaves the state file untouched, so the next run re-covers its window.
 QUERY_ERR_FILE=$(mktemp)
 QUERY_RC=0
 CLOSED=$(gc bd query "status=closed AND closed>\"$SINCE\"" --json --limit 0 2>"$QUERY_ERR_FILE") || QUERY_RC=$?
 QUERY_ERR=$(cat "$QUERY_ERR_FILE")
-rm -f "$QUERY_ERR_FILE"
 if [ "$QUERY_RC" -ne 0 ]; then
     case "$QUERY_ERR" in
         *"only supported for bd-backed beads providers"*)
@@ -133,33 +167,64 @@ if [ "$QUERY_RC" -ne 0 ]; then
 fi
 [ -z "$QUERY_ERR" ] || printf '%s\n' "$QUERY_ERR" >&2
 [ "$QUERY_RC" -eq 0 ] || exit "$QUERY_RC"
-if [ -z "$CLOSED" ] || [ "$CLOSED" = "[]" ]; then
-    write_cursor "$NOW_EPOCH"
-    exit 0
-fi
+[ -n "$CLOSED" ] || CLOSED="[]"
 
-# Step 2: For each closed issue, check for cross-rig dependents.
+# Step 2: Build the work list: this window's closes plus pending retries,
+# minus closes already handled. Each line is "<id><TAB><closed_at epoch>"
+# (epoch empty when bd gave no parseable closed_at). Inputs go through
+# stdin, not argv, so a large result cannot hit the argument size limit.
 # Capture jq output into variables (instead of piping into the loops) so
 # producer failures still trip pipefail+set -e fail-loud, and the loop
-# bodies run in the parent shell — RESOLVED is incremented in scope and
-# survives to the summary echo below. CLOSED is pre-validated as a
-# non-empty array above, so CLOSED_IDS is non-empty here.
+# bodies run in the parent shell — counters survive to the summary below.
+JQ_EPOCH='def epoch: (if type == "string" then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor) catch null) else null end);'
+WORK=$(printf '%s\n%s\n' "$STATE" "$CLOSED" | jq -r -s "$JQ_EPOCH"'
+    .[0] as $st
+    | ([.[1][] | {id, t: (.closed_at | epoch)}]
+       + [$st.pending | to_entries[] | {id: .key, t: .value}])
+    | unique_by(.id)
+    | map(select($st.done[.id] == null))
+    | .[] | "\(.id)\t\(.t // "")"')
+NEWEST=$(printf '%s\n' "$CLOSED" | jq -r "$JQ_EPOCH"'[.[] | .closed_at | epoch | select(. != null)] | max // empty')
+
 RESOLVED=0
-# Set when a close's dependents could not be read, so this run did not
-# fully cover its window (see the cursor write at the end).
-INCOMPLETE=0
-CLOSED_IDS=$(echo "$CLOSED" | jq -r '.[].id' 2>/dev/null)
+DONE_LINES=""
+PENDING_LINES=""
 # Bead-id prefixes of suspended rigs. A suspended rig is left cold: any bd
-# read restarts its retired proxy, so its beads wait for it to resume.
-SUSPENDED_PREFIXES=$(gc rig list --json 2>/dev/null \
-    | jq -r '(.rigs // [])[] | select(.hq != true and .suspended == true) | .prefix' 2>/dev/null) || SUSPENDED_PREFIXES=""
-while IFS= read -r closed_id; do
-    if [ -n "$SUSPENDED_PREFIXES" ] && printf '%s\n' "$SUSPENDED_PREFIXES" | grep -qxF "${closed_id%%-*}"; then
+# read restarts its retired proxy, so its beads wait for it to resume —
+# deferred to `pending`, not dropped. Skipped when there is no work, so an
+# idle run costs one query and nothing else.
+SUSPENDED_PREFIXES=""
+if [ -n "$WORK" ]; then
+    SUSPENDED_PREFIXES=$(gc rig list --json 2>/dev/null \
+        | jq -r '(.rigs // [])[] | select(.hq != true and .suspended == true) | .prefix' 2>/dev/null) || SUSPENDED_PREFIXES=""
+fi
+
+is_suspended() {
+    [ -n "$SUSPENDED_PREFIXES" ] && printf '%s\n' "$SUSPENDED_PREFIXES" | grep -qxF "${1%%-*}"
+}
+
+# defer ID EPOCH — keep a close for retry, unless it aged past MAX_LOOKBACK.
+defer() {
+    if [ "$2" -lt $((NOW_EPOCH - MAX_LOOKBACK_S)) ]; then
+        warn "giving up on $1: still unresolved after $MAX_LOOKBACK"
+        return 0
+    fi
+    PENDING_LINES="$PENDING_LINES$1	$2
+"
+}
+
+while IFS=$'\t' read -r closed_id closed_t; do
+    [ -n "$closed_id" ] || continue
+    # No parseable closed_at: age it from this run so pruning still applies.
+    [ -n "$closed_t" ] || closed_t=$NOW_EPOCH
+    if is_suspended "$closed_id"; then
+        defer "$closed_id" "$closed_t"
         continue
     fi
     # Find beads that have a blocks dep on this closed issue.
-    DEPS=$(gc bd dep list "$closed_id" --direction=up --type=blocks --json 2>/dev/null) || { INCOMPLETE=1; continue; }
-    if [ -z "$DEPS" ] || [ "$DEPS" = "[]" ]; then
+    if ! DEPS=$(gc bd dep list "$closed_id" --direction=up --type=blocks --json 2>/dev/null); then
+        warn "could not list dependents of $closed_id; will retry"
+        defer "$closed_id" "$closed_t"
         continue
     fi
 
@@ -167,31 +232,69 @@ while IFS= read -r closed_id; do
     # zero matches, in which case we skip rather than feed an empty
     # here-string into `read` (which would produce one bogus iteration
     # with dep_id="").
-    EXTERNAL_DEPS=$(echo "$DEPS" | jq -r '.[] | select(.id | startswith("external:")) | .id' 2>/dev/null)
-    if [ -z "$EXTERNAL_DEPS" ]; then
-        continue
+    EXTERNAL_DEPS=""
+    if [ -n "$DEPS" ] && [ "$DEPS" != "[]" ]; then
+        EXTERNAL_DEPS=$(echo "$DEPS" | jq -r '.[] | select(.id | startswith("external:")) | .id' 2>/dev/null)
     fi
-    while IFS= read -r dep_id; do
-        if [ -n "$SUSPENDED_PREFIXES" ] && printf '%s\n' "$SUSPENDED_PREFIXES" | grep -qxF "${dep_id%%-*}"; then
-            continue
-        fi
-        # Convert blocks → related: remove blocking semantics, keep audit trail.
-        gc bd dep remove "$dep_id" "external:$closed_id" 2>/dev/null || true
-        gc bd dep add "$dep_id" "external:$closed_id" --type=related 2>/dev/null || true
-        RESOLVED=$((RESOLVED + 1))
-    done <<< "$EXTERNAL_DEPS"
-done <<< "$CLOSED_IDS"
+    complete=1
+    if [ -n "$EXTERNAL_DEPS" ]; then
+        while IFS= read -r dep_id; do
+            if is_suspended "$dep_id"; then
+                complete=0
+                continue
+            fi
+            # Convert blocks → related: remove blocking semantics, keep audit
+            # trail. Only a fully converted dep counts as resolved; anything
+            # else keeps the close pending so the next run retries it.
+            if ! gc bd dep remove "$dep_id" "external:$closed_id" 2>/dev/null; then
+                warn "could not remove blocks dep $dep_id -> external:$closed_id; will retry"
+                complete=0
+                continue
+            fi
+            if ! gc bd dep add "$dep_id" "external:$closed_id" --type=related 2>/dev/null; then
+                # The block is already gone (dependent unblocked); only the
+                # related audit link is missing.
+                warn "removed blocks dep $dep_id -> external:$closed_id but could not add the related link"
+                complete=0
+                continue
+            fi
+            RESOLVED=$((RESOLVED + 1))
+        done <<< "$EXTERNAL_DEPS"
+    fi
+    if [ "$complete" -eq 1 ]; then
+        DONE_LINES="$DONE_LINES$closed_id	$closed_t
+"
+    else
+        defer "$closed_id" "$closed_t"
+    fi
+done <<< "$WORK"
 
-# Advance the cursor. A fully covered run resumes from its own start. If
-# any close's dependents could not be read, the next run instead reaches
-# back LOOKBACK from this run's start (since = cursor - MARGIN), giving those
-# closes the same bounded retry the old fixed window gave them. Holding the
-# cursor still instead would let one persistently unreadable bead grow every
-# later window to MAX_LOOKBACK.
-if [ "$INCOMPLETE" -eq 0 ]; then
-    write_cursor "$NOW_EPOCH"
+# Step 3: Persist state. The cursor only moves forward, to the newest
+# closed_at this run saw (store clock), capped at this host's now. Done
+# entries are kept only while a later query could still return them.
+NEW_CURSOR="$CURSOR"
+if [ -n "$NEWEST" ]; then
+    [ "$NEWEST" -le "$NOW_EPOCH" ] || NEWEST=$NOW_EPOCH
+    if [ -z "$NEW_CURSOR" ] || [ "$NEWEST" -gt "$NEW_CURSOR" ]; then
+        NEW_CURSOR=$NEWEST
+    fi
+fi
+JQ_LINES='[split("\n")[] | select(length > 0) | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}'
+NEW_STATE=$( { printf '%s\n' "$STATE"
+               printf '%s' "$DONE_LINES" | jq -R -s "$JQ_LINES"
+               printf '%s' "$PENDING_LINES" | jq -R -s "$JQ_LINES"; } \
+    | jq -c -s --argjson cursor "${NEW_CURSOR:-null}" --argjson floor "$(( ${NEW_CURSOR:-$SINCE_EPOCH} - MARGIN_S ))" '
+        {cursor: $cursor,
+         done: ((.[0].done + .[1]) | with_entries(select(.value >= $floor))),
+         pending: .[2]}')
+
+if mkdir -p "$PACK_STATE_DIR" 2>/dev/null \
+    && STATE_TMP=$(mktemp "$PACK_STATE_DIR/.cross-rig-deps-state.XXXXXX" 2>/dev/null) \
+    && printf '%s\n' "$NEW_STATE" > "$STATE_TMP" 2>/dev/null \
+    && mv -f "$STATE_TMP" "$STATE_FILE" 2>/dev/null; then
+    STATE_TMP=""
 else
-    write_cursor "$((NOW_EPOCH - LOOKBACK_S + MARGIN_S))"
+    warn "could not write $STATE_FILE; next run falls back to a $LOOKBACK window"
 fi
 
 if [ "$RESOLVED" -gt 0 ]; then
