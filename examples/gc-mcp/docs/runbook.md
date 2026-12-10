@@ -241,7 +241,8 @@ How the lists apply to mail and beads: the recipient is resolved the way the sup
 `mail_send` takes `to` as given (`rig` only selects the mail store, so it never qualifies the recipient); `mail_reply` takes the original sender (`GET /mail/{id}`);
 `bead_sling` takes `rig/target` only when an agent or pool of that name exists, as the supervisor does, and otherwise the bare `target`. That name then stands
 for every live session that carries it as an id, alias, session_name, template or agent name (an exact match, like the session resolver's first tier, never a
-partial one) and every configured agent or pool of that name (`GET /agents`). Deny refuses when the name or any identifier of what it reaches is denied, so a
+partial one) and every configured agent or pool of that name (`GET /agents`). Like the supervisor, a slash-less name also reaches rig-scoped sessions
+and agents by basename (`steve` reaches `crm/steve`), and a pool instance name (`<pool>-<N>`) stands for its pool. Deny refuses when the name or any identifier of what it reaches is denied, so a
 denied session cannot be reached by its id or another name; allow needs every session or agent it reaches to have an allowed name of its own. With a list set, a
 name that resolves to nothing, or an incomplete session or agent list, is refused (`recipient_unknown`); with no list nothing is looked up, as before.
 `bead_create` and `mail_mark_read` reach no agent, so the lists do not apply to them. Refusals use the session wording and reasons (`denied_session`, `not_in_allow_list`).
