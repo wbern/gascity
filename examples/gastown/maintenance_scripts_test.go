@@ -13188,10 +13188,11 @@ esac
 	writeMaintenanceGCStub(t, filepath.Join(binDir, "gc"), "#!/bin/sh\nexit 0\n")
 
 	env = map[string]string{
-		"BD_LOG":       bdLog,
-		"GC_CITY":      t.TempDir(),
-		"GC_CITY_PATH": t.TempDir(),
-		"PATH":         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"BD_LOG":            bdLog,
+		"GC_CITY":           t.TempDir(),
+		"GC_CITY_PATH":      t.TempDir(),
+		"GC_PACK_STATE_DIR": t.TempDir(),
+		"PATH":              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
 	return bdLog, env
 }
@@ -13330,10 +13331,11 @@ exit 0
 	writeMaintenanceGCStub(t, filepath.Join(binDir, "gc"), "#!/bin/sh\nexit 0\n")
 
 	env := map[string]string{
-		"BD_LOG":       bdLog,
-		"GC_CITY":      cityDir,
-		"GC_CITY_PATH": cityDir,
-		"PATH":         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"BD_LOG":            bdLog,
+		"GC_CITY":           cityDir,
+		"GC_CITY_PATH":      cityDir,
+		"GC_PACK_STATE_DIR": t.TempDir(),
+		"PATH":              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
 
 	script := coreScriptPath("cross-rig-deps.sh")
