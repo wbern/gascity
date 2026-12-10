@@ -9,7 +9,7 @@ import path from "node:path";
 import { GcClient, GcError, MAX_WRITE_BYTES } from "./gc-client.js";
 import { RateLimiter, WRITE_SCOPE } from "./oauth.js";
 import { redactText } from "./redact.js";
-import { disambiguation, identifiers, labelOf, normalize, resolveSession, type SessionRef } from "./sessions.js";
+import { disambiguation, identifiers, labelOf, listPages, normalize, resolveSession, type SessionRef } from "./sessions.js";
 import { clip, speakName } from "./text.js";
 import { clientTag, type AuditEvent } from "./audit.js";
 
@@ -62,6 +62,47 @@ export function provenancePrefix(client: string): string {
 export function withProvenance(text: string, client: string): string {
   const rest = text.replace(PROVENANCE_LEAD, "");
   return rest ? `${provenancePrefix(client)} ${rest}` : provenancePrefix(client);
+}
+
+/** A domain write's recipient: the name as the supervisor will use it, and the identifiers of each session or agent it resolves to. */
+interface Party { label: string; entities: string[][] }
+interface Unknown { unknown: string }
+class DirectoryIncomplete extends Error {}
+interface AgentRow { name?: unknown; pool?: unknown; display_name?: unknown }
+/** The live session list and the configured agent list, each read at most once per write and only when complete. */
+class Directory {
+  private sessions?: Promise<SessionRef[]>;
+  private agents?: Promise<AgentRow[]>;
+  constructor(private gc: GcClient) {}
+  private liveSessions(): Promise<SessionRef[]> {
+    return (this.sessions ??= listPages<SessionRef>(this.gc, "/sessions").then((r) => { if (r.partial || r.truncated) throw new DirectoryIncomplete("sessions"); return r.items; }));
+  }
+  private configuredAgents(): Promise<AgentRow[]> {
+    return (this.agents ??= this.gc.get<{ items?: AgentRow[]; total?: number; partial?: boolean; next_cursor?: string }>("/agents").then((r) => {
+      const items = Array.isArray(r?.items) ? r.items : undefined;
+      if (!items || r.partial || r.next_cursor || (typeof r.total === "number" && r.total !== items.length)) throw new DirectoryIncomplete("agents");
+      return items;
+    }));
+  }
+  async agentExists(name: string): Promise<boolean> { return (await this.configuredAgents()).some((a) => a.name === name || a.pool === name); }
+  /** The name and everything it can reach: matched like the session resolver's exact tier (normalize), never by partial match. */
+  async party(raw: string): Promise<Party | Unknown> {
+    const label = raw.trim();
+    if (label === "human") return { label, entities: [["human"]] };
+    const key = normalize(label);
+    if (!key) return { unknown: "That recipient is not a valid name, so nothing was sent." };
+    const [sessions, agents] = await Promise.all([this.liveSessions(), this.configuredAgents()]);
+    const named = (xs: unknown[]) => xs.filter((x): x is string => typeof x === "string" && !!x);
+    const entities: string[][] = sessions.filter((s) => identifiers(s).some((n) => normalize(n) === key)).map((s) => identifiers(s));
+    for (const a of agents) {
+      const names = named([a.name, a.pool]);
+      if (!names.some((n) => normalize(n) === key)) continue;
+      const own = sessions.filter((s) => named([s.template, s.agent_name]).some((n) => names.includes(n)));
+      entities.push([...names, ...named([a.display_name]), ...own.flatMap((s) => identifiers(s))]);
+    }
+    if (!entities.length) return { unknown: `I could not tell who ${clip(redactText(label), 40)} is, so nothing was sent.` };
+    return { label, entities };
+  }
 }
 
 export const markerOf = (ms: number) => `m${ms}`;
@@ -118,10 +159,7 @@ export class WriteGate {
 
   /** The deny and allow lists (deny always wins). Used by writes, and by the voice read tools to decide what a gc:write holder may read. */
   permits(hit: SessionRef): { ok: true } | { ok: false; reason: "denied_session" | "not_in_allow_list" } {
-    return this.permitsNames(identifiers(hit));
-  }
-  /** The same deny/allow test for plain names (a mail recipient, a sling target and their rig-qualified forms). */
-  permitsNames(names: string[]): { ok: true } | { ok: false; reason: "denied_session" | "not_in_allow_list" } {
+    const names = identifiers(hit);
     if (names.some((n) => this.deny.some((p) => globMatch(p, n)))) return { ok: false, reason: "denied_session" };
     if (this.allow && !names.some((n) => this.allow!.some((p) => globMatch(p, n)))) return { ok: false, reason: "not_in_allow_list" };
     return { ok: true };
@@ -157,22 +195,40 @@ export class WriteGate {
   get domainActive(): boolean { return this.active && this.cfg.domainWrites !== false; }
   private get listsConfigured(): boolean { return this.deny.length > 0 || !!this.allow; }
 
-  /** Who a domain write reaches, for the session lists: the names to test and the label to say. Undefined = no recipient (bead_create, mail_mark_read). */
-  private async recipientOf(kind: DomainOp, id: string, body: Record<string, unknown>): Promise<{ names: string[]; label: string } | "unknown" | undefined> {
-    const qualified = (name: string, rig?: unknown) => {
-      const r = typeof rig === "string" && rig ? rig : undefined;
-      return { names: r && !name.startsWith(`${r}/`) ? [name, `${r}/${name}`] : [name], label: r && !name.startsWith(`${r}/`) ? `${r}/${name}` : name };
-    };
-    if (kind === "mail_send") return qualified(String(body.to), body.rig);
-    if (kind === "bead_sling") return qualified(String(body.target), body.rig);
-    if (kind === "mail_reply") {
-      if (!this.listsConfigured) return undefined;   // no lists: no lookup, nothing changes
-      try {
-        const m = (await this.gc.get(`/mail/${encodeURIComponent(id)}`)) as { from?: unknown; rig?: unknown };
-        return typeof m?.from === "string" && m.from ? qualified(m.from, m.rig) : "unknown";
-      } catch { return "unknown"; }
+  /**
+   * Who a domain write reaches, for the session lists, resolved the way the supervisor resolves it (undefined = no recipient: bead_create, mail_mark_read).
+   * mail_send `to` and the mail_reply sender: rig only selects the mail store, so the name is taken as given. bead_sling `target`: `rig/target` only when
+   * that rig agent exists (handler_sling.go qualifySlingTarget), else the bare target. The name then stands for every live session that has it as an id,
+   * alias, session_name, template or agent name, and every configured agent or pool of that name; all of their identifiers are tested.
+   * Unresolvable, or an incomplete session or agent list, is "unknown" (the caller fails closed).
+   */
+  private async recipientOf(kind: DomainOp, id: string, body: Record<string, unknown>): Promise<Party | Unknown | undefined> {
+    if (kind !== "mail_send" && kind !== "mail_reply" && kind !== "bead_sling") return undefined;
+    if (!this.listsConfigured) return undefined;   // no lists: no lookup, nothing changes
+    const dir = new Directory(this.gc);
+    try {
+      if (kind === "mail_send") return await dir.party(String(body.to));
+      if (kind === "mail_reply") {
+        let from: unknown;
+        try { from = ((await this.gc.get(`/mail/${encodeURIComponent(id)}`)) as { from?: unknown })?.from; }
+        catch { return { unknown: "I could not look up who that mail came from, so nothing was sent." }; }
+        return typeof from === "string" && from ? await dir.party(from) : { unknown: "I could not look up who that mail came from, so nothing was sent." };
+      }
+      const target = String(body.target), rig = typeof body.rig === "string" ? body.rig : "";
+      const qualified = rig && !target.includes("/") ? `${rig}/${target}` : "";
+      return await dir.party(qualified && (await dir.agentExists(qualified)) ? qualified : target);
+    } catch (e) {
+      if (e instanceof DirectoryIncomplete) return { unknown: "The session or agent list is incomplete, so I cannot check who that reaches. Nothing was sent." };
+      return { unknown: "Gas City could not be reached to check who that reaches, so nothing was sent." };
     }
-    return undefined;
+  }
+
+  /** Deny if ANY name (the one given, or any identifier of anything it resolves to) is denied; allow only if EVERY resolved session or agent has an allowed name of its own. */
+  private permitsParty(p: Party): { ok: true } | { ok: false; reason: "denied_session" | "not_in_allow_list" } {
+    const all = [p.label, ...p.entities.flat()];
+    if (all.some((n) => this.deny.some((g) => globMatch(g, n)))) return { ok: false, reason: "denied_session" };
+    if (this.allow && !p.entities.every((names) => names.some((n) => this.allow!.some((g) => globMatch(g, n))))) return { ok: false, reason: "not_in_allow_list" };
+    return { ok: true };
   }
 
   /** Domain writes enter the same run boundary and share its limiter, replay cache, switches and audit. */
@@ -216,9 +272,9 @@ export class WriteGate {
     if(Buffer.byteLength(JSON.stringify(this.outgoing(ctx,kind,parsed.data as Record<string,unknown>)),'utf8')>MAX_WRITE_BYTES)return refuse('bad_input','That action is too large to send.');
     // The session deny/allow lists (deny wins) also guard who mail and routed work reach.
     const to=await this.recipientOf(kind,id,parsed.data as Record<string,unknown>);
-    if(to==='unknown')return refuse('recipient_unknown','I could not look up who that mail came from, so nothing was sent.');
+    if(to&&'unknown'in to)return refuse('recipient_unknown',to.unknown);
     if(to)target=clip(redactText(to.label),64);
-    if(to){const perm=this.permitsNames(to.names);const label=clip(redactText(to.label),60);
+    if(to){const perm=this.permitsParty(to);const label=clip(redactText(to.label),60);
       if(!perm.ok)return refuse(perm.reason,perm.reason==='denied_session'?`${label} is on the do-not-write list, so nothing was sent.`:`${label} is not on the write allow list, so nothing was sent.`);}
     const digest=crypto.createHash('sha256').update([ctx.principal??ctx.client,kind,id,JSON.stringify(parsed.data)].join('\0')).digest('hex');
     const now=this.nowMs(),windowMs=this.cfg.replayWindowMs??REPLAY_WINDOW_MS;

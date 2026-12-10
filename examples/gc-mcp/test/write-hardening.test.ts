@@ -19,17 +19,23 @@ const ARGS: Record<(typeof DOMAIN)[number], Record<string, unknown>> = {
 };
 const SESS = [
   { id: "gc2-wisp-www", alias: "claude-william", template: "claude-william", state: "active", running: true },
-  { id: "gc2-wisp-ste", alias: "steve", template: "crm/steve", state: "active", running: true },
+  { id: "gc2-wisp-ste", alias: "steve", session_name: "s-crm-steve", template: "crm/steve", state: "active", running: true },
+];
+// Configured agents as GET /agents reports them: a city-level mayor and deployer, rig agents, and a rig pool.
+const AGENTS = [
+  { name: "mayor" }, { name: "deployer" }, { name: "reviewer" }, { name: "crm/steve", session: { name: "s-crm-steve" } },
+  { name: "gas-city-wbern/architect" }, { name: "gas-city-infra/deployer" }, { name: "gas-city-wbern/polecat-1", pool: "gas-city-wbern/polecat" },
 ];
 
 interface Post { path: string; body: any }
-function setup(cfg: Partial<WriteConfig> = {}, opts: { mailFrom?: string; mailGet?: "fail" } = {}) {
+function setup(cfg: Partial<WriteConfig> = {}, opts: { mailFrom?: string; mailGet?: "fail"; sessionsPartial?: boolean; agentsFail?: boolean } = {}) {
   const posts: Post[] = [], gets: string[] = [], audit: any[] = [];
   const fetchImpl = (async (u: string, o: RequestInit) => {
     const p = new URL(u).pathname.replace(/^\/v0\/city\/[^/]+/, "");
     if (o?.method === "POST") { posts.push({ path: p, body: JSON.parse(String(o.body)) }); return new Response(JSON.stringify({ id: "created-1", status: "accepted", request_id: "r1" }), { status: 202 }); }
     gets.push(p);
-    if (p === "/sessions") return new Response(JSON.stringify({ items: SESS, total: SESS.length }), { status: 200 });
+    if (p === "/sessions") return new Response(JSON.stringify({ items: SESS, total: SESS.length, partial: !!opts.sessionsPartial }), { status: 200 });
+    if (p === "/agents") return opts.agentsFail ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ items: AGENTS, total: AGENTS.length }), { status: 200 });
     if (/^\/mail\/[^/]+$/.test(p)) {
       if (opts.mailGet === "fail") return new Response("{}", { status: 500 });
       return new Response(JSON.stringify({ id: p.split("/")[2], from: opts.mailFrom ?? "crm/steve", to: "human", subject: "s", body: "b" }), { status: 200 });
@@ -82,10 +88,43 @@ describe("(a) the session write lists also guard mail recipients and sling targe
     expect((await s.call("mail_send", { to: "crm/steve", subject: "Hi" })).structured.sent).toBe(true);
     expect(s.posts).toHaveLength(1);
   });
-  it("the rig-qualified name also counts: allow gas-city-wbern/* permits to=architect in rig gas-city-wbern", async () => {
-    const s = setup({ allow: ["gas-city-wbern/*"] });
-    expect((await s.call("mail_send", { to: "architect", rig: "gas-city-wbern", subject: "Hi" })).structured.sent).toBe(true);
-    expect((await s.call("mail_send", { to: "architect", subject: "Hi" })).structured.reason).toBe("not_in_allow_list");
+  it("rig never qualifies a mail recipient (it only selects the mail store): the rig trick cannot reach the city mayor", async () => {
+    const s = setup({ allow: ["crm/*"] });
+    const out = await s.call("mail_send", { to: "mayor", rig: "crm", subject: "Hi" });
+    expect(out.structured).toMatchObject({ sent: false, reason: "not_in_allow_list" });
+    expect(out.text).toBe("mayor is not on the write allow list, so nothing was sent.");
+    const w = setup({ allow: ["gas-city-wbern/*"] });
+    expect((await w.call("mail_send", { to: "deployer", rig: "gas-city-wbern", subject: "Hi" })).structured.reason).toBe("not_in_allow_list");
+    expect((await w.call("mail_send", { to: "gas-city-wbern/architect", subject: "Hi" })).structured.sent).toBe(true);
+    expect([...s.posts, ...w.posts]).toHaveLength(1);
+  });
+  it("a denied session cannot be reached through another of its identifiers (id, alias, session_name, template)", async () => {
+    for (const deny of [["crm/steve"], ["steve"], ["gc2-wisp-ste"], ["s-crm-steve"]]) {
+      const s = setup({ deny });
+      for (const to of ["crm/steve", "steve", "gc2-wisp-ste", "s-crm-steve", "STEVE"]) {
+        expect((await s.call("mail_send", { to, subject: "Hi" })).structured, `deny ${deny} to ${to}`).toMatchObject({ sent: false, reason: "denied_session" });
+        expect((await s.call("bead_sling", { target: to, bead: "b1", rig: "gas-city-wbern" })).structured, `deny ${deny} sling ${to}`).toMatchObject({ sent: false, reason: "denied_session" });
+      }
+      expect(s.posts, String(deny)).toHaveLength(0);
+    }
+  });
+  it("an allow list admits a session by any of its own identifiers, and only that session", async () => {
+    const s = setup({ allow: ["crm/*"] });
+    for (const to of ["steve", "gc2-wisp-ste", "s-crm-steve"]) expect((await s.call("mail_send", { to, subject: `Hi ${to}` })).structured.sent, to).toBe(true);
+    expect((await s.call("mail_send", { to: "claude-william", subject: "Hi" })).structured.reason).toBe("not_in_allow_list");
+  });
+  it("with a list set, a recipient that resolves to nothing, or an incomplete directory, fails closed", async () => {
+    const s = setup({ deny: ["mayor"] });
+    const r = await s.call("mail_send", { to: "nobody-by-that-name", subject: "Hi" });
+    expect(r.structured).toMatchObject({ sent: false, reason: "recipient_unknown" });
+    expect(r.text).toBe("I could not tell who nobody-by-that-name is, so nothing was sent.");
+    expect((await setup({ deny: ["mayor"] }, { sessionsPartial: true }).call("mail_send", { to: "crm/steve", subject: "Hi" })).structured.reason).toBe("recipient_unknown");
+    expect((await setup({ deny: ["mayor"] }, { agentsFail: true }).call("mail_send", { to: "deployer", subject: "Hi" })).structured.reason).toBe("recipient_unknown");
+    expect((await setup({ deny: ["mayor"] }, { agentsFail: true }).call("bead_sling", { target: "polecat", bead: "b1", rig: "gas-city-wbern" })).structured.reason).toBe("recipient_unknown");
+    expect(s.posts).toHaveLength(0);
+    const open = setup();
+    expect((await open.call("mail_send", { to: "nobody-by-that-name", subject: "Hi" })).structured.sent).toBe(true);   // no list: no lookup, as today
+    expect(open.gets).toEqual([]);
   });
   it("deny wins over allow for mail recipients", async () => {
     const s = setup({ allow: ["crm/*"], deny: ["crm/steve"] });
@@ -100,12 +139,26 @@ describe("(a) the session write lists also guard mail recipients and sling targe
     expect(open.gets).toEqual([]);                                             // no lists: no extra lookup, today's behaviour
     const ok = setup({ allow: ["crm/*"] }, { mailFrom: "crm/steve" });
     expect((await ok.call("mail_reply")).structured.sent).toBe(true);
-    expect(ok.gets).toEqual(["/mail/m1"]);
+    expect(ok.gets).toContain("/mail/m1");
     const no = setup({ allow: ["crm/*"] }, { mailFrom: "mayor" });
     expect((await no.call("mail_reply")).structured).toMatchObject({ sent: false, reason: "not_in_allow_list" });
     const down = setup({ deny: ["mayor"] }, { mailGet: "fail" });
     expect((await down.call("mail_reply")).structured).toMatchObject({ sent: false, reason: "recipient_unknown" });
     expect([...no.posts, ...down.posts]).toHaveLength(0);
+  });
+  it("bead_sling: rig qualifies the target only when that rig agent exists (as the supervisor does); otherwise the bare agent is what is tested", async () => {
+    const s = setup({ allow: ["gas-city-wbern/*"] });
+    const out = await s.call("bead_sling", { target: "deployer", bead: "b1", rig: "gas-city-wbern" });          // no gas-city-wbern/deployer: the city deployer gets it
+    expect(out.structured).toMatchObject({ sent: false, reason: "not_in_allow_list" });
+    expect(out.text).toBe("deployer is not on the write allow list, so nothing was sent.");
+    expect((await s.call("bead_sling", { target: "architect", bead: "b1", rig: "gas-city-wbern" })).structured.sent).toBe(true);
+    expect((await s.call("bead_sling", { target: "polecat", bead: "b1", rig: "gas-city-wbern" })).structured.sent).toBe(true);   // a rig pool
+    const d = setup({ deny: ["gas-city-wbern/polecat"] });
+    expect((await d.call("bead_sling", { target: "polecat", bead: "b1", rig: "gas-city-wbern" })).structured.reason).toBe("denied_session");
+    expect((await d.call("bead_sling", { target: "gas-city-wbern/polecat", bead: "b1", rig: "gas-city-wbern" })).structured.reason).toBe("denied_session");
+    expect((await d.call("bead_sling", { target: "gas-city-wbern/polecat", bead: "b1", rig: "other" })).structured.reason).toBe("denied_session");
+    expect(s.posts).toHaveLength(2);
+    expect(d.posts).toHaveLength(0);
   });
   it("bead_sling to a non-allowed target is refused; an allowed one (bare or rig-qualified) is sent", async () => {
     const s = setup({ allow: ["gas-city-wbern/polecat", "reviewer"] });
