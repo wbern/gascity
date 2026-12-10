@@ -424,4 +424,14 @@ describe("review round 2: names the supervisor resolves beyond an exact match", 
     const cut = setup({ deny: ["nobody"] }, { sessionsBody, agentsBody: { ...agentsBody, next_cursor: "c2" } });
     expect((await cut.call("mail_send", { to: "mayor", subject: "Hi" })).structured.reason).toBe("recipient_unknown");
   });
+  it("a pool instance the supervisor accepts (rig/polecat-3) qualifies a sling target and stands for its pool, even when not listed", async () => {
+    const agents = [{ name: "gas-city-wbern/polecat-1", pool: "gas-city-wbern/polecat" }, { name: "polecat-3" }];
+    const d = setup({ deny: ["gas-city-wbern/polecat"] }, { agents });
+    expect((await d.call("bead_sling", { target: "polecat-3", bead: "b1", rig: "gas-city-wbern" })).structured).toMatchObject({ sent: false, reason: "denied_session" });
+    expect((await d.call("mail_send", { to: "gas-city-wbern/polecat-7", subject: "Hi" })).structured).toMatchObject({ sent: false, reason: "denied_session" });
+    expect((await d.call("bead_sling", { target: "polecat-0", bead: "b1", rig: "gas-city-wbern" })).structured.reason).toBe("recipient_unknown");   // N >= 1 only
+    const a = setup({ allow: ["gas-city-wbern/*"] }, { agents });
+    expect((await a.call("bead_sling", { target: "polecat-3", bead: "b1", rig: "gas-city-wbern" })).structured.sent).toBe(true);
+    expect(d.posts).toHaveLength(0);
+  });
 });

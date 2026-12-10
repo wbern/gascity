@@ -71,10 +71,16 @@ export function withProvenance(text: string, client: string, tag: string): strin
 interface Party { label: string; entities: string[][] }
 interface Unknown { unknown: string }
 class DirectoryIncomplete extends Error {}
-interface AgentRow { name?: unknown; pool?: unknown; display_name?: unknown }
+interface AgentRow { name?: unknown; pool?: unknown; display_name?: unknown; pool_limits?: { max?: unknown } | null }
 /** The name after the last slash: the supervisor resolves a bare name to a rig-scoped named session by it. */
 const basename = (n: string) => n.slice(n.lastIndexOf("/") + 1);
-
+/** A pool instance name the supervisor's findAgent accepts: `<pool>-<N>` with N >= 1 (and within the pool's max when it has one). */
+function isPoolInstance(a: AgentRow, name: string): boolean {
+  const m = /^(.+)-(\d+)$/.exec(name);
+  if (!m || typeof a.pool !== "string" || a.pool !== m[1] || Number(m[2]) < 1) return false;
+  const max = a.pool_limits?.max;
+  return typeof max !== "number" || max < 0 || Number(m[2]) <= max;
+}
 /** The live session list and the configured agent list, each read at most once per write and only when complete. */
 class Directory {
   private sessions?: Promise<SessionRef[]>;
@@ -90,11 +96,11 @@ class Directory {
       return items;
     }));
   }
-  async agentExists(name: string): Promise<boolean> { return (await this.configuredAgents()).some((a) => a.name === name || a.pool === name); }
+  async agentExists(name: string): Promise<boolean> { return (await this.configuredAgents()).some((a) => a.name === name || a.pool === name || isPoolInstance(a, name)); }
   /**
    * The name and everything it can reach: matched like the session resolver's exact tier (normalize), never by partial match. A slash-less name also
-   * reaches sessions and agents whose name has that basename (crm/steve for steve). The widening
-   * only adds entities: deny gets no weaker, allow no looser.
+   * reaches sessions and agents whose name has that basename (crm/steve for steve), and a pool instance name reaches its pool. Each widening only adds
+   * entities: deny gets no weaker, allow no looser.
    */
   async party(raw: string): Promise<Party | Unknown> {
     const label = raw.trim();
@@ -108,7 +114,7 @@ class Directory {
     const entities: string[][] = sessions.filter((s) => identifiers(s).some(hits)).map((s) => identifiers(s));
     for (const a of agents) {
       const names = named([a.name, a.pool]);
-      if (!names.some(hits)) continue;
+      if (!names.some(hits) && !isPoolInstance(a, label)) continue;
       const own = sessions.filter((s) => named([s.template, s.agent_name]).some((n) => names.includes(n)));
       entities.push([...names, ...named([a.display_name]), ...own.flatMap((s) => identifiers(s))]);
     }
