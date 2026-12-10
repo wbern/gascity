@@ -64,6 +64,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     : { ...o.deps, readDeny, markers, briefings };
   const provider = new OwnerApprovalProvider({
     writesEnabled: writesOn,
+    domainWrites: writesOn && o.writes?.domainWrites !== false,
     resource, ownerHash: o.ownerHash, staticClientId: o.staticClientId, chatgpt: o.chatgpt, allowDcr: o.allowDcr, stateFile: o.stateFile, now,
     dcrExtraRedirects: o.dcr?.extraRedirects, dcrOpenRedirects: o.dcr?.openRedirects, maxClients: o.dcr?.maxClients, dcrPerHour: o.dcr?.perHour,
     clientTtlMs: o.dcr?.ttlDays ? o.dcr.ttlDays * 86_400_000 : undefined,
