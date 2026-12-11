@@ -316,9 +316,19 @@ func controlReadyReadDoltVersion(target contract.DoltConnectionTarget) (string, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), controlReadyIdleProbeTimeout)
 	defer cancel()
+	// Prefer the control-ready fingerprint, which ignores writes that cannot
+	// change a control-ready answer (dispatch_control_ready_fingerprint.go).
+	// The two signals carry distinct prefixes so switching between them always
+	// reads as a change and forces a scan.
+	if fingerprint, ok := controlReadyReadFingerprint(ctx, db, target); ok {
+		return "fp:" + fingerprint, nil
+	}
 	var version sql.NullString
 	if err := db.QueryRowContext(ctx, "SELECT DOLT_HASHOF_DB()").Scan(&version); err != nil {
 		return "", fmt.Errorf("SELECT DOLT_HASHOF_DB() on %q: %w", target.Database, err)
 	}
-	return strings.TrimSpace(version.String), nil
+	if hash := strings.TrimSpace(version.String); hash != "" {
+		return "db:" + hash, nil
+	}
+	return "", nil
 }

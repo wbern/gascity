@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,5 +257,140 @@ func TestControlReadyIdleGateDoltHashStableWithoutWrites(t *testing.T) {
 	}
 	if afterRead != afterNoop {
 		t.Errorf("(d) a no-op UPDATE changed DOLT_HASHOF_DB()")
+	}
+}
+
+// bdShapedIdleGateSchema recreates the bd tables the control-ready
+// fingerprint reasons about, with bd's dolt_ignore registrations.
+var bdShapedIdleGateSchema = []string{
+	"DROP TABLE wisps",
+	"DROP TABLE wisp_dependencies",
+	"REPLACE INTO dolt_ignore VALUES ('local_metadata', true)",
+	"REPLACE INTO dolt_ignore VALUES ('events', true)",
+	"CREATE TABLE dependencies (id VARCHAR(64) PRIMARY KEY, issue_id VARCHAR(64) NOT NULL, type VARCHAR(32), depends_on_issue_id VARCHAR(64), depends_on_wisp_id VARCHAR(64))",
+	"CREATE TABLE labels (issue_id VARCHAR(64), label VARCHAR(64), PRIMARY KEY (issue_id, label))",
+	"CREATE TABLE wisps (id VARCHAR(64) PRIMARY KEY, title VARCHAR(255), status VARCHAR(32) NOT NULL, assignee VARCHAR(255), metadata JSON, is_blocked TINYINT DEFAULT 0, defer_until DATETIME, updated_at DATETIME)",
+	"CREATE TABLE wisp_dependencies (id VARCHAR(64) PRIMARY KEY, issue_id VARCHAR(64) NOT NULL, depends_on_issue_id VARCHAR(64), depends_on_wisp_id VARCHAR(64), type VARCHAR(32))",
+	"CREATE TABLE wisp_labels (issue_id VARCHAR(64), label VARCHAR(64), PRIMARY KEY (issue_id, label))",
+	"CREATE TABLE wisp_events (id INT AUTO_INCREMENT PRIMARY KEY, issue_id VARCHAR(64), event_type VARCHAR(32))",
+	"CREATE TABLE events (id INT AUTO_INCREMENT PRIMARY KEY, issue_id VARCHAR(64), event_type VARCHAR(32))",
+	"CREATE TABLE local_metadata (`key` VARCHAR(128) PRIMARY KEY, value TEXT)",
+	"CALL DOLT_COMMIT('-Am', 'bd-shaped schema')",
+}
+
+func startBdShapedIdleGateDoltServer(t *testing.T) *idleGateDoltServer {
+	t.Helper()
+	s := startIdleGateDoltServer(t)
+	for _, stmt := range bdShapedIdleGateSchema {
+		s.exec(t, stmt)
+	}
+	controlReadyForgetFingerprintPlan(s.target)
+	return s
+}
+
+func (s *idleGateDoltServer) dbHash(t *testing.T) string {
+	t.Helper()
+	var h string
+	if err := s.db.QueryRow("SELECT DOLT_HASHOF_DB()").Scan(&h); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// (e) The writes an order-tracking wisp makes on every order run -- GC3's crm
+// rig makes ~75 of these an hour -- move DOLT_HASHOF_DB() but cannot change a
+// control-ready answer, so the fingerprint must hold still across them.
+func TestControlReadyFingerprintIgnoresUnrelatedWispChurn(t *testing.T) {
+	s := startBdShapedIdleGateDoltServer(t)
+	before, dbBefore := s.hash(t), s.dbHash(t)
+	if !strings.HasPrefix(before, "fp:") {
+		t.Fatalf("bd-shaped schema must use the narrowed fingerprint, got %q", before)
+	}
+	for _, stmt := range []string{
+		"INSERT INTO wisps (id, title, status, metadata, updated_at) VALUES ('crm-wisp-o1', 'order:crm-pr-merge:rig:crm', 'open', '{\"gc.order\": \"crm-pr-merge\"}', NOW())",
+		"INSERT INTO wisp_labels VALUES ('crm-wisp-o1', 'order-run:crm-pr-merge')",
+		"INSERT INTO wisp_events (issue_id, event_type) VALUES ('crm-wisp-o1', 'created')",
+		"UPDATE wisps SET status = 'closed', updated_at = NOW() WHERE id = 'crm-wisp-o1'",
+		"INSERT INTO wisp_events (issue_id, event_type) VALUES ('crm-wisp-o1', 'closed')",
+		"INSERT INTO events (issue_id, event_type) VALUES ('gc-1', 'commented')",
+		"REPLACE INTO local_metadata VALUES ('dep_coord.row_lock', '42')",
+		"DELETE FROM wisp_labels WHERE issue_id = 'crm-wisp-o1'",
+		"DELETE FROM wisps WHERE id = 'crm-wisp-o1'",
+	} {
+		s.exec(t, stmt)
+	}
+	after, dbAfter := s.hash(t), s.dbHash(t)
+	t.Logf("(e) unrelated wisp churn: DOLT_HASHOF_DB changed=%t fingerprint changed=%t", dbBefore != dbAfter, before != after)
+	if dbBefore == dbAfter {
+		t.Fatal("(e) the churn did not move DOLT_HASHOF_DB(); the test no longer exercises the old false wake")
+	}
+	if before != after {
+		t.Fatalf("(e) unrelated wisp churn changed the fingerprint: %s -> %s", before, after)
+	}
+}
+
+// (f) Every write that can make a control step ready, or change which beads
+// are candidates, must move the fingerprint.
+func TestControlReadyFingerprintTracksEveryReadinessInput(t *testing.T) {
+	s := startBdShapedIdleGateDoltServer(t)
+	steps := []struct{ name, stmt string }{
+		{"routed control wisp created", "INSERT INTO wisps (id, status, metadata, is_blocked) VALUES ('gc-wisp-c1', 'open', '{\"gc.routed_to\": \"crm/core.control-dispatcher\"}', 1)"},
+		{"routed control wisp unblocked", "UPDATE wisps SET is_blocked = 0 WHERE id = 'gc-wisp-c1'"},
+		{"routed control wisp deferred", "UPDATE wisps SET defer_until = '2099-01-01 00:00:00' WHERE id = 'gc-wisp-c1'"},
+		{"label on a routed wisp", "INSERT INTO wisp_labels VALUES ('gc-wisp-c1', 'hold')"},
+		{"run_target wisp created", "INSERT INTO wisps (id, status, metadata) VALUES ('gc-wisp-c2', 'open', '{\"gc.run_target\": \"crm/core.control-dispatcher\"}')"},
+		{"unrelated wisp created (no wake expected, setup)", ""},
+		{"edge makes the step wisp a blocker", "INSERT INTO wisp_dependencies VALUES ('d1', 'gc-wisp-c1', NULL, 'gc-wisp-s1', 'blocks')"},
+		{"blocker wisp closes (raw bd close)", "UPDATE wisps SET status = 'closed' WHERE id = 'gc-wisp-s1'"},
+		{"blocker wisp label", "INSERT INTO wisp_labels VALUES ('gc-wisp-s1', 'done')"},
+		{"wisp assigned", "INSERT INTO wisps (id, status, assignee) VALUES ('gc-wisp-a1', 'open', 'crm/core.control-dispatcher')"},
+		{"issue-side blocker edge on a wisp", "INSERT INTO dependencies VALUES ('d2', 'gc-1', 'blocks', NULL, 'gc-wisp-s2')"},
+		{"issue blocked by that wisp: wisp closes", "UPDATE wisps SET status = 'closed' WHERE id = 'gc-wisp-s2'"},
+		{"issue closed", "UPDATE issues SET status = 'closed' WHERE id = 'gc-1'"},
+		{"issue created", "INSERT INTO issues VALUES ('gc-9', 'open')"},
+		{"issue label", "INSERT INTO labels VALUES ('gc-9', 'x')"},
+		{"edge removed", "DELETE FROM wisp_dependencies WHERE id = 'd1'"},
+		{"routed wisp deleted", "DELETE FROM wisps WHERE id = 'gc-wisp-c2'"},
+	}
+	// gc-wisp-s1 / gc-wisp-s2 exist before their edges: an unrelated wisp
+	// that only later becomes a blocker.
+	s.exec(t, "INSERT INTO wisps (id, status) VALUES ('gc-wisp-s1', 'open')")
+	s.exec(t, "INSERT INTO wisps (id, status) VALUES ('gc-wisp-s2', 'open')")
+	prev := s.hash(t)
+	if !strings.HasPrefix(prev, "fp:") {
+		t.Fatalf("bd-shaped schema must use the narrowed fingerprint, got %q", prev)
+	}
+	for _, step := range steps {
+		if step.stmt == "" {
+			continue
+		}
+		s.exec(t, step.stmt)
+		next := s.hash(t)
+		if next == prev {
+			t.Fatalf("(f) %s (%q) left the fingerprint unchanged: the gate would hide newly-ready work", step.name, step.stmt)
+		}
+		prev = next
+	}
+}
+
+// (g) The fingerprint is stable without writes, like DOLT_HASHOF_DB().
+func TestControlReadyFingerprintStableWithoutWrites(t *testing.T) {
+	s := startBdShapedIdleGateDoltServer(t)
+	s.exec(t, "INSERT INTO wisps (id, status, metadata) VALUES ('gc-wisp-c1', 'open', '{\"gc.routed_to\": \"x\"}')")
+	before := s.hash(t)
+	s.exec(t, "UPDATE wisps SET status = 'open' WHERE id = 'gc-wisp-c1'")
+	if after := s.hash(t); after != before {
+		t.Fatalf("(g) a no-op write moved the fingerprint: %s -> %s", before, after)
+	}
+}
+
+// (h) A schema the plan cannot reason about keeps the DOLT_HASHOF_DB() signal
+// for wisps: the minimal fixture's wisps table has no assignee/metadata.
+func TestControlReadyFingerprintMinimalSchemaHashesWispsWhole(t *testing.T) {
+	s := startIdleGateDoltServer(t)
+	before := s.hash(t)
+	s.exec(t, "INSERT INTO wisps VALUES ('gc-wisp-x', 'open')")
+	if after := s.hash(t); after == before {
+		t.Fatal("(h) without relevance columns every wisp write must move the version")
 	}
 }
