@@ -1,0 +1,436 @@
+// Approved writes share scope, enable flag, kill switch, rate limit, size cap,
+// replay protection, confirmation hook and audit. Session lists apply to terminal
+// input; domain actions have strict schemas and a fixed transport table.
+import crypto from "node:crypto";
+import { DOMAIN_SCHEMAS, type DomainOp } from "./domain.js";
+import { redactDeep } from "./redact.js";
+import fs from "node:fs";
+import path from "node:path";
+import { GcClient, GcError, MAX_WRITE_BYTES } from "./gc-client.js";
+import { RateLimiter, WRITE_SCOPE } from "./oauth.js";
+import { redactText } from "./redact.js";
+import { disambiguation, identifiers, labelOf, listPages, normalize, resolveSession, type SessionRef } from "./sessions.js";
+import { clip, speakName } from "./text.js";
+import { clientTag, type AuditEvent } from "./audit.js";
+
+import { SendMarkers } from "./reply-state.js";
+import { SendJournal } from "./send-journal.js";
+import { ReplyStateError } from "./private-json.js";
+export { SendMarkers } from "./reply-state.js";
+export { WRITE_SCOPE };
+export const MAX_WRITE_TEXT = 4000;
+export const INTENTS = ["default", "follow_up", "interrupt_now"] as const;
+export type Intent = (typeof INTENTS)[number];
+/** NO session is protected by default: the server has no opinion about whose agent is whose (gc3 is the owner's machine). An operator may set a list. */
+export const DEFAULT_WRITE_DENY: string[] = [];
+export const REPLAY_WINDOW_MS = 60_000;
+const PATTERN = /^[A-Za-z0-9._:/*-]{1,128}$/;
+const ACTION = /^[a-z][a-z0-9_-]{0,31}$/;
+const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+
+/** Glob with `*` only, anchored, case-insensitive. Patterns are validated, so nothing here can be a regex. */
+export function globMatch(pattern: string, value: string): boolean {
+  const re = new RegExp("^" + pattern.split("*").map((p) => p.replace(/[.*+?^${}()|[\]\\:/-]/g, "\\$&")).join(".*") + "$", "i");
+  return re.test(value);
+}
+export function validatePatterns(list: string[], what: string): string[] {
+  for (const p of list) if (!PATTERN.test(p)) throw new Error(`${what}: ${JSON.stringify(p).slice(0, 60)} is not a plain session pattern (letters, digits and ._:/*- only)`);
+  return list;
+}
+
+export interface ConfirmCtx { client: string; session: string; kind: "submit" | "respond" | DomainOp; intent?: string; length: number }
+export interface Confirmation { allow: boolean; reason?: string }
+/**
+ * THE hook for a second factor. Today every write that passed the rails is allowed. A TOTP or push check slots in HERE (and only here):
+ * return { allow: false, reason } to refuse, or await the owner's code first. Nothing else needs to change.
+ */
+export async function confirmWrite(_ctx: ConfirmCtx): Promise<Confirmation> {
+  return { allow: true };
+}
+
+/** THE provenance format: MCP-originated text (session messages, mail bodies, bead descriptions) starts with it when GC_MCP_PROVENANCE=1. */
+export const PROVENANCE_FORMAT = "[via gc-mcp · {client} · {tag}]";
+const PROVENANCE_LEAD = /^\s*(?:\[via gc-mcp\b[^\]\n]{0,120}\]\s*)+/i;
+/**
+ * The prefix for one client. The display name is unverified (a registered app picks its own), so it is reduced to one plain line that cannot close the
+ * bracket; the tag (clientTag of the OAuth client id, as in the audit) is what tells two apps with the same name apart.
+ */
+export function provenancePrefix(client: string, tag: string): string {
+  const name = client.replace(/\s+/g, " ").replace(/[^\p{L}\p{N} ._()+:@'-]/gu, "").replace(/ {2,}/g, " ").trim().slice(0, 40).trim() || "unknown client";
+  return PROVENANCE_FORMAT.replace("{client}", name).replace("{tag}", /^[0-9a-f]{8}$/.test(tag) ? tag : "unknown");
+}
+/** Text with exactly one provenance prefix: any leading prefix the caller typed (or spoofed) is replaced by the real one. */
+export function withProvenance(text: string, client: string, tag: string): string {
+  const rest = text.replace(PROVENANCE_LEAD, "");
+  return rest ? `${provenancePrefix(client, tag)} ${rest}` : provenancePrefix(client, tag);
+}
+
+/** A domain write's recipient: the name as the supervisor will use it, and the identifiers of each session or agent it resolves to. */
+interface Party { label: string; entities: string[][] }
+interface Unknown { unknown: string }
+class DirectoryIncomplete extends Error {}
+interface AgentRow { name?: unknown; pool?: unknown; display_name?: unknown; pool_limits?: { max?: unknown } | null }
+/** The name after the last slash: the supervisor resolves a bare name to a rig-scoped named session by it. */
+const basename = (n: string) => n.slice(n.lastIndexOf("/") + 1);
+/** A pool instance name the supervisor's findAgent accepts: `<pool>-<N>` with N >= 1 (and within the pool's max when it has one). */
+function isPoolInstance(a: AgentRow, name: string): boolean {
+  const m = /^(.+)-(\d+)$/.exec(name);
+  if (!m || typeof a.pool !== "string" || a.pool !== m[1] || Number(m[2]) < 1) return false;
+  const max = a.pool_limits?.max;
+  return typeof max !== "number" || max < 0 || Number(m[2]) <= max;
+}
+/** The live session list and the configured agent list, each read at most once per write and only when complete. */
+class Directory {
+  private sessions?: Promise<SessionRef[]>;
+  private agents?: Promise<AgentRow[]>;
+  constructor(private gc: GcClient) {}
+  private liveSessions(): Promise<SessionRef[]> {
+    return (this.sessions ??= listPages<SessionRef>(this.gc, "/sessions").then((r) => { if (r.partial || r.truncated) throw new DirectoryIncomplete("sessions"); return r.items; }));
+  }
+  private configuredAgents(): Promise<AgentRow[]> {
+    return (this.agents ??= this.gc.get<{ items?: AgentRow[]; total?: number; partial?: boolean; next_cursor?: string }>("/agents").then((r) => {
+      const items = Array.isArray(r?.items) ? r.items : undefined;
+      if (!items || r.partial || r.next_cursor || (typeof r.total === "number" && r.total !== items.length)) throw new DirectoryIncomplete("agents");
+      return items;
+    }));
+  }
+  async agentExists(name: string): Promise<boolean> { return (await this.configuredAgents()).some((a) => a.name === name || a.pool === name || isPoolInstance(a, name)); }
+  /**
+   * The name and everything it can reach: matched like the session resolver's exact tier (normalize), never by partial match. A slash-less name also
+   * reaches sessions and agents whose name has that basename (crm/steve for steve), and a pool instance name reaches its pool. Each widening only adds
+   * entities: deny gets no weaker, allow no looser.
+   */
+  async party(raw: string): Promise<Party | Unknown> {
+    const label = raw.trim();
+    if (label === "human") return { label, entities: [["human"]] };
+    const key = normalize(label);
+    if (!key) return { unknown: "That recipient is not a valid name, so nothing was sent." };
+    const [sessions, agents] = await Promise.all([this.liveSessions(), this.configuredAgents()]);
+    const named = (xs: unknown[]) => xs.filter((x): x is string => typeof x === "string" && !!x);
+    const bare = !label.includes("/");
+    const hits = (n: string) => normalize(n) === key || (bare && n.includes("/") && normalize(basename(n)) === key);
+    const entities: string[][] = sessions.filter((s) => identifiers(s).some(hits)).map((s) => identifiers(s));
+    for (const a of agents) {
+      const names = named([a.name, a.pool]);
+      if (!names.some(hits) && !isPoolInstance(a, label)) continue;
+      const own = sessions.filter((s) => named([s.template, s.agent_name]).some((n) => names.includes(n)));
+      entities.push([...names, ...named([a.display_name]), ...own.flatMap((s) => identifiers(s))]);
+    }
+    if (!entities.length) return { unknown: `I could not tell who ${clip(redactText(label), 40)} is, so nothing was sent.` };
+    return { label, entities };
+  }
+}
+
+export const markerOf = (ms: number) => `m${ms}`;
+export const parseMarker = (s?: string): number | undefined => (s && /^m\d{10,16}$/.test(s) ? Number(s.slice(1)) : undefined);
+
+export interface WriteConfig {
+  enabled: boolean;
+  deny?: string[];            // optional operator list; default none
+  allow?: string[];           // optional: when set, ONLY these (and never a denied one)
+  allowAttached?: boolean;    // default TRUE: every session is treated the same; false refuses a session a person is attached to (optional operator setting)
+  perMinute?: number;         // per OAuth client (GC_MCP_WRITE_PER_MINUTE), default 20
+  globalPerMinute?: number;   // outer cap across all clients (GC_MCP_WRITE_GLOBAL_PER_MINUTE), default 20 (or perMinute if higher)
+  controlDir?: string;        // holds WRITES_DISABLED
+  defaultSession?: string;    // what an omitted `session` means
+  journalFile?: string;       // private durable submit/respond intent guard; no payloads
+  replayWindowMs?: number;    // default 60 s
+  provenance?: boolean;       // default FALSE (GC_MCP_PROVENANCE): true prefixes session messages, mail bodies and bead descriptions with PROVENANCE_FORMAT
+  domainWrites?: boolean;     // default TRUE (GC_MCP_DOMAIN_WRITES): false hides and refuses mail_send, mail_reply, mail_mark_read, bead_create, bead_sling
+  confirm?: (ctx: ConfirmCtx) => Promise<Confirmation>;
+}
+export interface WriteCtx { client: string; principal?: string; scopes: string[] }
+export interface WriteResult { text: string; structured: Record<string, unknown> }
+
+export class WriteGate {
+  private limiter: RateLimiter;          // per OAuth client
+  private globalLimiter: RateLimiter;    // all clients together
+  private deny: string[];
+  private allow?: string[];
+  private sessionPending = new Map<string, Promise<WriteResult>>();
+  private domainPending = new Map<string, Promise<WriteResult>>();
+  private replays = new Map<string, { at: number; res: WriteResult }>();
+  readonly markers: SendMarkers;
+  private journal?: SendJournal;
+  constructor(private gc: GcClient, private cfg: WriteConfig, private audit: (e: AuditEvent) => void, private nowMs: () => number = Date.now, markers?: SendMarkers) {
+    this.deny = validatePatterns(cfg.deny ?? DEFAULT_WRITE_DENY, "write deny list");
+    this.allow = cfg.allow?.length ? validatePatterns(cfg.allow, "write allow list") : undefined;
+    const perClient = cfg.perMinute ?? 20;
+    this.limiter = new RateLimiter(perClient, 60_000, nowMs);
+    this.globalLimiter = new RateLimiter(cfg.globalPerMinute ?? Math.max(20, perClient), 60_000, nowMs);   // unset: today's 20 in total
+    this.markers = markers ?? new SendMarkers();
+    this.journal = cfg.journalFile ? new SendJournal(cfg.journalFile, nowMs) : undefined;
+  }
+
+  /** Writes are on: enabled by config and the WRITES_DISABLED kill switch is absent. Reads are never affected by it. */
+  get active(): boolean {
+    if (!this.cfg.enabled) return false;
+    const f = this.cfg.controlDir ? path.join(this.cfg.controlDir, "WRITES_DISABLED") : null;
+    return !(f && fs.existsSync(f));
+  }
+
+  /** The write deny list (also the default for reads) and the allow-list test alone, for the read check. */
+  get denyList(): string[] { return this.deny; }
+  allowListOk(hit: SessionRef): boolean { return !this.allow || identifiers(hit).some((n) => this.allow!.some((p) => globMatch(p, n))); }
+
+  /** The deny and allow lists (deny always wins). Used by writes, and by the voice read tools to decide what a gc:write holder may read. */
+  permits(hit: SessionRef): { ok: true } | { ok: false; reason: "denied_session" | "not_in_allow_list" } {
+    const names = identifiers(hit);
+    if (names.some((n) => this.deny.some((p) => globMatch(p, n)))) return { ok: false, reason: "denied_session" };
+    if (this.allow && !names.some((n) => this.allow!.some((p) => globMatch(p, n)))) return { ok: false, reason: "not_in_allow_list" };
+    return { ok: true };
+  }
+
+  submit(ctx: WriteCtx, session: string | undefined, text: string, intent: Intent = "default"): Promise<WriteResult> {
+    return this.run(ctx, "submit", session, text, intent, async (id, key) => {
+      const r = (await this.gc.write("submit", id, { message: this.cfg.provenance ? this.label(ctx, text) : text, intent }, key)) as Record<string, unknown>;
+      return r;
+    });
+  }
+
+  respond(ctx: WriteCtx, session: string | undefined, action: string, text?: string, requestId?: string): Promise<WriteResult> {
+    return this.run(ctx, "respond", session, text ?? action, undefined, async (id, key) => {
+      const body: Record<string, unknown> = { action };
+      if (text) body.text = text;
+      if (requestId) body.request_id = requestId;
+      return (await this.gc.write("respond", id, body, key)) as Record<string, unknown>;
+    }, { action, text, requestId });
+  }
+
+  /** Text as sent with provenance on: the client's display name and its OAuth client tag. */
+  private label(ctx: WriteCtx, text: string): string { return withProvenance(text, ctx.client, clientTag(ctx.principal ?? ctx.client)); }
+
+  /** Spend one write from the caller's own bucket AND the global one, or neither. Returns the bucket that is full, if any. */
+  private spend(ctx: WriteCtx): "client" | "global" | undefined {
+    const key = `client:${ctx.principal ?? ctx.client}`;
+    if (this.limiter.blocked(key)) return "client";
+    if (this.globalLimiter.blocked("all")) return "global";
+    this.limiter.hit(key);
+    this.globalLimiter.hit("all");
+    return undefined;
+  }
+
+  /** Mail and bead tools are on: writes are active and GC_MCP_DOMAIN_WRITES is not 0. */
+  get domainActive(): boolean { return this.active && this.cfg.domainWrites !== false; }
+  private get listsConfigured(): boolean { return this.deny.length > 0 || !!this.allow; }
+
+  /**
+   * Who a domain write reaches, for the session lists, resolved the way the supervisor resolves it (undefined = no recipient: bead_create, mail_mark_read).
+   * mail_send `to` and the mail_reply sender: rig only selects the mail store, so the name is taken as given. bead_sling `target`: `rig/target` only when
+   * that rig agent exists (handler_sling.go qualifySlingTarget), else the bare target. The name then stands for every live session that has it as an id,
+   * alias, session_name, template or agent name, and every configured agent or pool of that name; all of their identifiers are tested.
+   * Unresolvable, or an incomplete session or agent list, is "unknown" (the caller fails closed).
+   */
+  private async recipientOf(kind: DomainOp, id: string, body: Record<string, unknown>): Promise<Party | Unknown | undefined> {
+    if (kind !== "mail_send" && kind !== "mail_reply" && kind !== "bead_sling") return undefined;
+    if (!this.listsConfigured) return undefined;   // no lists: no lookup, nothing changes
+    const dir = new Directory(this.gc);
+    try {
+      if (kind === "mail_send") return await dir.party(String(body.to));
+      if (kind === "mail_reply") {
+        let from: unknown;
+        try { from = ((await this.gc.get(`/mail/${encodeURIComponent(id)}`)) as { from?: unknown })?.from; }
+        catch { return { unknown: "I could not look up who that mail came from, so nothing was sent." }; }
+        return typeof from === "string" && from ? await dir.party(from) : { unknown: "I could not look up who that mail came from, so nothing was sent." };
+      }
+      const target = String(body.target), rig = typeof body.rig === "string" ? body.rig : "";
+      const qualified = rig && !target.includes("/") ? `${rig}/${target}` : "";
+      return await dir.party(qualified && (await dir.agentExists(qualified)) ? qualified : target);
+    } catch (e) {
+      if (e instanceof DirectoryIncomplete) return { unknown: "The session or agent list is incomplete, so I cannot check who that reaches. Nothing was sent." };
+      return { unknown: "Gas City could not be reached to check who that reaches, so nothing was sent." };
+    }
+  }
+
+  /** Deny if ANY name (the one given, or any identifier of anything it resolves to) is denied; allow only if EVERY resolved session or agent has an allowed name of its own. */
+  private permitsParty(p: Party): { ok: true } | { ok: false; reason: "denied_session" | "not_in_allow_list" } {
+    const all = [p.label, ...p.entities.flat()];
+    if (all.some((n) => this.deny.some((g) => globMatch(g, n)))) return { ok: false, reason: "denied_session" };
+    if (this.allow && !p.entities.every((names) => names.some((n) => this.allow!.some((g) => globMatch(g, n))))) return { ok: false, reason: "not_in_allow_list" };
+    return { ok: true };
+  }
+
+  /** Domain writes enter the same run boundary and share its limiter, replay cache, switches and audit. */
+  operation(ctx:WriteCtx,kind:DomainOp,id:string,body:Record<string,unknown>):Promise<WriteResult>{
+    return this.run(ctx,kind,id,JSON.stringify(body),undefined,async(target,key)=>
+      await this.gc.write(kind,target,this.outgoing(ctx,kind,body),key) as Record<string,unknown>);
+  }
+
+  /** Exactly what is POSTed: mail is sent from human; provenance is stamped when on. */
+  private outgoing(ctx:WriteCtx,kind:DomainOp,body:Record<string,unknown>):Record<string,unknown>{
+    const b=this.stamped(ctx,kind,body);
+    return kind==='mail_send'||kind==='mail_reply'?{...b,from:'human'}:b;
+  }
+
+  /** The body as sent: with provenance on, the mail body or bead description carries the prefix (added even when it was left out). */
+  private stamped(ctx:WriteCtx,kind:DomainOp,body:Record<string,unknown>):Record<string,unknown>{
+    if(!this.cfg.provenance)return body;
+    const field=kind==='mail_send'||kind==='mail_reply'?'body':kind==='bead_create'?'description':undefined;
+    return field?{...body,[field]:this.label(ctx,typeof body[field]==='string'?String(body[field]):'')}:body;
+  }
+
+  private async runDomain(ctx:WriteCtx,kind:DomainOp,id:string,preview:string,send:(id:string,key:string)=>Promise<Record<string,unknown>>):Promise<WriteResult>{
+    // Audit: the client tag, whom the write reaches and an (AuditLog-clipped, redacted) preview of mail or bead text. Raw fields are only described, never trusted.
+    let raw:Record<string,unknown>={};try{const v=JSON.parse(preview);if(v&&typeof v==='object'&&!Array.isArray(v))raw=v;}catch{/* refused below as bad_input */}
+    const str=(v:unknown)=>typeof v==='string'&&v?clip(redactText(v),64):undefined;
+    // The mail id is logged only once it passed validation, and redacted like any other field. Rig never qualifies a name here: the resolved recipient replaces the target.
+    let idOk=false,resolved:string|undefined;
+    const rig=str(raw.rig),safeId=()=>idOk&&id!=='city'?clip(redactText(id),64):undefined;
+    const ref=()=>kind==='bead_sling'?str(raw.bead):kind==='mail_reply'||kind==='mail_mark_read'?safeId():undefined;
+    const target=()=>resolved??(kind==='mail_send'?str(raw.to):kind==='bead_sling'?str(raw.target):kind==='bead_create'?rig:safeId()?(kind==='mail_reply'?`sender of mail:${safeId()}`:`mail:${safeId()}`):undefined);
+    const joined=(a:unknown,b:unknown)=>[a,b].filter((x)=>typeof x==='string'&&x).join(': ');
+    const text=kind==='mail_send'?joined(raw.subject,raw.body):kind==='mail_reply'?joined(raw.body,undefined):kind==='bead_create'?joined(raw.title,raw.description):'';
+    const log=(result:string,ok:boolean)=>this.audit({kind:'write',app:ctx.client,client:clientTag(ctx.principal??ctx.client),session:safeId()??(id==='city'?'city':undefined),target:target()??'unknown',rig,ref:ref(),intent:kind,length:preview.length,preview:text||undefined,result,ok});
+    const refuse=(reason:string,text:string,more:Record<string,unknown>={}):WriteResult=>{log(reason,false);return{text,structured:{sent:false,reason,...more}};};
+    if(!ctx.scopes.includes(WRITE_SCOPE))return refuse('no_write_scope','This connection only has read access.');
+    if(!this.active)return refuse('writes_disabled','Writes are switched off by the owner.');
+    if(this.cfg.domainWrites===false)return refuse('domain_writes_disabled','Mail and bead actions are switched off by the owner. Messages to sessions still work.');
+    if(!Object.hasOwn(DOMAIN_SCHEMAS,kind)||!SESSION_ID.test(id)||Buffer.byteLength(preview,'utf8')>8000)return refuse('bad_input','That action has invalid or oversized input.');
+    idOk=true;
+    let body:unknown;try{body=JSON.parse(preview);}catch{return refuse('bad_input','That action has invalid input.');}
+    const parsed=DOMAIN_SCHEMAS[kind].safeParse(body);
+    if(!parsed.success)return refuse('bad_input','That action has invalid or unapproved fields.');
+    // The supervisor request cap applies to the body as sent (with from and any provenance label): refuse here rather than fail after the attempt.
+    if(Buffer.byteLength(JSON.stringify(this.outgoing(ctx,kind,parsed.data as Record<string,unknown>)),'utf8')>MAX_WRITE_BYTES)return refuse('bad_input','That action is too large to send.');
+    // The session deny/allow lists (deny wins) also guard who mail and routed work reach.
+    const to=await this.recipientOf(kind,id,parsed.data as Record<string,unknown>);
+    if(to&&'unknown'in to)return refuse('recipient_unknown',to.unknown);
+    if(to)resolved=clip(redactText(to.label),64);
+    if(to){const perm=this.permitsParty(to);const label=clip(redactText(to.label),60);
+      if(!perm.ok)return refuse(perm.reason,perm.reason==='denied_session'?`${label} is on the do-not-write list, so nothing was sent.`:`${label} is not on the write allow list, so nothing was sent.`);}
+    const digest=crypto.createHash('sha256').update([ctx.principal??ctx.client,kind,id,JSON.stringify(parsed.data)].join('\0')).digest('hex');
+    const now=this.nowMs(),windowMs=this.cfg.replayWindowMs??REPLAY_WINDOW_MS;
+    for(const[k,v]of this.replays)if(now-v.at>windowMs)this.replays.delete(k);
+    const seen=this.replays.get(digest);if(seen){log('replayed',seen.res.structured.sent===true);return{...seen.res,structured:{...seen.res.structured,replayed:true}};}
+    const pending=this.domainPending.get(digest);if(pending){const r=await pending;log('replayed',r.structured.sent===true);return{...r,structured:{...r.structured,replayed:true}};}
+    const full=this.spend(ctx);if(full)return refuse('rate_limited','Too many actions in the last minute. Try again shortly.',{limit:full});
+    const attempt=(async():Promise<WriteResult>=>{
+      let confirmation:Confirmation;
+      try{confirmation=await(this.cfg.confirm??confirmWrite)({client:ctx.client,session:id,kind,length:preview.length});}
+      catch{return refuse('confirmation_failed','Owner confirmation could not be checked, so nothing was sent.');}
+      if(!confirmation.allow)return refuse('confirmation_refused','The owner confirmation was not given, so nothing was sent.');
+      if(!this.active)return refuse('writes_disabled','Writes are switched off by the owner.');
+      // A failure may have happened after acceptance. Cache that uncertain outcome too: never blindly resend.
+      const key=crypto.randomUUID();let result:WriteResult;
+      try{
+        const raw=redactDeep(await send(id,key));
+        const response=Object.fromEntries(['id','status','request_id','bead_id','convoy_id','run_id'].filter(k=>typeof raw[k]==='string').map(k=>[k,clip(String(raw[k]),128)]));log('sent',true);
+        result={text:'Gas City accepted that action.',structured:{sent:true,operation:kind,response,untrusted:true}};
+      }catch(e){log('outcome_unknown',false);result={text:'The action could not be confirmed. Check its result before trying again.',structured:{sent:false,reason:'outcome_unknown',status:e instanceof GcError?e.status:0}};}
+      this.replays.set(digest,{at:this.nowMs(),res:result});if(this.replays.size>200)this.replays.delete(this.replays.keys().next().value!);
+      return result;
+    })();
+    this.domainPending.set(digest,attempt);
+    try{return await attempt;}finally{this.domainPending.delete(digest);}
+  }
+
+  private async run(ctx: WriteCtx, kind: "submit" | "respond" | DomainOp, query: string | undefined, preview: string, intent: Intent | undefined,
+    send: (id: string, key: string) => Promise<Record<string, unknown>>, extra?: { action: string; text?: string; requestId?: string }): Promise<WriteResult> {
+    if(kind!=='submit'&&kind!=='respond')return this.runDomain(ctx,kind,query??'city',preview,send);
+    const text = kind === "submit" ? preview : (extra?.text ?? "");
+    const length = text.length;
+    const asked = (query ?? "").trim() || (this.cfg.defaultSession ?? "");
+    const log = (result: string, ok: boolean, session: string) => this.audit({ kind: "write", app: ctx.client, client: clientTag(ctx.principal ?? ctx.client), session: clip(session, 64), target: clip(session, 64) || "unknown", intent: intent ?? extra?.action, length, preview, result, ok });
+    const refuse = (result: string, say: string, session = asked, more: Record<string, unknown> = {}): WriteResult => { log(result, false, session); return { text: say, structured: { sent: false, reason: result, ...more } }; };
+
+    // 1. input shape (the tool schema already limits these; this is the second wall)
+    if (kind === "submit") {
+      if (!text.trim() || text.length > MAX_WRITE_TEXT || CONTROL.test(text)) return refuse("bad_text", `The message must be 1 to ${MAX_WRITE_TEXT} characters of plain text.`);
+      if (!INTENTS.includes(intent as Intent)) return refuse("bad_intent", "The intent must be default, follow_up or interrupt_now.");
+      // The supervisor request cap applies to the message as sent (with any provenance label): refuse here, before the rate bucket, rather than fail after the attempt.
+      if (Buffer.byteLength(JSON.stringify({ message: this.cfg.provenance ? this.label(ctx, text) : text, intent }), "utf8") > MAX_WRITE_BYTES)
+        return refuse("bad_text", `The message is too large to send${this.cfg.provenance ? " once its origin label is added" : ""}; make it shorter.`);
+    } else {
+      if (!extra || !ACTION.test(extra.action)) return refuse("bad_action", "The action must be a short lowercase word such as allow or deny.");
+      if (text.length > MAX_WRITE_TEXT || CONTROL.test(text)) return refuse("bad_text", `The reply text must be at most ${MAX_WRITE_TEXT} characters of plain text.`);
+      if (extra.requestId && !REQUEST_ID.test(extra.requestId)) return refuse("bad_request_id", "That request id is not valid.");
+    }
+    // 2. scope, enable flag and kill switch
+    if (!ctx.scopes.includes(WRITE_SCOPE)) return refuse("no_write_scope", "This connection only has read access. Reconnect and grant the gc:write scope to send messages.");
+    if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.");
+    // 3. which session: a spoken name resolved against the live list; ambiguity or no match means NOTHING is sent
+    let res;
+    try { res = await resolveSession(this.gc, query, this.cfg.defaultSession); }
+    catch (e) { return refuse(`lookup_failed:${e instanceof GcError ? e.status : "error"}`, "Gas City could not be reached to find that session, so nothing was sent."); }
+    if (res.kind === "incomplete") return refuse("incomplete_sessions", "The session list is incomplete, so I cannot safely choose an agent. Nothing was sent.");
+    if (res.kind === "nodefault") return refuse("no_session_given", "Which session? No default session is set, so nothing was sent.", "");
+    if (res.kind === "bad") return refuse("bad_session_name", "That is not a valid session name, so nothing was sent.", res.query);
+    if (res.kind === "none") return refuse("no_such_session", `No session matches "${clip(redactText(res.query), 40)}", so nothing was sent.`, res.query);
+    if (res.kind === "many") return refuse("ambiguous_session", `${disambiguation(res.hits)} Nothing was sent.`, asked, { candidates: res.hits.slice(0, 6).map((h) => labelOf(h)) });
+    const hit = res.hit;
+    if (!SESSION_ID.test(String(hit.id))) return refuse("no_such_session", "That session has an id I cannot use, so nothing was sent.", asked);
+    const label = clip(redactText(labelOf(hit)), 60);
+    // 4. deny / allow lists (deny wins) and attached terminals
+    const perm = this.permits(hit);
+    if (!perm.ok) return refuse(perm.reason, perm.reason === "denied_session" ? `${label} is on the do-not-write list, so nothing was sent.` : `${label} is not on the write allow list, so nothing was sent.`, hit.id);
+    if (hit.attached === true && this.cfg.allowAttached === false) return refuse("session_attached", `A person is attached to ${label} right now, so nothing was sent.`, hit.id);
+    // 5. a repeated identical send within the window (voice clients retry) returns the first acknowledgement instead of sending twice
+    const now = this.nowMs();
+    const windowMs = this.cfg.replayWindowMs ?? REPLAY_WINDOW_MS;
+    const rkey = crypto.createHash("sha256").update([ctx.principal??ctx.client, kind, hit.id, intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
+    const requestDigest = crypto.createHash("sha256").update([ctx.principal??ctx.client, kind, query?.trim() ? normalize(query) : "$default", intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
+    for (const [k, v] of this.replays) if (now - v.at > windowMs) this.replays.delete(k);
+    const seen = this.replays.get(rkey);
+    if (seen) { log("replayed", seen.res.structured.sent === true, hit.id); return { text: seen.res.text, structured: { ...seen.res.structured, replayed: true } }; }
+    const pending = this.sessionPending.get(rkey);
+    if (pending) {
+      const result = await pending;
+      log("replayed", result.structured.sent === true, hit.id);
+      return { text: result.text, structured: { ...result.structured, replayed: true } };
+    }
+    const durable = this.journal?.lookup(ctx.principal??ctx.client, rkey, requestDigest);
+    if (durable) {
+      if (durable.session !== String(hit.id)) return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { handle: durable.handle, idempotency_key: durable.key, completion: "not_proven" });
+      const accepted = durable.outcome === "accepted";
+      log("replayed", accepted, hit.id);
+      return { text: accepted ? "Gas City already accepted that message. Completion is still unverified." : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
+    }
+    const attempt = (async (): Promise<WriteResult> => {
+      // 6. rate limit (a replay or a refusal above never spends it)
+      const full = this.spend(ctx);
+      if (full) return refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full });
+      // 7. the second-factor hook (allow today)
+      const c = await (this.cfg.confirm ?? confirmWrite)({ client: ctx.client, session: String(hit.id), kind, intent, length });
+      if (!c.allow) return refuse("confirmation_refused", `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);
+      if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
+      // 8. send: a fresh idempotency key per call, and a marker so wait_for_reply knows "since when"
+      const key = crypto.randomUUID();
+      const sentAt = this.nowMs();
+      const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt);
+      this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
+      if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
+      this.journal?.begin({ digest: rkey, requestDigest, client: ctx.principal??ctx.client, operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
+      if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
+      try {
+        const r = await send(String(hit.id), key);
+        const requestId = typeof r.request_id === "string" ? redactText(r.request_id) : undefined;
+        this.journal?.finish(ctx.principal??ctx.client, rkey, "accepted", requestId && REQUEST_ID.test(requestId) ? requestId : undefined);
+        log("sent", true, hit.id);
+        const queued = hit.running === false ? " The session is not running; delivery is not confirmed." : "";
+        const said = speakName(label);   // "crm/steve" is spoken "crm slash steve"
+        const say = kind === "submit"
+          ? (intent === "interrupt_now" ? `Interrupted ${said} and sent your message.` : `Sent to ${said}${intent === "follow_up" ? " as a follow-up" : ""}.`) + queued + " Completion is not yet verified."
+          : `Answered ${said} with "${clip(redactText(extra!.action), 32)}".`;
+        const out: WriteResult = { text: clip(say, 280), structured: { sent: true, session: hit.id, name: label, ...(kind === "submit" ? { intent } : { action: extra!.action }),
+          handle, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven", marker: markerOf(sentAt), request_id: typeof r.request_id === "string" ? r.request_id : undefined, idempotency_key: key, status: typeof r.status === "string" ? r.status : "accepted" } };
+        this.replays.set(rkey, { at: now, res: out });
+        if (this.replays.size > 200) this.replays.delete(this.replays.keys().next().value as string);
+        return out;
+      } catch (e) {
+        if (e instanceof ReplyStateError) throw e; // A post-POST save failure must leave the pre-POST pending guard intact.
+        this.journal?.finish(ctx.principal??ctx.client, rkey, "unknown");
+        const status = e instanceof GcError ? e.status : 0;
+        log(`error:${status || "no_response"}`, false, hit.id);
+        const why = e instanceof GcError ? clip(redactText(e.message), 80) : "unexpected error";
+        const out: WriteResult = { text: clip(`Delivery to ${label} could not be confirmed (${status || "no response"}: ${why}). Check before sending again.`, 280), structured: { sent: false, reason: "outcome_unknown", status, handle, idempotency_key: key, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", marker: markerOf(sentAt), completion: "not_proven" } };
+        this.replays.set(rkey, { at: now, res: out });
+        if (this.replays.size > 200) this.replays.delete(this.replays.keys().next().value!);
+        return out;
+      }
+    })();
+    this.sessionPending.set(rkey, attempt);
+    try { return await attempt; } finally { this.sessionPending.delete(rkey); }
+  }
+}
