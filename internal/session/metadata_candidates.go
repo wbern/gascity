@@ -85,7 +85,7 @@ func exactMetadataSessionCandidates(store beads.SessionStore, includeClosed bool
 	return candidates, nil
 }
 
-// SessionCandidateIndex answers several exact-metadata candidate lookups from
+// CandidateIndex answers several exact-metadata candidate lookups from
 // ONE read of the session beads, instead of one store.List per metadata field.
 //
 // The store's ListQuery can only AND metadata fields, so "session_name = x OR
@@ -101,31 +101,31 @@ func exactMetadataSessionCandidates(store beads.SessionStore, includeClosed bool
 // one result group per filter in argument order, duplicate filters and
 // malformed filters skipped, rows deduplicated by ID in that group order, and
 // RepairEmptyType applied to each returned row.
-type SessionCandidateIndex struct {
+type CandidateIndex struct {
 	store beads.SessionStore
 	rows  []beads.Bead
 }
 
-// LoadSessionCandidateIndex reads every session bead (closed ones too when
+// LoadCandidateIndex reads every session bead (closed ones too when
 // includeClosed is set) with a single ListAllSessionBeads call. Any error,
 // including a PartialResultError, fails the load: the per-field lookups it
 // replaces returned no rows on any List error, and a partial row set must not
 // be mistaken for "no collision".
-func LoadSessionCandidateIndex(store beads.SessionStore, includeClosed bool) (*SessionCandidateIndex, error) {
+func LoadCandidateIndex(store beads.SessionStore, includeClosed bool) (*CandidateIndex, error) {
 	if store == (beads.SessionStore{}) {
-		return &SessionCandidateIndex{}, nil
+		return &CandidateIndex{}, nil
 	}
 	rows, err := ListAllSessionBeads(store, beads.ListQuery{IncludeClosed: includeClosed})
 	if err != nil {
 		return nil, err
 	}
-	return &SessionCandidateIndex{store: store, rows: rows}, nil
+	return &CandidateIndex{store: store, rows: rows}, nil
 }
 
 // Exact returns the indexed session beads matching any exact metadata
 // filter, in the same order and with the same deduplication and repair as
 // ExactMetadataSessionCandidates would return them from per-filter queries.
-func (idx *SessionCandidateIndex) Exact(filters ...map[string]string) []beads.Bead {
+func (idx *CandidateIndex) Exact(filters ...map[string]string) []beads.Bead {
 	if idx == nil {
 		return nil
 	}
@@ -158,7 +158,7 @@ func (idx *SessionCandidateIndex) Exact(filters ...map[string]string) []beads.Be
 // WithLabel returns the indexed session beads carrying label, in index order.
 // Unlike Exact it does not repair rows: it stands in for a raw
 // store.List(ListQuery{Label: label}) whose callers repair what they select.
-func (idx *SessionCandidateIndex) WithLabel(label string) []beads.Bead {
+func (idx *CandidateIndex) WithLabel(label string) []beads.Bead {
 	if idx == nil || label == "" {
 		return nil
 	}
@@ -175,7 +175,7 @@ func (idx *SessionCandidateIndex) WithLabel(label string) []beads.Bead {
 }
 
 // exactMetadataSessionCandidatesOneRead is ExactMetadataSessionCandidates
-// served from a single SessionCandidateIndex read instead of one store.List
+// served from a single CandidateIndex read instead of one store.List
 // per filter. It issues no read at all when no filter is usable, as the
 // per-filter form did.
 func exactMetadataSessionCandidatesOneRead(store beads.SessionStore, includeClosed bool, filters ...map[string]string) ([]beads.Bead, error) {
@@ -192,7 +192,7 @@ func exactMetadataSessionCandidatesOneRead(store beads.SessionStore, includeClos
 	if !usable {
 		return nil, nil
 	}
-	idx, err := LoadSessionCandidateIndex(store, includeClosed)
+	idx, err := LoadCandidateIndex(store, includeClosed)
 	if err != nil {
 		return nil, err
 	}

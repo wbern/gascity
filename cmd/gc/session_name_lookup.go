@@ -997,7 +997,9 @@ func findSessionNameByTemplate(store beads.Store, template string) string {
 	}
 	// One read of the open session beads serves all four lookups below; each
 	// used to be its own store.List (three of them full metadata scans).
-	idx, err := sessionpkg.LoadSessionCandidateIndex(beads.SessionStore{Store: store}, false)
+	// This legacy caller has already selected the underlying session store.
+	sessions := scopeStores("", nil, store).Sessions()
+	idx, err := sessionpkg.LoadCandidateIndex(sessions, false)
 	if err != nil {
 		return ""
 	}
@@ -1013,11 +1015,11 @@ func findSessionNameByTemplate(store beads.Store, template string) string {
 	return findSessionNameByMetadata(store, idx, "common_name", template, false)
 }
 
-func findSessionNameByAgentLabel(store beads.Store, idx *sessionpkg.SessionCandidateIndex, template string) string {
+func findSessionNameByAgentLabel(store beads.Store, idx *sessionpkg.CandidateIndex, template string) string {
 	return chooseSessionNameForTemplate(store, idx.WithLabel("agent:"+template), true, "", "", template)
 }
 
-func findSessionNameByMetadata(store beads.Store, idx *sessionpkg.SessionCandidateIndex, key, value string, agentNameMatch bool) string {
+func findSessionNameByMetadata(store beads.Store, idx *sessionpkg.CandidateIndex, key, value string, agentNameMatch bool) string {
 	return chooseSessionNameForTemplate(store, idx.Exact(map[string]string{key: value}), agentNameMatch, key, value, value)
 }
 

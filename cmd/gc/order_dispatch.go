@@ -3836,23 +3836,11 @@ func sweepClosedOrderTrackingRetentionAcrossStores(stores []beads.Store, now tim
 	return result, errors.Join(errs...)
 }
 
-// sweepClosedOrderTrackingRetentionAcrossStoresBounded is the watchdog variant
-// of sweepClosedOrderTrackingRetentionAcrossStores. It stops once the total
-// deletion count across all stores reaches limit, returning the partial deleted
-// count with a nil error on budget exhaustion. Store errors are returned as
-// normal; deletion errors within budget are propagated.
-func sweepClosedOrderTrackingRetentionAcrossStoresBounded(stores []beads.Store, now time.Time, policy orderTrackingRetentionPolicy, onlyOrders map[string]struct{}, limit int) (int, error) {
-	deleted, _, err := sweepClosedOrderTrackingRetentionAcrossStoresWithin(stores, now, policy, onlyOrders, limit, nil)
-	return deleted, err
-}
-
-// sweepClosedOrderTrackingRetentionAcrossStoresWithin is
-// sweepClosedOrderTrackingRetentionAcrossStoresBounded with an optional
-// wall-clock stop: once expired reports true the sweep starts no further store
-// and no further delete. timedOut reports that it stopped that way, so the
-// remainder is left for a later pass. A nil expired never stops early (the
-// `gc order sweep-tracking` path).
-func sweepClosedOrderTrackingRetentionAcrossStoresWithin(stores []beads.Store, now time.Time, policy orderTrackingRetentionPolicy, onlyOrders map[string]struct{}, limit int, expired func() bool) (deleted int, timedOut bool, err error) {
+// sweepClosedOrderTrackingRetentionAcrossStoresBounded stops at the global
+// deletion limit. The watchdog also supplies a wall-clock stop. Once expired
+// reports true, the sweep starts no further store or delete and returns the
+// partial count with timedOut set. The CLI passes nil and has no time limit.
+func sweepClosedOrderTrackingRetentionAcrossStoresBounded(stores []beads.Store, now time.Time, policy orderTrackingRetentionPolicy, onlyOrders map[string]struct{}, limit int, expired func() bool) (deleted int, timedOut bool, err error) {
 	if limit <= 0 {
 		return 0, false, nil
 	}

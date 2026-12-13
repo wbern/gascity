@@ -36,10 +36,10 @@ func graphV2Workflow(id, status string, created time.Time) beads.Bead {
 	})
 }
 
-// graphV2Step is a workflow step as graph.v2 materializes it: it carries the
+// closedGraphV2Step is a closed workflow step as graph.v2 materializes it: it carries the
 // formula contract (so the closed-root selector lists it) and its owner's
 // gc.root_bead_id.
-func graphV2Step(id, status, rootID, kind string, created time.Time) beads.Bead {
+func closedGraphV2Step(id, rootID, kind string, created time.Time) beads.Bead {
 	md := map[string]string{
 		beadmeta.FormulaContractMetadataKey: beadmeta.FormulaContractGraphV2,
 		beadmeta.RootBeadIDMetadataKey:      rootID,
@@ -47,17 +47,17 @@ func graphV2Step(id, status, rootID, kind string, created time.Time) beads.Bead 
 	if kind != "" {
 		md[beadmeta.KindMetadataKey] = kind
 	}
-	return makeGCBeadWithMetadata(id, created, status, "task", md)
+	return makeGCBeadWithMetadata(id, created, "closed", "task", md)
 }
 
-func mustStatus(t *testing.T, store beads.Store, id, want string) {
+func mustBeClosed(t *testing.T, store beads.Store, id string) {
 	t.Helper()
 	got, err := store.Get(id)
 	if err != nil {
 		t.Fatalf("Get(%s): %v", id, err)
 	}
-	if got.Status != want {
-		t.Fatalf("%s status = %q, want %q", id, got.Status, want)
+	if got.Status != "closed" {
+		t.Fatalf("%s status = %q, want closed", id, got.Status)
 	}
 }
 
@@ -75,9 +75,9 @@ func TestCloseGeneratedMembersWalksOwnerNotItsClosedMembers(t *testing.T) {
 	unstampedGrandchild.ParentID = "wf-1.step-a.child"
 	store := &memberWalkCountingStore{gcTestStore: newGCStore([]beads.Bead{
 		graphV2Workflow("wf-1", "closed", now),
-		graphV2Step("wf-1.step-a", "closed", "wf-1", "", now),
-		graphV2Step("wf-1.step-b", "closed", "wf-1", "", now),
-		graphV2Step("wf-1.finalize", "closed", "wf-1", beadmeta.KindWorkflowFinalize, now),
+		closedGraphV2Step("wf-1.step-a", "wf-1", "", now),
+		closedGraphV2Step("wf-1.step-b", "wf-1", "", now),
+		closedGraphV2Step("wf-1.finalize", "wf-1", beadmeta.KindWorkflowFinalize, now),
 		child,
 		unstampedGrandchild,
 	})}
@@ -89,8 +89,8 @@ func TestCloseGeneratedMembersWalksOwnerNotItsClosedMembers(t *testing.T) {
 	if closed != 2 {
 		t.Fatalf("closed = %d, want 2 (the open child and its unstamped leaf)", closed)
 	}
-	mustStatus(t, store, child.ID, "closed")
-	mustStatus(t, store, unstampedGrandchild.ID, "closed")
+	mustBeClosed(t, store, child.ID)
+	mustBeClosed(t, store, unstampedGrandchild.ID)
 	if !slices.Equal(store.walked, []string{"wf-1"}) {
 		t.Fatalf("membership reads = %v, want only the owner [wf-1]", store.walked)
 	}
@@ -105,7 +105,7 @@ func TestCloseGeneratedMembersStillWalksMemberOfOpenOwner(t *testing.T) {
 	child.ParentID = "wf-2.step-a"
 	store := &memberWalkCountingStore{gcTestStore: newGCStore([]beads.Bead{
 		graphV2Workflow("wf-2", "open", now),
-		graphV2Step("wf-2.step-a", "closed", "wf-2", "", now),
+		closedGraphV2Step("wf-2.step-a", "wf-2", "", now),
 		child,
 	})}
 
@@ -115,7 +115,7 @@ func TestCloseGeneratedMembersStillWalksMemberOfOpenOwner(t *testing.T) {
 	if !slices.Equal(store.walked, []string{"wf-2.step-a"}) {
 		t.Fatalf("membership reads = %v, want [wf-2.step-a]", store.walked)
 	}
-	mustStatus(t, store, child.ID, "closed")
+	mustBeClosed(t, store, child.ID)
 }
 
 // When the owner's walk fails, the members it would have covered are walked
@@ -128,7 +128,7 @@ func TestCloseGeneratedMembersFallsBackToMembersWhenOwnerWalkFails(t *testing.T)
 	store := &memberWalkCountingStore{
 		gcTestStore: newGCStore([]beads.Bead{
 			graphV2Workflow("wf-3", "closed", now),
-			graphV2Step("wf-3.step-a", "closed", "wf-3", "", now),
+			closedGraphV2Step("wf-3.step-a", "wf-3", "", now),
 			child,
 		}),
 		failRoot: map[string]error{"wf-3": ownerErr},
@@ -141,7 +141,7 @@ func TestCloseGeneratedMembersFallsBackToMembersWhenOwnerWalkFails(t *testing.T)
 	if !slices.Equal(store.walked, []string{"wf-3", "wf-3.step-a"}) {
 		t.Fatalf("membership reads = %v, want [wf-3 wf-3.step-a]", store.walked)
 	}
-	mustStatus(t, store, child.ID, "closed")
+	mustBeClosed(t, store, child.ID)
 }
 
 // A member that can own members of its own — a nested workflow, a wisp or a
@@ -153,7 +153,7 @@ func TestCloseGeneratedMembersStillWalksNestedRootShapes(t *testing.T) {
 	})
 	store := &memberWalkCountingStore{gcTestStore: newGCStore([]beads.Bead{
 		graphV2Workflow("wf-4", "closed", now),
-		graphV2Step("wf-4.inner", "closed", "wf-4", beadmeta.KindWorkflow, now),
+		closedGraphV2Step("wf-4.inner", "wf-4", beadmeta.KindWorkflow, now),
 		nestedMember,
 	})}
 
@@ -164,5 +164,5 @@ func TestCloseGeneratedMembersStillWalksNestedRootShapes(t *testing.T) {
 	if !slices.Equal(store.walked, []string{"wf-4", "wf-4.inner"}) {
 		t.Fatalf("membership reads = %v, want [wf-4 wf-4.inner]", store.walked)
 	}
-	mustStatus(t, store, nestedMember.ID, "closed")
+	mustBeClosed(t, store, nestedMember.ID)
 }

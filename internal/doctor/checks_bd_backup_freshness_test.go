@@ -122,7 +122,7 @@ func TestBulkDeleteSafeSkipsSuspendedRigs(t *testing.T) {
 	// setup builds a city with an active rig "alpha" and a rig "parked" that
 	// is suspended through runtime state only (no authored suspended flag),
 	// matching how `gc rig suspend` records it today.
-	setup := func(t *testing.T, cityTS, alphaTS, parkedTS string) (string, *config.City, string, string) {
+	setup := func(t *testing.T, cityTS, alphaTS, parkedTS string) (string, *config.City) {
 		t.Helper()
 		city := t.TempDir()
 		alpha := filepath.Join(city, "rigs", "alpha")
@@ -139,33 +139,35 @@ func TestBulkDeleteSafeSkipsSuspendedRigs(t *testing.T) {
 			{Name: "alpha", Path: "rigs/alpha"},
 			{Name: "parked", Path: "rigs/parked"},
 		}}
-		return city, cfg, alpha, parked
+		return city, cfg
 	}
 
 	t.Run("stale backup on a suspended rig does not block", func(t *testing.T) {
-		city, cfg, _, _ := setup(t, fresh, fresh, stale)
+		city, cfg := setup(t, fresh, fresh, stale)
 		if safe, reason := BulkDeleteSafe(city, cfg, maxAge, now); !safe {
 			t.Fatalf("suspended rig stale: want safe=true, got safe=false, reason=%q", reason)
 		}
-		r := NewBdBackupFreshnessCheckForConfig(city, cfg, nil).Run(nil)
+		check := NewBdBackupFreshnessCheckForConfig(city, cfg, nil)
+		check.now = func() time.Time { return now }
+		r := check.Run(nil)
 		if r.Status != StatusOK {
 			t.Fatalf("doctor check: suspended rig stale: want OK, got %v: %s", r.Status, r.Message)
 		}
 	})
 
 	t.Run("stale backup on an active rig still blocks", func(t *testing.T) {
-		city, cfg, alpha, _ := setup(t, fresh, stale, stale)
+		city, cfg := setup(t, fresh, stale, stale)
 		safe, reason := BulkDeleteSafe(city, cfg, maxAge, now)
 		if safe {
 			t.Fatalf("active rig stale: want safe=false, got safe=true")
 		}
 		if !strings.Contains(reason, "alpha") || strings.Contains(reason, "parked") {
-			t.Fatalf("reason should name the active rig %q and not the suspended one, got %q", alpha, reason)
+			t.Fatalf("reason should name the active rig alpha and omit parked, got %q", reason)
 		}
 	})
 
 	t.Run("stale city scope still blocks", func(t *testing.T) {
-		city, cfg, _, _ := setup(t, stale, fresh, stale)
+		city, cfg := setup(t, stale, fresh, stale)
 		safe, reason := BulkDeleteSafe(city, cfg, maxAge, now)
 		if safe {
 			t.Fatalf("city stale: want safe=false, got safe=true")
@@ -176,7 +178,7 @@ func TestBulkDeleteSafeSkipsSuspendedRigs(t *testing.T) {
 	})
 
 	t.Run("resumed rig is checked again", func(t *testing.T) {
-		city, cfg, _, _ := setup(t, fresh, fresh, stale)
+		city, cfg := setup(t, fresh, fresh, stale)
 		resumed := false
 		st := suspensionstate.State{Rigs: map[string]suspensionstate.Override{"parked": {Suspended: &resumed}}}
 		if err := suspensionstate.Save(fsys.OSFS{}, city, st); err != nil {
