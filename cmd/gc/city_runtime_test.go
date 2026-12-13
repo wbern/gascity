@@ -9863,8 +9863,8 @@ func TestSweepClosedOrderTrackingRetentionAcrossStoresBounded_NoTimeBound(t *tes
 		cost:     time.Hour,
 		clock:    &wall,
 	}
-	deleted, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
-		[]beads.Store{store}, now, orderTrackingRetentionPolicyForConfig(nil), nil, 100)
+	deleted, _, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
+		[]beads.Store{store}, now, orderTrackingRetentionPolicyForConfig(nil), nil, 100, nil)
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}

@@ -326,7 +326,7 @@ func mustSucceed(t *testing.T, run crossRigDepsRun) {
 }
 
 // TestCrossRigDepsFirstRunUsesLookbackAndAnchorsCursorOnStoreClock pins the
-// cursor-less behaviour (the old fixed 15m window) and that the recorded
+// cursor-less behavior (the old fixed 15m window) and that the recorded
 // cursor is the newest closed_at bd returned, i.e. the store's clock, not
 // this host's: a close stamped 40m ago by a lagging store clock becomes the
 // cursor even though the host's now is later.
