@@ -2408,7 +2408,7 @@ func (cr *CityRuntime) runOrderTrackingRetentionWatchdog(cfg *config.City, now t
 	}
 	deadline := wallNow().Add(orderTrackingRetentionWatchdogPassTimeBudget)
 	expired := func() bool { return !wallNow().Before(deadline) }
-	deleted, timedOut, sweepErr := sweepClosedOrderTrackingRetentionAcrossStoresWithin(
+	deleted, timedOut, sweepErr := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
 		stores, now, policy, nil, orderTrackingRetentionWatchdogDeleteBudget, expired)
 	if err := errors.Join(storeErr, sweepErr); err != nil && cr.stderr != nil {
 		fmt.Fprintf(cr.stderr, "%s: order-tracking retention watchdog: %v\n", cr.logPrefix, err) //nolint:errcheck // best-effort stderr

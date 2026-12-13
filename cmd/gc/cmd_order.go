@@ -2127,7 +2127,7 @@ func cmdOrderSweepTrackingWithLimit(staleAfter time.Duration, includeWisps, dryR
 			confirmGateBlocked = true
 		case limit > 0:
 			var n int
-			n, retentionErr = sweepClosedOrderTrackingRetentionAcrossStoresBounded(stores, now, retentionPolicy, onlyOrders, limit)
+			n, _, retentionErr = sweepClosedOrderTrackingRetentionAcrossStoresBounded(stores, now, retentionPolicy, onlyOrders, limit, nil)
 			swept := boundedRetentionStoresSwept(len(stores), n, retentionErr)
 			retentionResult = orderTrackingRetentionSweepResult{deleted: n, storesSwept: swept}
 			result.trackingDeleted = n

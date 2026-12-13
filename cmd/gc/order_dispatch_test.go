@@ -10976,8 +10976,8 @@ func TestSweepClosedOrderTrackingRetentionAcrossStoresBounded_HonorsBudgetAcross
 	storeB := makeStore("beta")
 
 	// limit=4: budget spans both stores (3 eligible each = 6 total), stops at 4.
-	deleted, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
-		[]beads.Store{storeA, storeB}, now, policy, nil, 4)
+	deleted, _, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
+		[]beads.Store{storeA, storeB}, now, policy, nil, 4, nil)
 	if err != nil {
 		t.Fatalf("sweepClosedOrderTrackingRetentionAcrossStoresBounded: %v", err)
 	}
@@ -11007,8 +11007,8 @@ func TestSweepClosedOrderTrackingRetentionAcrossStoresBounded_ReturnsPartialCoun
 	store := beads.NewMemStoreFrom(100, seed, nil)
 
 	// limit=2, 5 eligible: returns 2 with nil error.
-	deleted, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
-		[]beads.Store{store}, now, policy, nil, 2)
+	deleted, _, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
+		[]beads.Store{store}, now, policy, nil, 2, nil)
 	if err != nil {
 		t.Fatalf("sweepClosedOrderTrackingRetentionAcrossStoresBounded: %v", err)
 	}
@@ -11038,8 +11038,8 @@ func TestSweepClosedOrderTrackingRetentionAcrossStoresBounded_DoesNotBypassRetai
 	}
 	store := beads.NewMemStoreFrom(100, seed, nil)
 
-	deleted, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
-		[]beads.Store{store}, now, policy, nil, 100)
+	deleted, _, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
+		[]beads.Store{store}, now, policy, nil, 100, nil)
 	if err != nil {
 		t.Fatalf("sweepClosedOrderTrackingRetentionAcrossStoresBounded: %v", err)
 	}
@@ -11068,8 +11068,8 @@ func TestSweepClosedOrderTrackingRetentionAcrossStoresBounded_ZeroLimitDeletesNo
 	}
 	store := beads.NewMemStoreFrom(100, seed, nil)
 
-	deleted, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
-		[]beads.Store{store}, now, policy, nil, 0)
+	deleted, _, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded(
+		[]beads.Store{store}, now, policy, nil, 0, nil)
 	if err != nil {
 		t.Fatalf("sweepClosedOrderTrackingRetentionAcrossStoresBounded: %v", err)
 	}
@@ -11986,7 +11986,7 @@ func TestSweepClosedOrderTrackingRetentionBounded_DrainsBacklogAcrossInvocations
 
 	var got []int
 	for range 4 {
-		n, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded([]beads.Store{store}, now, policy, nil, budget)
+		n, _, err := sweepClosedOrderTrackingRetentionAcrossStoresBounded([]beads.Store{store}, now, policy, nil, budget, nil)
 		if err != nil {
 			t.Fatalf("sweep: %v", err)
 		}
