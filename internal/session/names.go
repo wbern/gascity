@@ -343,13 +343,7 @@ func ensureSessionNameAvailableForSelfAndOwner(store beads.SessionStore, name, s
 	if name == "" {
 		return nil
 	}
-	all, err := ExactMetadataSessionCandidates(store, true,
-		map[string]string{"session_name": name},
-		map[string]string{"alias": name},
-		map[string]string{"agent_name": name},
-		map[string]string{"template": name},
-		map[string]string{"common_name": name},
-	)
+	all, err := sessionNameHolderCandidates(store, name)
 	if err != nil {
 		return fmt.Errorf("listing sessions: %w", err)
 	}
@@ -552,13 +546,10 @@ func isConfiguredNamedSessionRuntimeName(cfg *config.City, name, owner string) b
 // ensureSessionNameAvailableForSelf so the legacy-bypass path cannot
 // suppress rejections from live alias or identifier collisions.
 func noLiveSessionNameCollisions(store beads.SessionStore, name, selfID, selfOwner string) bool {
-	all, err := ExactMetadataSessionCandidates(store, true,
-		map[string]string{"session_name": name},
-		map[string]string{"alias": name},
-		map[string]string{"agent_name": name},
-		map[string]string{"template": name},
-		map[string]string{"common_name": name},
-	)
+	// Closed beads never block here, so one read of the open session beads
+	// replaces the five closed-inclusive per-field scans.
+	all, err := exactMetadataSessionCandidatesOneRead(store, false,
+		sessionNameIdentityFilters(name, sessionNameIdentityFields)...)
 	if err != nil {
 		return false
 	}
@@ -605,7 +596,7 @@ func ensureSessionAliasAvailable(store beads.SessionStore, cfg *config.City, ali
 			self = &info
 		}
 	}
-	all, err := ExactMetadataSessionCandidates(store, false,
+	all, err := exactMetadataSessionCandidatesOneRead(store, false,
 		map[string]string{"session_name": alias},
 		map[string]string{"alias": alias},
 		map[string]string{"agent_name": alias},

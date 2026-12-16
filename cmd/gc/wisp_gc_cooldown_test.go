@@ -91,6 +91,7 @@ func (s *orphanCountingStore) DepList(id, direction string) ([]beads.Dep, error)
 	s.proofs.Add(1)
 	return s.Store.DepList(id, direction)
 }
+
 func (s *orphanCountingStore) Delete(id string) error { s.deletes.Add(1); return s.Store.Delete(id) }
 
 type orphanTestClock struct{ nanos atomic.Int64 }

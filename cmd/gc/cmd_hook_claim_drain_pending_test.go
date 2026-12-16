@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gastownhall/gascity/internal/beads"
+	"github.com/gastownhall/gascity/internal/session"
 )
 
 // drainPendingProbe records the session ids a claim asked about and answers with
@@ -412,6 +413,57 @@ func TestHookClaimReleasesAClaimThatLandedAfterTheDrainMark(t *testing.T) {
 
 	if code != 0 {
 		t.Fatalf("code = %d, want 0 (drain acknowledged); stderr=%s", code, e.stderr.String())
+	}
+	if len(e.claimed) != 1 {
+		t.Fatalf("claim mutations = %v, want the one CAS that raced the mark", e.claimed)
+	}
+	if strings.Join(releaseCalls, ",") != "work-1" {
+		t.Errorf("released = %v, want the claim given back", releaseCalls)
+	}
+	if len(released) != 1 || released[0].Reason != hookClaimReleaseReasonDraining {
+		t.Errorf("claim_released records = %+v, want one with reason %s", released, hookClaimReleaseReasonDraining)
+	}
+	if stepStarted != 0 {
+		t.Errorf("execution.step_started emitted %d times for a claim given back before its stamp", stepStarted)
+	}
+	if !e.drainAcked {
+		t.Error("drain not acknowledged after the post-claim refusal")
+	}
+	if result := e.result(t); result.Action != "drain" || result.Reason != hookClaimReasonDrainPending {
+		t.Errorf("result = %+v, want action=drain reason=%s", result, hookClaimReasonDrainPending)
+	}
+}
+
+func TestHookClaimTokenBoundReleasesAClaimThatLandedAfterTheDrainMark(t *testing.T) {
+	e := newDrainPendingClaimEnv()
+	var drainCalls int
+	var released []hookClaimReleaseRecord
+	var releaseCalls []string
+	var stepStarted int
+	ops := e.ops()
+	ops.DrainPending = func(_ string) (bool, error) {
+		drainCalls++
+		// Pre-query fence already checked FencedSession (non-draining), so this
+		// single call is the post-CAS probe observing a drain marked mid-flight.
+		return true, nil
+	}
+	ops.Release = func(_ context.Context, _ string, _ []string, beadID, _ string) (bool, error) {
+		releaseCalls = append(releaseCalls, beadID)
+		return true, nil
+	}
+	ops.EmitClaimReleased = func(r hookClaimReleaseRecord) { released = append(released, r) }
+	ops.EmitExecutionStepStarted = func(beads.Bead, string, []string, string) { stepStarted++ }
+
+	opts := e.opts(true)
+	opts.FencedSession = &session.Info{ID: "sess-1", State: session.StateActive}
+
+	code := doHookClaim("query", "/rig", opts, ops, &e.stdout, &e.stderr)
+
+	if code != 0 {
+		t.Fatalf("code = %d, want 0 (drain acknowledged); stderr=%s", code, e.stderr.String())
+	}
+	if drainCalls != 1 {
+		t.Fatalf("DrainPending calls = %d, want 1 (pre-query skipped via FencedSession, post-CAS executed)", drainCalls)
 	}
 	if len(e.claimed) != 1 {
 		t.Fatalf("claim mutations = %v, want the one CAS that raced the mark", e.claimed)
