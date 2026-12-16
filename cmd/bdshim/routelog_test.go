@@ -130,23 +130,31 @@ func TestLogDispositionDoesNotRotateUnderCap(t *testing.T) {
 	}
 }
 
-func TestLogDispositionRecordsCallerActor(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "bdshim.jsonl")
-	t.Setenv("GC_BDSHIM_LOG", path)
-	t.Setenv("BEADS_ACTOR", "order:reaper")
+func TestRunLogsPassthroughCallerActor(t *testing.T) {
+	for _, actor := range []string{"order:retention", "rig/session"} {
+		t.Run(actor, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "bdshim.jsonl")
+			t.Setenv("GC_BDSHIM_LOG", path)
+			t.Setenv("GC_BD_REAL", fakeBd(t, dir, filepath.Join(dir, "calls.txt"), 0))
+			t.Setenv("BEADS_ACTOR", actor)
 
-	logDisposition("list", []string{"--json"}, "passthrough", 0, time.Now())
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read route log: %v", err)
-	}
-	var got routeLogLine
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("unmarshal route log: %v", err)
-	}
-	if got.Actor != "order:reaper" {
-		t.Fatalf("actor = %q, want order:reaper", got.Actor)
+			var stdout, stderr strings.Builder
+			if code := run([]string{"log", "--follow"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+				t.Fatalf("run() = %d, stderr = %q", code, stderr.String())
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read route log: %v", err)
+			}
+			var got routeLogLine
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatalf("unmarshal route log: %v", err)
+			}
+			if got.Actor != actor || got.Disposition != "passthrough" {
+				t.Fatalf("route log actor/disposition = %q/%q, want %q/passthrough", got.Actor, got.Disposition, actor)
+			}
+		})
 	}
 }
 
