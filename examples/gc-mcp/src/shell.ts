@@ -1,7 +1,8 @@
 // run_command (GC_MCP_SHELL=1, only together with GC_MCP_STEPUP_TOTP=1): one arbitrary command as the server's own user, through
 // a non-interactive /bin/sh -c, in a configured directory, with no stdin, a hard timeout that kills the command's whole process
 // group, and stdout and stderr capped together. The owner accepted this risk because the account has no sudo password.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
+import type { Readable } from "node:stream";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +12,7 @@ export const SHELL_MAX_OUTPUT_BYTES = 64 * 1024;
 export const SHELL_MAX_COMMAND = 8000;
 export const SHELL_KILL_GRACE_MS = 2000;
 export const SHELL_MAX_CONCURRENT = 2;
+export const SHELL_DRAIN_MS = 250;
 const SHELL = "/bin/sh";
 
 export interface ShellSettings { cwd: string; timeoutMs?: number; killGraceMs?: number; maxConcurrent?: number }
@@ -42,15 +44,41 @@ export class ShellRunner {
   get cwd(): string { return this.o.cwd; }
   get timeoutMs(): number { return this.o.timeoutMs ?? SHELL_TIMEOUT_MS; }
 
-  /** Runs `command`. Rejects (running nothing) when the concurrency limit is reached; otherwise resolves once the process group is gone. */
+  /**
+   * Runs `command`. Rejects (running nothing) when the concurrency limit is reached or the spawn fails. Otherwise it resolves once the shell
+   * has exited and its output is drained: at most SHELL_DRAIN_MS after the exit, so a process that escaped the group (setsid) and still holds
+   * the pipe cannot hold the call open. Whatever is left in the command's process group is killed when the shell exits.
+   */
   run(command: string): Promise<ShellResult> {
     if (this.running >= (this.o.maxConcurrent ?? SHELL_MAX_CONCURRENT)) return Promise.reject(new Error("another command is already running; try again when it finishes"));
-    this.running++;
     const t0 = Date.now();
+    let child: ChildProcessByStdio<null, Readable, Readable>;
+    try { child = spawn(SHELL, ["-c", command], { cwd: this.o.cwd, env: commandEnv(), stdio: ["ignore", "pipe", "pipe"], detached: true }); }
+    catch (e) { return Promise.reject(e); }
+    this.running++;
     return new Promise<ShellResult>((resolve, reject) => {
-      const child = spawn(SHELL, ["-c", command], { cwd: this.o.cwd, env: commandEnv(), stdio: ["ignore", "pipe", "pipe"], detached: true });
       const out: Buffer[] = [], err: Buffer[] = [];
       let used = 0, truncated = false, timedOut = false, settled = false;
+      let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+      let hard: NodeJS.Timeout | undefined, drain: NodeJS.Timeout | undefined;
+      const killGroup = (sig: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { /* already gone */ } };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killGroup("SIGTERM");
+        hard = setTimeout(() => killGroup("SIGKILL"), this.o.killGraceMs ?? SHELL_KILL_GRACE_MS);
+      }, this.timeoutMs);
+      const finish = (f: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer); clearTimeout(hard); clearTimeout(drain);
+        this.running--;
+        f();
+      };
+      const result = () => finish(() => {
+        child.stdout.destroy(); child.stderr.destroy();
+        resolve({ exitCode: timedOut ? null : exit?.code ?? null, signal: exit?.signal ?? null, timedOut, truncated, stdout: decode(out), stderr: decode(err), ms: Date.now() - t0 });
+      });
+      child.on("error", (e) => { killGroup("SIGKILL"); finish(() => reject(e)); });
       const take = (into: Buffer[]) => (chunk: Buffer) => {
         const room = SHELL_MAX_OUTPUT_BYTES - used;
         if (room <= 0) { truncated = true; return; }        // keep draining so the command never blocks on a full pipe
@@ -60,21 +88,12 @@ export class ShellRunner {
       };
       child.stdout.on("data", take(out));
       child.stderr.on("data", take(err));
-      const killGroup = (sig: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { /* already gone */ } };
-      let hard: NodeJS.Timeout | undefined;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        killGroup("SIGTERM");
-        hard = setTimeout(() => killGroup("SIGKILL"), this.o.killGraceMs ?? SHELL_KILL_GRACE_MS);
-      }, this.timeoutMs);
-      const done = (f: () => void) => { if (settled) return; settled = true; clearTimeout(timer); this.running--; f(); };
-      child.on("error", (e) => { clearTimeout(hard); done(() => reject(e)); });
-      child.on("close", (code, signal) => {
-        // The shell is gone; anything it left behind in its group goes too (a timeout kills the group even when the shell exited first).
-        if (timedOut) killGroup("SIGKILL");
-        clearTimeout(hard);
-        done(() => resolve({ exitCode: timedOut ? null : code, signal, timedOut, truncated, stdout: decode(out), stderr: decode(err), ms: Date.now() - t0 }));
+      child.on("exit", (code, signal) => {
+        exit = { code, signal };
+        killGroup("SIGKILL");                                   // the command's own group: background jobs end with it
+        drain = setTimeout(result, SHELL_DRAIN_MS);             // an escaped process may still hold the pipe
       });
+      child.on("close", () => { if (exit) result(); });
     });
   }
 }

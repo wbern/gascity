@@ -1,6 +1,7 @@
 // The run_command tool: gc:write scope, writes on (WRITES_DISABLED absent), and an active step-up unlock of the caller's
-// (client, token family). A command that ran counts as privileged activity. Every attempt is one kind:"write" audit line with
-// the full (redacted) command and the exit code; the output is never audited.
+// (client, token family). A command that ran counts as privileged activity. Every attempt is a kind:"write" audit line with the full
+// (redacted) command: a refusal is one line; a command that runs gets a "started" line before it runs and a result line (exit code)
+// after. The output is never audited.
 import { z } from "zod";
 import { clientTag, type AuditEvent } from "./audit.js";
 import { redactText } from "./redact.js";
@@ -31,6 +32,8 @@ export class ShellGate {
     const p = this.stepup.privileged(who);
     if (!p.ok) { this.stepup.noteRefused(who, "run_command"); return refuse("not_unlocked", LOCKED_TEXT); }
     if (!command.trim() || command.length > SHELL_MAX_COMMAND || command.includes("\u0000")) return refuse("bad_input", `The command must be 1 to ${SHELL_MAX_COMMAND} characters with no NUL byte.`);
+    // Recorded BEFORE it runs: a command that kills or restarts gc-mcp must still be on record.
+    log("started", true);
     let r: ShellResult;
     try { r = await this.runner.run(command); }
     catch (e) { return refuse("not_started", `The command did not start: ${this.clean((e as Error).message).slice(0, 120)}.`); }

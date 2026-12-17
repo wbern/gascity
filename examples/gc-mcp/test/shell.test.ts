@@ -102,11 +102,11 @@ describe("run_command end to end", () => {
     expect(fs.existsSync(path.join(cwd, "ran.flag"))).toBe(true);
     const lines = s.audit().filter((e) => e.kind === "write" && e.intent === "run_command");
     expect(s.audit().filter((e) => e.note === "stepup write_refused_not_unlocked" && e.intent === "run_command")).toHaveLength(1);
-    expect(lines.map((e) => e.result)).toEqual(["not_unlocked", "exit:7"]);
-    expect(lines[1]).toMatchObject({ kind: "write", command: cmd, target: "shell", ok: true });
+    expect(lines.map((e) => e.result)).toEqual(["not_unlocked", "started", "exit:7"]);
+    expect(lines[2]).toMatchObject({ kind: "write", command: cmd, target: "shell", ok: true });
     const raw = fs.readFileSync(path.join(s.dir, "audit.jsonl"), "utf8");
     expect(raw).not.toContain("SECRET-LOOKING-OUTPUT-42\\n");
-    expect(raw.split("SECRET-LOOKING-OUTPUT-42").length - 1).toBe(2);   // twice: in the two command lines, never as output
+    expect(raw.split("SECRET-LOOKING-OUTPUT-42").length - 1).toBe(3);   // in the three command lines, never as output
   });
   it("is visible only to gc:write tokens, and a ChatGPT unlock does not let Claude run commands", async () => {
     const { s, code } = await start();
@@ -166,5 +166,48 @@ describe("run_command end to end", () => {
   });
   it("cannot be configured without step-up", async () => {
     await expect(boot({ writes: { enabled: true }, shell: { cwd: tmp() } })).rejects.toThrow(/step-up/);
+  });
+});
+
+describe("second review findings", () => {
+  it("[R2-3] a command that leaves a setsid child holding the output pipe still settles, and frees its slot", async () => {
+    const dir = tmp();
+    const sh = new ShellRunner({ cwd: dir, timeoutMs: 300, killGraceMs: 200, maxConcurrent: 1 });
+    const t0 = Date.now();
+    // the shell waits until the daemon has detached (its pid file exists) so the group kill on exit cannot win the race
+    const r = await sh.run("setsid sh -c 'echo $$ > daemon.tmp; mv daemon.tmp daemon.pid; sleep 5' & while [ ! -s daemon.pid ]; do sleep 0.01; done; echo started");
+    expect(alive(Number(fs.readFileSync(path.join(dir, "daemon.pid"), "utf8")))).toBe(true);   // it escaped the group and still holds the pipe
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(r).toMatchObject({ exitCode: 0, timedOut: false, stdout: "started\n" });
+    expect((await sh.run("true")).exitCode).toBe(0);
+    const pid = Number(fs.readFileSync(path.join(dir, "daemon.pid"), "utf8"));
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  it("[R2-5] background jobs left in the command's process group are killed when it exits", async () => {
+    const dir = tmp();
+    const r = await new ShellRunner({ cwd: dir }).run("sleep 30 >/dev/null 2>&1 & echo $! > bg.pid");
+    expect(r.exitCode).toBe(0);
+    expect(await waitUntil(() => !alive(Number(fs.readFileSync(path.join(dir, "bg.pid"), "utf8"))))).toBe(true);
+  });
+  it("[R2-4] a spawn that fails does not leak the concurrency slot", async () => {
+    const dir = tmp();
+    const sh = new ShellRunner({ cwd: path.join(dir, "file-not-dir"), maxConcurrent: 1 });
+    fs.writeFileSync(path.join(dir, "file-not-dir"), "");
+    await expect(sh.run("true")).rejects.toThrow();
+    await expect(sh.run("true")).rejects.toThrow(/ENOTDIR|ENOENT|spawn/);   // not "already running"
+  });
+  it("[R2-2] the command is audited BEFORE it runs, so a command that kills the server is still on record", async () => {
+    const { s, code, cwd } = await start();
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "unlock", { code: code() });
+    let seenDuringRun: any[] = [];
+    fs.writeFileSync(path.join(cwd, "probe.sh"), "sleep 0.3\n");
+    const pending = s.call(tok, "run_command", { command: "sh probe.sh; exit 4" });
+    await new Promise((r) => setTimeout(r, 150));
+    seenDuringRun = s.audit().filter((e) => e.kind === "write" && e.intent === "run_command");
+    await pending;
+    expect(seenDuringRun.map((e) => e.result)).toEqual(["started"]);
+    expect(seenDuringRun[0]).toMatchObject({ command: "sh probe.sh; exit 4", ok: true });
+    expect(s.audit().filter((e) => e.kind === "write" && e.intent === "run_command").map((e) => e.result)).toEqual(["started", "exit:4"]);
   });
 });
