@@ -265,12 +265,14 @@ export class StepUp {
 
   /**
    * The privileged-activity gate for anything other than the write gate (the shell tool). `done()` must be called only after
-   * the call completed: that, and nothing else, resets the idle timeout.
+   * the call completed: that, and nothing else, resets the idle timeout. `alive()` is true while that same elevation is still active
+   * (a lock, the STEPUP_LOCK file, the idle timeout or the hard cap ends it; a later unlock is a different elevation).
    */
-  privileged(who: { principal?: string; fam?: string }): { ok: true; done: () => void } | { ok: false } {
+  privileged(who: { principal?: string; fam?: string }): { ok: true; done: () => void; alive: () => boolean } | { ok: false } {
     const e = this.active(who.principal, who.fam);
     if (!e) return { ok: false };
-    return { ok: true, done: () => { if (this.active(who.principal, who.fam) === e) e.lastActive = this.stamp(); } };
+    const alive = () => this.active(who.principal, who.fam) === e;
+    return { ok: true, alive, done: () => { if (alive()) e.lastActive = this.stamp(); } };
   }
 
   /** Audits a privileged call refused for want of an unlock. */

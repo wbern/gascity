@@ -331,23 +331,32 @@ grant of their own and say it before the owner does (a code is single-use). With
 active step-up unlock of the caller's grant, exactly like the write tools, and the `WRITES_DISABLED` kill switch stops it. The command runs once through a
 non-interactive `/bin/sh -c` as the user gc-mcp runs as, in `GC_MCP_SHELL_CWD` (an existing absolute directory; default the home directory), with stdin
 from `/dev/null`, the server's environment minus every `GC_MCP_*` variable, a 120-second timeout that sends SIGTERM and then SIGKILL (after 2 seconds) to the
-command's whole process group, and stdout and stderr capped together at 64 KB (the rest is read and dropped). When the shell exits, anything left in
-its process group is killed, and the call returns at most 250 ms later even if an escaped process still holds the output (the reply is then marked
-truncated, since more output may have followed). At most two commands run at once; a third is refused (`busy`) before anything is recorded as started. A command
-that ran (any exit code, or a timeout) counts as privileged activity and resets the idle timer; a refused one does not.
+command's whole process group and to every descendant (found by walking `ps -A -o pid=,ppid=,pgid=` from the shell, plus every process group a
+descendant leads, repeated until nothing new turns up), and stdout and stderr capped together at 64 KB (the rest is read and dropped). When the shell exits,
+anything left in its process group is killed, and so are its own background jobs and the groups they lead (an `EXIT` trap placed before the command, which
+catches `set -m` jobs); the call returns at most 250 ms later even if an escaped process still holds the output (the reply is then marked
+truncated, since more output may have followed). At most two commands run at once; a third is refused (`busy`) before anything is recorded as started.
+**The unlock bounds a running command too:** every second (`watchMs`) the command checks that the unlock it started under is still the active one;
+when `lock_now`, the `STEPUP_LOCK` file, the idle timeout or the hard cap ends it, the command is stopped exactly like a timeout and reported as
+`stopped: "unlock_ended"`. The idle timer keeps running while a command runs. Only a command that exited by itself (any exit code) counts as privileged
+activity and resets the idle timer; a timeout, a signal, a stop or a refusal does not.
 
 **What comes back** is the exit code and the output, redacted on a best-effort basis (the general secret patterns plus the TOTP secret itself in base32);
 a secret printed in another form (base64, split across lines) is not caught.
 
-**Audit:** `kind: "write"` lines with `intent: "run_command"`, `target: "shell"`, the full `command` (redacted, never clipped) and `result`. A command
-that runs gets a `started` line BEFORE it runs (so a command that kills gc-mcp is still on record) and a result line after (`exit:<n>`, `timeout`,
-`signal:<name>`, `not_started`); a refusal is one line (`no_write_scope`, `writes_disabled`, `not_unlocked`, `bad_input`, `busy`).
+**Audit:** `kind: "write"` lines with `intent: "run_command"`, `target: "shell"`, `command_sha256` (of the redacted command), `length` and `result`. A command
+that runs gets a `started` line BEFORE it runs, with the full `command` (redacted; so a command that kills gc-mcp is still on record), and a result line after
+(`exit:<n>`, `timeout`, `signal:<name>`, `stopped:unlock_ended`, `not_started`); a refusal is one line (`no_write_scope`, `writes_disabled`, `not_unlocked`,
+`bad_input`, `busy`). Result and refusal lines hold only the first 120 characters of the redacted command: a locked token sending 8000-character
+commands cannot rotate the audit history out (a refusal line is a few hundred bytes). Match a clipped line to its `started` line by `command_sha256`.
 The output is never audited. A refusal for want of an unlock also writes the step-up line `write_refused_not_unlocked`.
 
 **Residual risk, plainly.** While unlocked, run_command is the owner's account: it can read the TOTP secret file and the OAuth state, read gc-mcp's own
-environment (the owner hash) from the process table, so removing `GC_MCP_*` from the command's environment is hygiene, not a boundary, start processes that
-escape the process group (`setsid`, `launchctl`) and outlive the timeout, and change anything the user can. A command still running when gc-mcp
-restarts is not killed. The owner accepted this because the
+environment (the owner hash) from the process table, so removing `GC_MCP_*` from the command's environment is hygiene, not a boundary, and change
+anything the user can. **What still escapes the kill:** a process that daemonises itself (`setsid`, a double fork whose middle process has exited, or
+`launchctl` / `systemd-run`), which leaves the command's tree and is reparented to launchd or init; a command that replaces the `EXIT` trap or `exec`s;
+and a job put in its own process group by a child program that had already exited before the walk (for example `bash -c 'set -m; sleep 99 &'` run as a
+command on a host whose `/bin/sh` is not bash). The same user can always do that. A command still running when gc-mcp restarts is not killed. The owner accepted this because the
 account has no sudo password; the bounds are the unlock (30 minutes idle, 4 hours at most), the audit line, and `lock_now` / `STEPUP_LOCK` / `WRITES_DISABLED`.
 
 ## Simple connect: dynamic client registration (optional, OFF by default)

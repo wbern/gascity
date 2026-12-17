@@ -22,7 +22,8 @@ export interface AuditEvent {
   target?: string;   // whom a write reaches: session id, mail recipient, sling target (rig-qualified), "mail:<id>"
   rig?: string;
   ref?: string;      // the mail message or bead the write acts on
-  command?: string;  // run_command: the full command (redacted, never clipped; at most 8000 characters). Its output is never audited
+  command?: string;  // run_command: the redacted command, in full (at most 8000 characters) only on its "started" line, else clipped. Its output is never audited
+  command_sha256?: string;  // run_command: sha256 of the redacted command, to match a clipped line to its "started" line
 }
 
 /** A stable, non-secret tag for an OAuth client id: the first 8 hex characters of its SHA-256 (the same tag the tool lines use). */

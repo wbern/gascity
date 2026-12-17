@@ -1,9 +1,12 @@
 // run_command (gcw-c4rbn S2): an arbitrary shell command as the server's user, only behind an active step-up unlock.
 import { describe, it, expect, afterEach, afterAll } from "vitest";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ShellRunner, shellFromEnv, SHELL_TIMEOUT_MS, SHELL_MAX_OUTPUT_BYTES } from "../src/shell.js";
+import { ShellRunner, shellFromEnv, descendants, groupsToKill, SHELL_TIMEOUT_MS, SHELL_MAX_OUTPUT_BYTES } from "../src/shell.js";
+import { SHELL_AUDIT_CLIP } from "../src/shell-tools.js";
+import { redactText } from "../src/redact.js";
 import { base32Encode, totp, LOCKED_TEXT } from "../src/stepup.js";
 import { boot, CB, CLAUDE, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
@@ -239,5 +242,167 @@ describe("third review findings", () => {
     await slow;
     const lines = s.audit().filter((e) => e.kind === "write" && e.intent === "run_command");
     expect(lines.filter((e) => e.command === "echo second").map((e) => e.result)).toEqual(["busy"]);
+  });
+});
+
+// ---------------------------------------------------------------- independent review of #307/#308 (gcw-o89l6)
+describe("independent review findings (gcw-o89l6)", () => {
+  const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+  const shellLines = () => s!.audit().filter((e) => e.kind === "write" && e.intent === "run_command");
+  const pidIn = (dir: string, f: string) => waitUntil(() => fs.existsSync(path.join(dir, f)) && fs.readFileSync(path.join(dir, f), "utf8").trim() !== "");
+  const pidOf = (dir: string, f: string) => Number(fs.readFileSync(path.join(dir, f), "utf8"));
+  const BASH = fs.existsSync("/bin/bash") ? "/bin/bash" : "/usr/bin/bash";
+  // a program that puts a child in its own process group and stays alive: the walk must reach the job through its parent
+  const NESTED_JOB = `${BASH} -c 'set -m; sleep 30 >/dev/null 2>&1 & echo $! > job.pid; wait'`;
+
+  it("[O-1] a refused command is audited as a clipped prefix plus a sha256, so refusals cannot flush the audit history", async () => {
+    const { s, code } = await start();
+    const read = (await s.login(CLAUDE, CB, "gc:read")).token.access_token;
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    const cmd = "echo " + "A".repeat(6000) + "\u0001".repeat(1500);
+    await s.call(tok, "run_command", { command: cmd });                       // not_unlocked
+    await s.rpc(read, "tools/call", { name: "run_command", arguments: { command: cmd } });   // not listed for read-only; must not log in full either
+    const before = fs.statSync(path.join(s.dir, "audit.jsonl")).size;
+    for (let i = 0; i < 20; i++) await s.call(tok, "run_command", { command: cmd });
+    expect((fs.statSync(path.join(s.dir, "audit.jsonl")).size - before) / 20).toBeLessThan(2000);   // was ~16 KB per refusal
+    const refused = shellLines().filter((e) => e.result === "not_unlocked");
+    expect(refused.length).toBeGreaterThanOrEqual(21);
+    for (const e of refused) {
+      expect(e.command.length).toBeLessThanOrEqual(SHELL_AUDIT_CLIP);
+      expect(e).toMatchObject({ command: redactText(cmd).slice(0, SHELL_AUDIT_CLIP), command_sha256: sha(redactText(cmd)), length: cmd.length });
+    }
+  });
+  it("[O-1] only the 'started' line holds the full command; the result line is clipped with the same sha256", async () => {
+    const { s, code } = await start();
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "unlock", { code: code() });
+    const cmd = `: ${"x".repeat(500)}; exit 2`;
+    await s.call(tok, "run_command", { command: cmd });
+    const [started, done] = shellLines();
+    expect(started).toMatchObject({ result: "started", command: redactText(cmd), command_sha256: sha(redactText(cmd)) });
+    expect(done).toMatchObject({ result: "exit:2", command: redactText(cmd).slice(0, SHELL_AUDIT_CLIP), command_sha256: sha(redactText(cmd)) });
+  });
+  it("[O-1] the sha256 is of the REDACTED command, so the audit never holds a digest of a secret", async () => {
+    const { s } = await start();
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    const cmd = "curl -H 'Authorization: Bearer ghp_0123456789abcdefghijklmnopqrstuvwxyzAB' https://example.invalid";
+    await s.call(tok, "run_command", { command: cmd });
+    const e = shellLines()[0];
+    expect(e.command_sha256).not.toBe(sha(cmd));
+    expect(JSON.stringify(e)).not.toContain("ghp_0123456789abcdefghijklmnopqrstuvwxyzAB");
+  });
+
+  it("[O-2] lock_now stops a command that is already running, with the timeout's kill, and says why", async () => {
+    const { s, code, cwd } = await start(undefined, { watchMs: 20 });
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "unlock", { code: code() });
+    const t0 = Date.now();
+    const pending = s.call(tok, "run_command", { command: "echo $$ > me.pid; sleep 30" });
+    expect(await pidIn(cwd, "me.pid")).toBe(true);
+    await s.call(tok, "lock_now", {});
+    const r = await pending;
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(r.structuredContent).toMatchObject({ ran: true, exit_code: null, timed_out: false, stopped: "unlock_ended" });
+    expect(text(r)).toMatch(/stopped because the unlock ended/);
+    expect(await waitUntil(() => !alive(pidOf(cwd, "me.pid")))).toBe(true);
+    expect(shellLines().at(-1).result).toBe("stopped:unlock_ended");
+  });
+  it("[O-2] the hard cap ending mid-command (fake clock) stops it", async () => {
+    const { s, code, cwd, adv } = await start(undefined, { watchMs: 20 });
+    let t = (await s.login(CLAUDE, CB, "gc:read gc:write")).token;
+    await s.call(t.access_token, "unlock", { code: code() });
+    for (let i = 1; i <= 9; i++) {                                             // busy (idle never ends), refreshing as the 1-hour token runs out
+      adv(25 * MIN);
+      if (i % 2 === 0) t = await s.refresh(CLAUDE, t.refresh_token);
+      expect((await s.call(t.access_token, "run_command", { command: "true" })).structuredContent.ran).toBe(true);
+    }
+    const tok = t.access_token;
+    const pending = s.call(tok, "run_command", { command: "echo $$ > me.pid; sleep 30" });
+    expect(await pidIn(cwd, "me.pid")).toBe(true);
+    adv(16 * MIN);                                                             // 4h01m after the unlock
+    const r = await pending;
+    expect(r.structuredContent).toMatchObject({ ran: true, stopped: "unlock_ended" });
+    expect(await waitUntil(() => !alive(pidOf(cwd, "me.pid")))).toBe(true);
+    expect(s.audit().some((e) => e.note === "stepup expired_hard")).toBe(true);
+  });
+  it("[O-2] idle expiry and the STEPUP_LOCK control file stop it too", async () => {
+    const { s, code, cwd, adv } = await start(undefined, { watchMs: 20 });
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "unlock", { code: code() });
+    const idle = s.call(tok, "run_command", { command: "echo $$ > idle.pid; sleep 30" });
+    expect(await pidIn(cwd, "idle.pid")).toBe(true);
+    adv(31 * MIN);
+    expect((await idle).structuredContent).toMatchObject({ stopped: "unlock_ended" });
+    expect(s.audit().some((e) => e.note === "stepup expired_idle")).toBe(true);
+    adv(30_000);
+    await s.call(tok, "unlock", { code: code() });
+    const file = s.call(tok, "run_command", { command: "echo $$ > file.pid; sleep 30" });
+    expect(await pidIn(cwd, "file.pid")).toBe(true);
+    fs.writeFileSync(path.join(s.dir, "STEPUP_LOCK"), "");
+    expect((await file).structuredContent).toMatchObject({ stopped: "unlock_ended" });
+    expect(await waitUntil(() => !alive(pidOf(cwd, "file.pid")))).toBe(true);
+  });
+  it("[O-2] another grant's unlock ending does not stop this grant's command", async () => {
+    const { s, code, cwd } = await start(undefined, { watchMs: 20 });
+    const claude = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(claude, "unlock", { code: code() });
+    const r = await s.call(claude, "run_command", { command: "sleep 0.3; echo $$ > ok.pid; exit 5" });
+    expect(r.structuredContent).toMatchObject({ ran: true, exit_code: 5 });
+    expect(r.structuredContent.stopped).toBeUndefined();
+    expect(fs.existsSync(path.join(cwd, "ok.pid"))).toBe(true);
+  });
+
+  it("[O-3] descendants: children by parent, then whole process groups they lead, never this server or its group", () => {
+    const self = process.pid, mine = 99;
+    const rows = [
+      { pid: self, ppid: 1, pgid: mine },
+      { pid: 100, ppid: self, pgid: 100 },      // the shell (detached: its own group)
+      { pid: 101, ppid: 100, pgid: 100 },       // a plain child
+      { pid: 200, ppid: 100, pgid: 200 },       // set -m job: its own group
+      { pid: 201, ppid: 200, pgid: 200 },
+      { pid: 300, ppid: 1, pgid: 200 },         // reparented, still in the job's group
+      { pid: 400, ppid: 1, pgid: 400 },         // unrelated
+      { pid: 500, ppid: 100, pgid: mine },      // claims the server's group: the pid is killed, the group never
+    ];
+    expect([...descendants([100], rows)].sort((a, b) => a - b)).toEqual([101, 200, 201, 300, 500]);
+    expect(groupsToKill(descendants([100], rows), rows, mine)).toEqual([200]);
+  });
+  // macOS's /bin/sh is bash, which honours set -m without a terminal (Linux's dash refuses it): bash stands in for it here.
+  it("[O-3] a job in its own process group (set -m) does not outlive a command that exits at once (the reviewer's reproduction)", async () => {
+    const dir = tmp();
+    const r = await new ShellRunner({ cwd: dir, shell: BASH }).run("set -m; sleep 30 >/dev/null 2>&1 & echo $! > job.pid; echo started");
+    expect(r).toMatchObject({ exitCode: 0, stdout: "started\n" });
+    expect(await waitUntil(() => !alive(pidOf(dir, "job.pid")))).toBe(true);
+  });
+  it("[O-3] ... nor a timeout, and the exit code and output of the command are unchanged by the cleanup", async () => {
+    const dir = tmp();
+    const r = await new ShellRunner({ cwd: dir, timeoutMs: 400, killGraceMs: 200 }).run(NESTED_JOB);
+    expect(r.timedOut).toBe(true);
+    expect(await waitUntil(() => !alive(pidOf(dir, "job.pid")))).toBe(true);
+    const plain = await new ShellRunner({ cwd: dir }).run("echo hi; exit 9");
+    expect(plain).toMatchObject({ exitCode: 9, stdout: "hi\n", stderr: "" });
+  });
+  it("[O-3] ... nor a lock", async () => {
+    const { s, code, cwd } = await start(undefined, { watchMs: 20 });
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "unlock", { code: code() });
+    const pending = s.call(tok, "run_command", { command: NESTED_JOB });
+    expect(await pidIn(cwd, "job.pid")).toBe(true);
+    await s.call(tok, "lock_now", {});
+    await pending;
+    expect(await waitUntil(() => !alive(pidOf(cwd, "job.pid")))).toBe(true);
+  });
+
+  it("[O-4] a timed-out or signalled command does not reset the idle timeout; one that exited by itself does", async () => {
+    const { s, code, adv } = await start(undefined, { timeoutMs: 300 });
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "unlock", { code: code() });
+    adv(20 * MIN);
+    expect((await s.call(tok, "run_command", { command: "sleep 10" })).structuredContent.timed_out).toBe(true);
+    expect((await s.call(tok, "unlock_status", {})).structuredContent.idle_remaining_s).toBe(600);
+    expect((await s.call(tok, "run_command", { command: "kill -9 $$" })).structuredContent).toMatchObject({ exit_code: null, signal: "SIGKILL" });
+    expect((await s.call(tok, "unlock_status", {})).structuredContent.idle_remaining_s).toBe(600);
+    expect((await s.call(tok, "run_command", { command: "exit 3" })).structuredContent.exit_code).toBe(3);
+    expect((await s.call(tok, "unlock_status", {})).structuredContent.idle_remaining_s).toBe(1800);
   });
 });
