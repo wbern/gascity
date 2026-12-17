@@ -38,6 +38,6 @@ export const GUIDE_SOURCES = {
   "agents": {
     "repository": "wbern/gascity",
     "path": "internal/api/openapi.json",
-    "sha256": "a5c23b4c6db59219da82dd6aea46bafde20788fec20b20461b8f380965a734e0"
+    "sha256": "9e76b12e7fbd4946b893682966884675b7d086f4e1acde73da82e38f30dd5528"
   }
 } as const;
