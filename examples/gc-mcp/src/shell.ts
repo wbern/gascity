@@ -43,6 +43,8 @@ export class ShellRunner {
   constructor(private o: ShellSettings) {}
   get cwd(): string { return this.o.cwd; }
   get timeoutMs(): number { return this.o.timeoutMs ?? SHELL_TIMEOUT_MS; }
+  /** True while the concurrency limit is reached: a run() now would be refused. */
+  get full(): boolean { return this.running >= (this.o.maxConcurrent ?? SHELL_MAX_CONCURRENT); }
 
   /**
    * Runs `command`. Rejects (running nothing) when the concurrency limit is reached or the spawn fails. Otherwise it resolves once the shell
@@ -50,7 +52,7 @@ export class ShellRunner {
    * the pipe cannot hold the call open. Whatever is left in the command's process group is killed when the shell exits.
    */
   run(command: string): Promise<ShellResult> {
-    if (this.running >= (this.o.maxConcurrent ?? SHELL_MAX_CONCURRENT)) return Promise.reject(new Error("another command is already running; try again when it finishes"));
+    if (this.full) return Promise.reject(new Error("another command is already running; try again when it finishes"));
     const t0 = Date.now();
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try { child = spawn(SHELL, ["-c", command], { cwd: this.o.cwd, env: commandEnv(), stdio: ["ignore", "pipe", "pipe"], detached: true }); }
@@ -74,8 +76,10 @@ export class ShellRunner {
         this.running--;
         f();
       };
-      const result = () => finish(() => {
-        child.stdout.destroy(); child.stderr.destroy();
+      // early: the drain deadline, not end of output, settled the call, so output may be missing: it is flagged as truncated.
+      const result = (early: boolean) => finish(() => {
+        if (early) truncated = true;
+        child.stdout?.destroy(); child.stderr?.destroy();
         resolve({ exitCode: timedOut ? null : exit?.code ?? null, signal: exit?.signal ?? null, timedOut, truncated, stdout: decode(out), stderr: decode(err), ms: Date.now() - t0 });
       });
       child.on("error", (e) => { killGroup("SIGKILL"); finish(() => reject(e)); });
@@ -86,14 +90,16 @@ export class ShellRunner {
         if (part.length < chunk.length) truncated = true;
         into.push(part); used += part.length;
       };
-      child.stdout.on("data", take(out));
-      child.stderr.on("data", take(err));
+      // null only when the spawn already failed (EMFILE); the 'error' event then rejects with the real cause.
+      child.stdout?.on("data", take(out));
+      child.stderr?.on("data", take(err));
       child.on("exit", (code, signal) => {
         exit = { code, signal };
+        clearTimeout(timer); clearTimeout(hard);                // it exited on its own: a timeout can no longer apply
         killGroup("SIGKILL");                                   // the command's own group: background jobs end with it
-        drain = setTimeout(result, SHELL_DRAIN_MS);             // an escaped process may still hold the pipe
+        drain = setTimeout(() => result(true), SHELL_DRAIN_MS); // an escaped process may still hold the pipe
       });
-      child.on("close", () => { if (exit) result(); });
+      child.on("close", () => { if (exit) result(false); });
     });
   }
 }

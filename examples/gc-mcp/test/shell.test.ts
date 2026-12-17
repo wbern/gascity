@@ -211,3 +211,33 @@ describe("second review findings", () => {
     expect(s.audit().filter((e) => e.kind === "write" && e.intent === "run_command").map((e) => e.result)).toEqual(["started", "exit:4"]);
   });
 });
+
+describe("third review findings", () => {
+  it("[R3-1] a command that exits just before the timeout, with an escaped child holding the pipe, is reported by its exit code, not as a timeout", async () => {
+    const dir = tmp();
+    const r = await new ShellRunner({ cwd: dir, timeoutMs: 400 }).run("setsid sh -c 'echo $$ > d.tmp; mv d.tmp d.pid; sleep 3' & while [ ! -s d.pid ]; do sleep 0.01; done; sleep 0.3; exit 0");
+    expect(r).toMatchObject({ timedOut: false, exitCode: 0 });
+    const pid = Number(fs.readFileSync(path.join(dir, "d.pid"), "utf8")); if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  it("[R3-3] output cut short by the drain deadline is flagged as truncated, never silently incomplete", async () => {
+    const dir = tmp();
+    const r = await new ShellRunner({ cwd: dir }).run("setsid sh -c 'echo $$ > d.tmp; mv d.tmp d.pid; sleep 3; echo late' & while [ ! -s d.pid ]; do sleep 0.01; done; echo early");
+    expect(r.stdout).toBe("early\n");
+    expect(r.truncated).toBe(true);
+    const pid = Number(fs.readFileSync(path.join(dir, "d.pid"), "utf8")); if (alive(pid)) process.kill(pid, "SIGKILL");
+    const plain = await new ShellRunner({ cwd: dir }).run("echo done");
+    expect(plain.truncated).toBe(false);
+  });
+  it("[R3-5] at the concurrency limit nothing is recorded as started", async () => {
+    const { s, code } = await start(undefined, { maxConcurrent: 1 });
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "unlock", { code: code() });
+    const slow = s.call(tok, "run_command", { command: "sleep 0.4" });
+    await new Promise((r) => setTimeout(r, 100));
+    const busy = await s.call(tok, "run_command", { command: "echo second" });
+    expect(busy.structuredContent).toMatchObject({ ran: false, reason: "busy" });
+    await slow;
+    const lines = s.audit().filter((e) => e.kind === "write" && e.intent === "run_command");
+    expect(lines.filter((e) => e.command === "echo second").map((e) => e.result)).toEqual(["busy"]);
+  });
+});

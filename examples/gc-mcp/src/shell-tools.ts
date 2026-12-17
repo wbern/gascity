@@ -32,6 +32,7 @@ export class ShellGate {
     const p = this.stepup.privileged(who);
     if (!p.ok) { this.stepup.noteRefused(who, "run_command"); return refuse("not_unlocked", LOCKED_TEXT); }
     if (!command.trim() || command.length > SHELL_MAX_COMMAND || command.includes("\u0000")) return refuse("bad_input", `The command must be 1 to ${SHELL_MAX_COMMAND} characters with no NUL byte.`);
+    if (this.runner.full) return refuse("busy", "Another command is still running. Try again when it finishes.");
     // Recorded BEFORE it runs: a command that kills or restarts gc-mcp must still be on record.
     log("started", true);
     let r: ShellResult;
