@@ -11,6 +11,7 @@ import { validateExtraRedirects } from "./dcr.js";
 import { resolveCity } from "./city.js";
 import { resolveNetwork, resolveMcpPath, resolveIssuerPath, resolvePort } from "./netconfig.js";
 import { stepUpFromEnv, LOCK_FILE } from "./stepup.js";
+import { shellFromEnv } from "./shell.js";
 
 let port: number;
 try { port = resolvePort(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -94,6 +95,10 @@ if (process.env.GC_MCP_WRITES_ENABLED === "1") {
 // GC_MCP_STEPUP_MAX_SECONDS (default 14400) after the unlock. The elevation is memory only; touching STEPUP_LOCK in the state dir locks all.
 let stepup: ReturnType<typeof stepUpFromEnv>;
 try { stepup = stepUpFromEnv(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+// run_command: OFF unless GC_MCP_SHELL=1, which needs GC_MCP_STEPUP_TOTP=1. Runs as this process's user in GC_MCP_SHELL_CWD (default: home).
+let shell: ReturnType<typeof shellFromEnv>;
+try { shell = shellFromEnv(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+if (shell) console.error(`gc-mcp: SHELL ON (run_command as ${os.userInfo().username} in ${shell.cwd}; needs an unlock)`);
 if (stepup) console.error(`gc-mcp: STEP-UP ON (spoken TOTP; idle ${stepup.idleMs / 1000}s, hard ${stepup.maxMs / 1000}s). Lock all: ${path.join(stateDir, LOCK_FILE)}`);
 
 // What an omitted `session` means (voice: nobody says session ids). Empty = no default: tools then ask "which session?".
@@ -152,6 +157,7 @@ const { app } = createApp({
   readDeny,
   writes,
   stepup,
+  shell,
   allowDcr: process.env.GC_MCP_ALLOW_DCR === "1",
   dcr,
   stateFile: path.join(stateDir, "oauth-state.json"),

@@ -52,9 +52,22 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/must be at most GC_MCP_STEPUP_MAX_SECONDS/);
   });
+  it("refuses GC_MCP_SHELL=1 without step-up, and a bad shell directory", () => {
+    const r = startMain({ GC_MCP_WRITES_ENABLED: "1", GC_MCP_SHELL: "1" });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/GC_MCP_SHELL=1 needs GC_MCP_STEPUP_TOTP=1/);
+    const bad = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600), GC_MCP_SHELL: "1", GC_MCP_SHELL_CWD: "/nonexistent-gc-mcp-dir" });
+    expect(bad.code).toBe(2);
+    expect(bad.err).toMatch(/GC_MCP_SHELL_CWD .* is not an existing directory/);
+  });
+  it("with shell and step-up on, announces both", () => {
+    const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600), GC_MCP_SHELL: "1", GC_MCP_SHELL_CWD: tmp() });
+    expect(r.err).toMatch(/SHELL ON \(run_command as \S+ in \/.*; needs an unlock\)/);
+    expect(r.err).toMatch(/STEP-UP ON/);
+  });
   it("with step-up unset, gets past configuration exactly as before (it fails only on the unreachable supervisor)", () => {
     const r = startMain({ GC_MCP_WRITES_ENABLED: "1" });
-    expect(r.err).not.toMatch(/STEP-UP|STEPUP|TOTP/);
+    expect(r.err).not.toMatch(/STEP-UP|STEPUP|TOTP|SHELL/);
     expect(r.err).toMatch(/WRITES ENABLED/);
   });
   it("with valid settings, announces step-up and the lock file (and never the secret)", () => {

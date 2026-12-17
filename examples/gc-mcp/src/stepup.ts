@@ -273,11 +273,16 @@ export class StepUp {
     return { ok: true, done: () => { if (this.active(who.principal, who.fam) === e) e.lastActive = this.stamp(); } };
   }
 
+  /** Audits a privileged call refused for want of an unlock. */
+  noteRefused(who: { client: string; principal?: string }, intent: string) {
+    this.emit("write_refused_not_unlocked", false, { app: who.client, principal: who.principal ?? who.client }, { intent });
+  }
+
   /** WriteConfig.confirm: refuses every write without an active elevation; a write that was sent resets the idle timeout. */
   readonly confirm = async (ctx: ConfirmCtx): Promise<Confirmation> => {
     const p = this.privileged(ctx);
     if (p.ok) return { allow: true, onSent: p.done };
-    this.emit("write_refused_not_unlocked", false, { app: ctx.client, principal: ctx.principal ?? ctx.client }, { intent: ctx.kind });
+    this.noteRefused(ctx, ctx.kind);
     return { allow: false, code: "not_unlocked", say: LOCKED_TEXT };
   };
 }
