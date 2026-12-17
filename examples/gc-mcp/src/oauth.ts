@@ -420,7 +420,8 @@ ${scopes.includes(WRITE_SCOPE)
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const rec = this.access.get(sha(token));
     if (!rec || rec.exp < this.now()) throw new InvalidTokenError("invalid or expired token");
-    return { token, clientId: rec.clientId, scopes: rec.scopes, expiresAt: Math.floor(rec.exp / 1000), resource: this.o.resource };
+    // extra.fam: the token family (one per grant, kept across refreshes). The step-up elevation is bound to (clientId, fam).
+    return { token, clientId: rec.clientId, scopes: rec.scopes, expiresAt: Math.floor(rec.exp / 1000), resource: this.o.resource, extra: { fam: rec.fam } };
   }
 
   async revokeToken(client: OAuthClientInformationFull, req: { token: string }): Promise<void> {

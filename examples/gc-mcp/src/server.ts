@@ -16,10 +16,10 @@ export function createMcpServer(deps: Deps, onCall?: (c: CallInfo) => void, who?
         try {
           const r = await t.handler(args ?? {});
           // write tools audit themselves (redacted preview, outcome); their arguments never go through the generic line
-          onCall?.({ tool: t.name, args: t.isWrite ? undefined : args, ok: true, ms: Date.now() - t0, chars: r.text.length });
+          onCall?.({ tool: t.name, args: t.isWrite || t.secretArgs ? undefined : args, ok: true, ms: Date.now() - t0, chars: r.text.length });
           return { content: [{ type: "text" as const, text: r.text }], structuredContent: r.structured };
         } catch (e) {
-          onCall?.({ tool: t.name, args: t.isWrite ? undefined : args, ok: false, ms: Date.now() - t0, chars: 0 });
+          onCall?.({ tool: t.name, args: t.isWrite || t.secretArgs ? undefined : args, ok: false, ms: Date.now() - t0, chars: 0 });
           throw e;
         }
       },

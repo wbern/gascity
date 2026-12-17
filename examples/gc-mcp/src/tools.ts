@@ -10,6 +10,8 @@ import { buildVoiceTools } from "./voice.js";
 import { buildBriefingTools } from "./briefing.js";
 import { readVerdict } from "./access.js";
 import { INTENTS, MAX_WRITE_TEXT, WRITE_SCOPE, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
+import { buildStepUpTools } from "./stepup-tools.js";
+import type { StepUp } from "./stepup.js";
 
 export interface ToolDef {
   name: string;
@@ -18,8 +20,10 @@ export interface ToolDef {
   inputShape: z.ZodRawShape;
   // Read tools say readOnlyHint. Write tools deliberately OMIT it (the MCP default is "not read-only") and say destructiveHint, so clients treat them as
   // writes and may ask the person first; openWorldHint marks the writes whose text reaches an autonomous agent that can act outside Gas City.
-  annotations: { readOnlyHint: true; destructiveHint: false; openWorldHint: false } | { destructiveHint: true; openWorldHint: boolean; idempotentHint: boolean };
+  annotations: { readOnlyHint: true; destructiveHint: false; openWorldHint: false } | { destructiveHint: true; openWorldHint: boolean; idempotentHint: boolean }
+    | { destructiveHint: false; openWorldHint: false; idempotentHint: boolean };   // changes this server's own state only (unlock, lock_now)
   isWrite?: true;
+  secretArgs?: true;   // the arguments are never written to the audit log (unlock's code)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   handler: (args: any) => Promise<ToolResult>;
 }
@@ -34,6 +38,7 @@ export interface Deps {
   markers?: SendMarkers;        // when each client last sent to each session, so wait_for_reply knows "since when"
   briefings?: Map<string, number>;   // per client: when it last asked for a briefing (in memory; a restart forgets it, which only widens the next window)
   clock?: Clock;                // tests inject a fake clock; production uses Date.now and setTimeout
+  stepup?: StepUp;              // GC_MCP_STEPUP_TOTP=1: writes need a spoken-TOTP unlock; adds unlock, lock_now and unlock_status for gc:write tokens
 }
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
@@ -228,5 +233,5 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
   }
-  return [...reads, ...writeTools];
+  return [...reads, ...writeTools, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])];
 }

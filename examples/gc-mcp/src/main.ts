@@ -10,6 +10,7 @@ import { DEFAULT_WRITE_DENY, validatePatterns, type WriteConfig } from "./writes
 import { validateExtraRedirects } from "./dcr.js";
 import { resolveCity } from "./city.js";
 import { resolveNetwork, resolveMcpPath, resolveIssuerPath } from "./netconfig.js";
+import { stepUpFromEnv, LOCK_FILE } from "./stepup.js";
 
 const port = Number(process.env.GC_MCP_PORT ?? 47811);
 const ownerHash = process.env.GC_MCP_OWNER_HASH;
@@ -87,6 +88,13 @@ if (process.env.GC_MCP_WRITES_ENABLED === "1") {
   console.error(`gc-mcp: WRITES ENABLED (send_to_session, respond_to_session${writes.domainWrites ? ", mail_send, mail_reply, mail_mark_read, bead_create, bead_sling" : "; mail and bead writes OFF (GC_MCP_DOMAIN_WRITES=0)"}; scope gc:write; provenance label ${writes.provenance ? "ON" : "off"}). Kill switch: ${path.join(stateDir, "WRITES_DISABLED")}`);
 }
 
+// Spoken-TOTP step-up: OFF unless GC_MCP_STEPUP_TOTP=1 (needs writes on and GC_MCP_TOTP_SECRET_FILE, a 0600 base32 file). With it on, every
+// write tool needs an unlock of the caller's (client, token family): GC_MCP_STEPUP_IDLE_SECONDS (default 1800) without a change, at most
+// GC_MCP_STEPUP_MAX_SECONDS (default 14400) after the unlock. The elevation is memory only; touching STEPUP_LOCK in the state dir locks all.
+let stepup: ReturnType<typeof stepUpFromEnv>;
+try { stepup = stepUpFromEnv(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+if (stepup) console.error(`gc-mcp: STEP-UP ON (spoken TOTP; idle ${stepup.idleMs / 1000}s, hard ${stepup.maxMs / 1000}s). Lock all: ${path.join(stateDir, LOCK_FILE)}`);
+
 // What an omitted `session` means (voice: nobody says session ids). Empty = no default: tools then ask "which session?".
 const defaultSession = (process.env.GC_MCP_DEFAULT_SESSION ?? "").trim() || undefined;
 if (defaultSession && !/^[A-Za-z0-9][A-Za-z0-9._:/ -]{0,127}$/.test(defaultSession)) { console.error("gc-mcp: GC_MCP_DEFAULT_SESSION must be a plain session name"); process.exit(2); }
@@ -142,6 +150,7 @@ const { app } = createApp({
   chatgpt,
   readDeny,
   writes,
+  stepup,
   allowDcr: process.env.GC_MCP_ALLOW_DCR === "1",
   dcr,
   stateFile: path.join(stateDir, "oauth-state.json"),

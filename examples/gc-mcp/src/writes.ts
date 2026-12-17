@@ -40,11 +40,13 @@ export function validatePatterns(list: string[], what: string): string[] {
   return list;
 }
 
-export interface ConfirmCtx { client: string; session: string; kind: "submit" | "respond" | DomainOp; intent?: string; length: number }
-export interface Confirmation { allow: boolean; reason?: string }
+/** principal (the OAuth client id) and fam (its token family) are present only when the caller has them. */
+export interface ConfirmCtx { client: string; principal?: string; fam?: string; session: string; kind: "submit" | "respond" | DomainOp; intent?: string; length: number }
+/** say: the exact words to answer a refusal with; code: the audited reason; onSent: called once the write was sent. */
+export interface Confirmation { allow: boolean; reason?: string; say?: string; code?: string; onSent?: () => void }
 /**
- * THE hook for a second factor. Today every write that passed the rails is allowed. A TOTP or push check slots in HERE (and only here):
- * return { allow: false, reason } to refuse, or await the owner's code first. Nothing else needs to change.
+ * THE hook for a second factor. Without one every write that passed the rails is allowed. The spoken-TOTP step-up (stepup.ts,
+ * GC_MCP_STEPUP_TOTP=1) is installed as WriteConfig.confirm; anything else would slot in the same way.
  */
 export async function confirmWrite(_ctx: ConfirmCtx): Promise<Confirmation> {
   return { allow: true };
@@ -141,7 +143,7 @@ export interface WriteConfig {
   domainWrites?: boolean;     // default TRUE (GC_MCP_DOMAIN_WRITES): false hides and refuses mail_send, mail_reply, mail_mark_read, bead_create, bead_sling
   confirm?: (ctx: ConfirmCtx) => Promise<Confirmation>;
 }
-export interface WriteCtx { client: string; principal?: string; scopes: string[] }
+export interface WriteCtx { client: string; principal?: string; fam?: string; scopes: string[] }
 export interface WriteResult { text: string; structured: Record<string, unknown> }
 
 export class WriteGate {
@@ -197,6 +199,11 @@ export class WriteGate {
       if (requestId) body.request_id = requestId;
       return (await this.gc.write("respond", id, body, key)) as Record<string, unknown>;
     }, { action, text, requestId });
+  }
+
+  /** What the confirmation hook sees: metadata only, never the text. principal and fam are added only when known. */
+  private confirmCtx(ctx: WriteCtx, session: string, kind: ConfirmCtx["kind"], length: number, intent?: string): ConfirmCtx {
+    return { client: ctx.client, ...(ctx.principal ? { principal: ctx.principal } : {}), ...(ctx.fam ? { fam: ctx.fam } : {}), session, kind, ...(kind === "submit" || kind === "respond" ? { intent } : {}), length };
   }
 
   /** Text as sent with provenance on: the client's display name and its OAuth client tag. */
@@ -308,15 +315,15 @@ export class WriteGate {
     const full=this.spend(ctx);if(full)return refuse('rate_limited','Too many actions in the last minute. Try again shortly.',{limit:full});
     const attempt=(async():Promise<WriteResult>=>{
       let confirmation:Confirmation;
-      try{confirmation=await(this.cfg.confirm??confirmWrite)({client:ctx.client,session:id,kind,length:preview.length});}
+      try{confirmation=await(this.cfg.confirm??confirmWrite)(this.confirmCtx(ctx,id,kind,preview.length));}
       catch{return refuse('confirmation_failed','Owner confirmation could not be checked, so nothing was sent.');}
-      if(!confirmation.allow)return refuse('confirmation_refused','The owner confirmation was not given, so nothing was sent.');
+      if(!confirmation.allow)return refuse(confirmation.code??'confirmation_refused',confirmation.say??'The owner confirmation was not given, so nothing was sent.');
       if(!this.active)return refuse('writes_disabled','Writes are switched off by the owner.');
       // A failure may have happened after acceptance. Cache that uncertain outcome too: never blindly resend.
       const key=crypto.randomUUID();let result:WriteResult;
       try{
         const raw=redactDeep(await send(id,key));
-        const response=Object.fromEntries(['id','status','request_id','bead_id','convoy_id','run_id'].filter(k=>typeof raw[k]==='string').map(k=>[k,clip(String(raw[k]),128)]));log('sent',true);
+        const response=Object.fromEntries(['id','status','request_id','bead_id','convoy_id','run_id'].filter(k=>typeof raw[k]==='string').map(k=>[k,clip(String(raw[k]),128)]));log('sent',true);confirmation.onSent?.();
         result={text:'Gas City accepted that action.',structured:{sent:true,operation:kind,response,untrusted:true}};
       }catch(e){log('outcome_unknown',false);result={text:'The action could not be confirmed. Check its result before trying again.',structured:{sent:false,reason:'outcome_unknown',status:e instanceof GcError?e.status:0}};}
       this.replays.set(digest,{at:this.nowMs(),res:result});if(this.replays.size>200)this.replays.delete(this.replays.keys().next().value!);
@@ -392,8 +399,8 @@ export class WriteGate {
       const full = this.spend(ctx);
       if (full) return refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full });
       // 7. the second-factor hook (allow today)
-      const c = await (this.cfg.confirm ?? confirmWrite)({ client: ctx.client, session: String(hit.id), kind, intent, length });
-      if (!c.allow) return refuse("confirmation_refused", `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);
+      const c = await (this.cfg.confirm ?? confirmWrite)(this.confirmCtx(ctx, String(hit.id), kind, length, intent));
+      if (!c.allow) return refuse(c.code ?? "confirmation_refused", c.say ?? `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
       // 8. send: a fresh idempotency key per call, and a marker so wait_for_reply knows "since when"
       const key = crypto.randomUUID();
@@ -408,6 +415,7 @@ export class WriteGate {
         const requestId = typeof r.request_id === "string" ? redactText(r.request_id) : undefined;
         this.journal?.finish(ctx.principal??ctx.client, rkey, "accepted", requestId && REQUEST_ID.test(requestId) ? requestId : undefined);
         log("sent", true, hit.id);
+        c.onSent?.();
         const queued = hit.running === false ? " The session is not running; delivery is not confirmed." : "";
         const said = speakName(label);   // "crm/steve" is spoken "crm slash steve"
         const say = kind === "submit"

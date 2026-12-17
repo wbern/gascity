@@ -13,6 +13,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createMcpServer } from "./server.js";
 import { OwnerApprovalProvider, RateLimiter, SCOPE, type ChatgptClientSpec } from "./oauth.js";
 import { SendMarkers, WriteGate, type WriteConfig } from "./writes.js";
+import { StepUp, type StepUpSettings } from "./stepup.js";
 import { AuditLog, clientTag } from "./audit.js";
 import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
@@ -26,6 +27,7 @@ export interface AppOpts {
   dcr?: { extraRedirects?: string[]; openRedirects?: boolean; maxClients?: number; perHour?: number; ttlDays?: number };   // registration policy (see src/dcr.ts)
   readDeny?: string[];         // sessions that may NOT be read (default: the write deny list, so nothing changes); [] opens reads of colleagues' sessions while writes stay blocked
   writes?: WriteConfig;        // Phase 4 write tools (send_to_session, respond_to_session): absent or enabled:false = read-only server, gc:write not advertised
+  stepup?: StepUpSettings;     // GC_MCP_STEPUP_TOTP=1: every write needs a spoken-TOTP unlock of the caller's (client, token family). Needs writes.
   chatgpt?: ChatgptClientSpec; // optional second STATIC client for ChatGPT (exact https://chatgpt.com/ redirects; empty = cannot authorize)
   stateFile?: string;
   sendJournalFile?: string;    // durable session submit/respond guard
@@ -59,8 +61,10 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const readDeny = o.readDeny ?? o.writes?.deny ?? o.deps.readDeny;   // unset everywhere = the built-in deny list (access.ts)
   const markers = o.deps.markers ?? new SendMarkers({ file: o.replyStateFile, now });
   const briefings = o.deps.briefings ?? new Map<string, number>();
+  if (o.stepup && !writesOn) throw new Error("step-up needs writes enabled: it guards the write tools");
+  const stepup = o.stepup ? new StepUp({ ...o.stepup, now, audit: (e) => audit.write(e), controlDir: o.writes?.controlDir ?? o.controlDir }) : undefined;
   const deps = writesOn
-    ? { ...o.deps, readDeny, markers, briefings, writes: new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession }, (e) => audit.write(e), now, markers) }
+    ? { ...o.deps, readDeny, markers, briefings, ...(stepup ? { stepup } : {}), writes: new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
     : { ...o.deps, readDeny, markers, briefings };
   const provider = new OwnerApprovalProvider({
     writesEnabled: writesOn,
@@ -236,7 +240,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     const client = req.auth?.clientId ?? "?";
     if (!callLimiter.hit(client)) { res.status(429).json({ error: "rate_limited" }); return; }
     const mcp = createMcpServer(deps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
-      { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: req.auth?.scopes ?? [] });
+      { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: req.auth?.scopes ?? [], ...(typeof req.auth?.extra?.fam === "string" ? { fam: req.auth.extra.fam } : {}) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => { void transport.close(); void mcp.close(); });
     try {
