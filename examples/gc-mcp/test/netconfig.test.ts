@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveNetwork, isPrivateOrLoopback, resolveMcpPath, resolveIssuerPath } from "../src/netconfig.js";
+import { resolveNetwork, isPrivateOrLoopback, resolveMcpPath, resolveIssuerPath, resolvePort } from "../src/netconfig.js";
 
 describe("isPrivateOrLoopback", () => {
   it("accepts loopback, RFC1918 and tailnet/CGNAT addresses", () => {
@@ -74,5 +74,21 @@ describe("resolveIssuerPath", () => {
     expect(resolveMcpPath({}, "/gc3")).toBe("/gc3");
     expect(resolveMcpPath({}, "/mcp")).toBe("/mcp");
     expect(resolveMcpPath({ GC_MCP_PATH: "/" }, "/gc3")).toBe("/");
+  });
+});
+
+describe("resolvePort (GC_MCP_PORT, #286 review): fail closed", () => {
+  it("defaults to 47811 when unset or empty", () => {
+    expect(resolvePort({})).toBe(47811);
+    expect(resolvePort({ GC_MCP_PORT: "" })).toBe(47811);
+  });
+  it("accepts a plain decimal port 1-65535", () => {
+    expect(resolvePort({ GC_MCP_PORT: "47812" })).toBe(47812);
+    expect(resolvePort({ GC_MCP_PORT: "1" })).toBe(1);
+    expect(resolvePort({ GC_MCP_PORT: "65535" })).toBe(65535);
+  });
+  it("refuses anything else instead of binding an ephemeral or wrong port", () => {
+    for (const bad of ["0", "65536", "abc", "47811x", " 47811", "4.7e4", "0x1F90", "-1", "47811.0", "+80", "999999"])
+      expect(() => resolvePort({ GC_MCP_PORT: bad }), bad).toThrow(/GC_MCP_PORT/);
   });
 });

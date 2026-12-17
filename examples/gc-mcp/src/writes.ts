@@ -392,17 +392,19 @@ export class WriteGate {
       const full = this.spend(ctx);
       if (full) return refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full });
       // 7. the second-factor hook (allow today)
-      const c = await (this.cfg.confirm ?? confirmWrite)({ client: ctx.client, session: String(hit.id), kind, intent, length });
+      let c: Confirmation;
+      try { c = await (this.cfg.confirm ?? confirmWrite)({ client: ctx.client, session: String(hit.id), kind, intent, length }); }
+      catch { return refuse("confirmation_failed", "Owner confirmation could not be checked, so nothing was sent.", hit.id); }
       if (!c.allow) return refuse("confirmation_refused", `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);
+      // The kill switch is checked here, the last await before the send: from this point to the POST nothing awaits, so a refusal
+      // can never leave a marker or a pending journal intent behind for a send that did not happen.
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
       // 8. send: a fresh idempotency key per call, and a marker so wait_for_reply knows "since when"
       const key = crypto.randomUUID();
       const sentAt = this.nowMs();
       const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt);
       this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
-      if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
       this.journal?.begin({ digest: rkey, requestDigest, client: ctx.principal??ctx.client, operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
-      if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
       try {
         const r = await send(String(hit.id), key);
         const requestId = typeof r.request_id === "string" ? redactText(r.request_id) : undefined;

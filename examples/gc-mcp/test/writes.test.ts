@@ -307,6 +307,51 @@ describe("WriteGate: scope, kill switch, rate limit, second-factor hook", () => 
     expect(seen).toEqual([{ client: "ChatGPT (owner client)", session: "gc2-wisp-ccc", kind: "submit", intent: "follow_up", length: 5 }]);   // metadata only, never the text
     expect(events.at(-1).result).toBe("confirmation_refused");
   });
+  it("a confirm hook that THROWS refuses as confirmation_failed for submit and respond: nothing sent, audited, no rejection escapes (#286 review)", async () => {
+    const { g, sup, events } = gate({ confirm: async () => { throw new Error("keychain locked ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"); } });
+    const r = await g.submit(W, "mayor", "do it");
+    expect(r.structured).toMatchObject({ sent: false, reason: "confirmation_failed" });
+    expect(r.text).toBe("Owner confirmation could not be checked, so nothing was sent.");   // the error text is never echoed
+    const a = await g.respond(W, "mayor", "allow");
+    expect(a.structured).toMatchObject({ sent: false, reason: "confirmation_failed" });
+    expect(sup.posts().length).toBe(0);
+    expect(events.filter((e) => e.kind === "write").map((e) => e.result)).toEqual(["confirmation_failed", "confirmation_failed"]);
+  });
+});
+
+describe("WriteGate: the kill switch never strands send state (#286 review)", () => {
+  const off = (dir: string) => fs.writeFileSync(path.join(dir, "WRITES_DISABLED"), "");
+  const on = (dir: string) => fs.rmSync(path.join(dir, "WRITES_DISABLED"), { force: true });
+  it("switched off while confirmation is pending: refused BEFORE any marker or journal intent exists, so a retry after it is back on sends", async () => {
+    const dir = tmp();
+    const journalFile = path.join(dir, "send-journal.json");
+    const { g, sup } = gate({ controlDir: dir, journalFile, confirm: async () => { off(dir); return { allow: true }; } });
+    const r = await g.submit(W, "mayor", "hello");
+    expect(r.structured).toMatchObject({ sent: false, reason: "writes_disabled" });
+    expect(g.markers.get(W.client, "gc2-wisp-ccc")).toBeUndefined();
+    expect(fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, "utf8")).attempts : []).toEqual([]);
+    on(dir);
+    const { g: g2 } = gate({ controlDir: dir, journalFile }, sup);
+    expect((await g2.submit(W, "mayor", "hello")).structured).toMatchObject({ sent: true });
+  });
+  it("once a send marker exists the send goes out: no refusal after a marker is written (it would point wait_for_reply at a send that never happened)", async () => {
+    const { g, sup, dir } = gate();
+    const create = g.markers.create.bind(g.markers);
+    g.markers.create = (c, s, since) => { off(dir); return create(c, s, since); };
+    const r = await g.submit(W, "mayor", "hello");
+    expect(r.structured).toMatchObject({ sent: true });
+    expect(sup.posts().length).toBe(1);
+  });
+  it("once a journal intent is recorded the send goes out: no orphaned pending intent that blocks every retry as 'outcome unknown'", async () => {
+    const dir = tmp();
+    const { g, sup } = gate({ controlDir: dir, journalFile: path.join(dir, "send-journal.json") });
+    const j = (g as any).journal; const begin = j.begin.bind(j);
+    j.begin = (e: unknown) => { begin(e); off(dir); };
+    const r = await g.submit(W, "mayor", "hello");
+    expect(r.structured).toMatchObject({ sent: true });
+    expect(sup.posts().length).toBe(1);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "send-journal.json"), "utf8")).attempts.map((a: any) => a.outcome)).toEqual(["accepted"]);
+  });
 });
 
 describe("WriteGate: audit", () => {

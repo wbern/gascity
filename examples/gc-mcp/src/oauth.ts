@@ -376,7 +376,7 @@ ${scopes.includes(WRITE_SCOPE)
     const rec = this.codes.get(key);
     this.codes.delete(key); // single use even on failure
     if (!rec || rec.clientId !== client.client_id || rec.exp < this.now()) throw new InvalidGrantError("invalid or expired grant");
-    if (redirectUri && redirectUri !== rec.redirectUri) throw new InvalidGrantError("redirect_uri mismatch");
+    if (redirectUri !== rec.redirectUri) throw new InvalidGrantError("redirect_uri mismatch"); // required and identical (OAuth 2.1 4.1.3)
     this.checkResource(resource);
     this.touch(client.client_id, true);
     this.emit("token issued from code", true, client.client_id);
@@ -393,9 +393,9 @@ ${scopes.includes(WRITE_SCOPE)
     }
     const rec = this.st.refresh[key];
     if (!rec || rec.clientId !== client.client_id || rec.exp < this.now()) throw new InvalidGrantError("invalid or expired grant");
+    this.checkResource(resource); // before rotation: a refused request must not burn the token (a retry would look like theft)
     delete this.st.refresh[key];
     this.st.used[key] = { fam: rec.fam, exp: rec.exp };
-    this.checkResource(resource);
     this.touch(client.client_id, true);
     this.emit("token issued from refresh", true, client.client_id);
     return this.issue(client.client_id, rec.scopes, rec.fam);
