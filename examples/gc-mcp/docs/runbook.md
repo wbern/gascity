@@ -263,7 +263,7 @@ SHA-256 of the OAuth client id, the same tag the tool lines carry; never the id 
 subject and body, or bead title and description.
 
 **The new risk, plainly.** A stolen token, or anyone with the owner passphrase, can now instruct agents, and agents can act on their own repos and PRs. There is no per-action approval page
-(by decision); a second factor is a later feature with a hook ready (`confirmWrite`). Mitigations that are in place: a separate scope the client must ask for and the owner sees on the consent
+(by decision); the optional spoken-TOTP step-up below is the second factor (off by default). Mitigations that are in place: a separate scope the client must ask for and the owner sees on the consent
 page, which lists every kind of write; no session is protected by default (gc3 is the owner's machine); optional operator deny and allow lists; attached sessions are treated like any other unless `GC_MCP_WRITE_ALLOW_ATTACHED=0`; 20 writes a minute per client under a global cap; 4000-character plain text; every attempt audited with the client tag and target; the
 `WRITES_DISABLED` kill switch (`touch /var/lib/gc-mcp/WRITES_DISABLED`; reads keep working), plus `DISABLED` and `REVOKE_ALL`. Untrusted-content labels stay on every read tool, but prompt injection through
 what the assistant reads remains an accepted risk: it can now ask an agent to do something.
@@ -278,6 +278,52 @@ Set `GC_MCP_DEFAULT_SESSION=claude-william` (or whichever session is yours): eve
 The loop is `send_to_session` (returns at once with an acknowledgement and a marker), `wait_for_reply` (at most 20 seconds, so it returns before a chat client's tool timeout; call it again to keep waiting),
 `session_state` (working, idle, waiting for input), `latest_reply` and `read_more` for long replies. A retried identical send within 60 seconds is acknowledged, not sent twice.
 Not verified: how ChatGPT voice mode treats tool latency and the acknowledgement; whether the transcript's assistant turns arrive in the shape the tests model; the 1.5 s poll interval against a busy supervisor.
+
+### Spoken-TOTP step-up (optional, OFF by default)
+
+**What it is.** With `GC_MCP_STEPUP_TOTP=1` a `gc:write` token can only read until the owner says a 6-digit authenticator code. `unlock(code)` checks it
+(RFC 6238: SHA-1, 6 digits, 30-second step, the previous and next step accepted, constant-time compare) and unlocks the privileged tools for that ONE
+grant: the OAuth client id plus its token family. A refresh of the same grant keeps the unlock; a new grant (reconnecting), the other app (ChatGPT vs
+Claude) and a restart of gc-mcp do not. While locked every write tool answers `Locked. Say 'unlock' with your 6-digit code.` and nothing is sent.
+A gc:write token also gets `lock_now` (locks every app at once) and `unlock_status` (state, idle and hard time left; checking does not extend anything).
+
+**Timing.** The unlock ends after `GC_MCP_STEPUP_IDLE_SECONDS` (default 1800) without a completed privileged call, or `GC_MCP_STEPUP_MAX_SECONDS` (default 14400)
+after the unlock, whichever comes first. Only a write that was actually sent resets the idle timer: reads, status checks, tool listings, refused writes and
+token refreshes do not. Nothing extends the hard cap; saying a new code starts a new unlock. Both are 60 to 86400 seconds and idle must not exceed max.
+
+**Codes.** A code's time step is accepted once per process, by any app (a transcript that heard the code cannot replay it), and a newer step makes older
+ones unusable. Five failed codes (wrong or replayed) within 15 minutes block `unlock` for EVERYONE for 15 minutes; a lockout does not drop an unlock that is
+already open, and a successful unlock does not clear the count (failures only age out). It is global on purpose: behind the NAT every caller has the
+same address, and there are only 10^6 codes. A client retrying the very call that unlocked its own grant gets the same answer again (`unlock_repeat`),
+not a failure. The unlock timers (idle, hard cap) count the larger of the monotonic and the wall-clock time elapsed: stepping the system clock back
+cannot extend an unlock, and time the machine spends asleep still counts. The lockout and its 15-minute failure window run on the monotonic clock
+only, so no clock jump can shorten them (time asleep does not count toward them).
+
+**Writes while locked.** A refused write does not spend the write rate limit, and with step-up on the write replay cache and send journal are kept per
+grant (client id and token family), so a locked grant never receives another grant's cached result.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `GC_MCP_STEPUP_TOTP` | off | `1` turns step-up on. Needs `GC_MCP_WRITES_ENABLED=1`. Only `0` or `1` |
+| `GC_MCP_TOTP_SECRET_FILE` | none (required) | base32 secret. gc-mcp refuses to start unless it is a regular file (not a symlink) owned by its user with NO group or other permission bits |
+| `GC_MCP_STEPUP_IDLE_SECONDS` | `1800` | idle timeout |
+| `GC_MCP_STEPUP_MAX_SECONDS` | `14400` | hard maximum from the unlock |
+
+**Enrollment** (from a source checkout, which has the dev dependency that draws the QR code):
+`npm ci && npm run totp:enroll -- --out <file> --issuer "Gas City GC2"` creates the 0600 secret file (it never overwrites one) and prints the `otpauth://` URI
+and a terminal QR code. Scan it, then clear the terminal scrollback. `--show <file>` prints an existing secret again for a new phone.
+
+**Lock everything** without a client: `touch <state dir>/STEPUP_LOCK` (consumed on the next check). Restarting gc-mcp also locks everything: nothing about
+an unlock is ever written to disk.
+
+**Audit** (`kind: "auth"`, `note: "stepup <event>"`, with the app name and client tag, never the code): `unlock_ok`, `unlock_bad_code`, `unlock_replay`,
+`unlock_locked_out` (once when the lockout starts) and `unlock_locked_out (attempt refused)`, `unlock_repeat`, `expired_idle`, `expired_hard`, `lock_now`,
+`lock_now (control file)`, `write_refused_not_unlocked`. The refused write's own `kind: "write"` line has `result: "not_unlocked"`. Expiry is noticed at the
+next check of any unlock, so its line can be later than the moment it expired. The `unlock` tool's arguments are never written to the generic tool line.
+
+**Residual risk, plainly.** The unlock follows the grant, not the person: while it is open, anything holding that grant's tokens (the app itself, or a prompt
+injection steering it) can write, as before. A code spoken near someone else's device is usable by them within its 30 seconds if they hold a gc:write
+grant of their own and say it before the owner does (a code is single-use). With step-up off nothing changes (tested against the previous release byte for byte).
 
 ## Simple connect: dynamic client registration (optional, OFF by default)
 
