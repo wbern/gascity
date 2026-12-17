@@ -295,7 +295,8 @@ token refreshes do not. Nothing extends the hard cap; saying a new code starts a
 ones unusable. Five failed codes (wrong or replayed) within 15 minutes block `unlock` for EVERYONE for 15 minutes; a lockout does not drop an unlock that is
 already open, and a successful unlock does not clear the count (failures only age out). It is global on purpose: behind the NAT every caller has the
 same address, and there are only 10^6 codes. A client retrying the very call that unlocked its own grant gets the same answer again (`unlock_repeat`),
-not a failure. The idle and hard timers run on a monotonic clock, so stepping the system clock back cannot extend an unlock.
+not a failure. Every timer (idle, hard cap, lockout) counts the larger of the monotonic and the wall-clock time elapsed: stepping the system clock back
+cannot extend an unlock, and time the machine spends asleep still counts.
 
 **Writes while locked.** A refused write does not spend the write rate limit, and with step-up on the write replay cache and send journal are kept per
 grant (client id and token family), so a locked grant never receives another grant's cached result.

@@ -390,3 +390,31 @@ describe("StepUp: the code comparison", () => {
     expect(r.s.unlock(CLAUDE, "１２３４５６")).toMatchObject({ ok: false, reason: "bad_input" });
   });
 });
+
+describe("StepUp: second review findings", () => {
+  it("[R2-1] system sleep counts: the monotonic clock stops while asleep, the wall clock does not, and the unlock still expires", async () => {
+    let wall = T0, mono = 1_000;
+    const s = new StepUp({ secret: SECRET, now: () => wall, monoNow: () => mono, audit: () => {} });
+    expect(s.unlock(CLAUDE, totp(SECRET, Math.floor(wall / 1000))).ok).toBe(true);
+    wall += 8 * 3600_000;                            // asleep overnight: mono does not move
+    expect(s.status(CLAUDE).state).toBe("locked");
+    expect((await s.confirm(ctxOf(CLAUDE))).allow).toBe(false);
+  });
+  it("[R2-1] a short sleep shortens the idle time left by the time asleep", () => {
+    let wall = T0, mono = 1_000;
+    const s = new StepUp({ secret: SECRET, now: () => wall, monoNow: () => mono, audit: () => {} });
+    s.unlock(CLAUDE, totp(SECRET, Math.floor(wall / 1000)));
+    wall += 10 * MIN;
+    expect(s.status(CLAUDE)).toMatchObject({ state: "unlocked", idle_remaining_s: 1200, hard_remaining_s: 14400 - 600 });
+  });
+  it("[R2-1] a lockout also runs out across sleep, and a backward wall step does not shorten or lengthen it", () => {
+    let wall = T0, mono = 1_000;
+    const s = new StepUp({ secret: SECRET, now: () => wall, monoNow: () => mono, audit: () => {} });
+    for (let i = 0; i < LOCKOUT_FAILURES; i++) s.unlock(CLAUDE, "000000" === totp(SECRET, Math.floor(wall / 1000)) ? "111111" : "000000");
+    expect(s.status(CLAUDE).unlock_blocked_s).toBe(900);
+    wall -= 3600_000; mono += 60_000;
+    expect(s.status(CLAUDE).unlock_blocked_s).toBe(840);
+    wall += 3600_000 + 20 * MIN;                     // asleep 20 minutes
+    expect(s.status(CLAUDE).unlock_blocked_s).toBe(0);
+  });
+});

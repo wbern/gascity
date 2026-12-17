@@ -131,16 +131,20 @@ export type UnlockRefusal = "bad_input" | "bad_code" | "replay" | "locked_out" |
 export type UnlockResult = { ok: true; idle_remaining_s: number; hard_remaining_s: number } | { ok: false; reason: UnlockRefusal; unlock_blocked_s: number };
 export interface UnlockStatus { state: "unlocked" | "locked"; idle_remaining_s: number; hard_remaining_s: number; unlock_blocked_s: number }
 /**
- * now: the wall clock, used ONLY for the TOTP time step. monoNow: the clock every timer runs on (idle, hard cap, lockout); it must not go
- * backwards, so a clock step cannot extend an unlock. Default: performance.now(), or the injected `now` when only that is given (tests).
+ * now: the wall clock (the TOTP time step, and elapsed time across system sleep). monoNow: a monotonic clock, which never goes backwards but
+ * stops while the machine sleeps. Every timer (idle, hard cap, lockout) takes the LARGER of the two elapsed times, the wall one never below
+ * zero: a backward clock step cannot extend an unlock, and a night asleep still ends it. Default monoNow: performance.now(), or the injected
+ * `now` when only that is given (tests).
  */
 export interface StepUpOpts extends StepUpSettings { now?: () => number; monoNow?: () => number; audit: (e: AuditEvent) => void; controlDir?: string }
-interface Elevation { unlockedAt: number; lastActive: number; app: string; principal: string; step: number }
+/** A moment on both clocks. */
+interface Stamp { m: number; w: number }
+interface Elevation { unlockedAt: Stamp; lastActive: Stamp; app: string; principal: string; step: number }
 
 export class StepUp {
   private elevations = new Map<string, Elevation>();
-  private failures: number[] = [];
-  private blockedUntil = 0;
+  private failures: Stamp[] = [];
+  private blockedAt?: Stamp;
   private lastStep = -1;
   private readonly now: () => number;
   private readonly mono: () => number;
@@ -160,7 +164,12 @@ export class StepUp {
   private emit(note: string, ok: boolean, who: { app: string; principal: string }, more: Partial<AuditEvent> = {}) {
     this.o.audit({ kind: "auth", ok, note: `stepup ${note}`, app: who.app, client: clientTag(who.principal), ...more });
   }
-  private blockedMs(): number { return Math.max(0, this.blockedUntil - this.mono()); }
+  private stamp(): Stamp { return { m: this.mono(), w: this.now() }; }
+  /** Time since `s`: the larger of the monotonic and the (never negative) wall-clock elapsed time. */
+  private since(s: Stamp): number { return Math.max(this.mono() - s.m, Math.max(0, this.now() - s.w)); }
+  private blockedMs(): number { return this.blockedAt ? Math.max(0, LOCKOUT_MS - this.since(this.blockedAt)) : 0; }
+  /** Idle and hard time left (ms), each possibly <= 0. */
+  private left(e: Elevation): { idle: number; hard: number } { return { idle: this.idleMs - this.since(e.lastActive), hard: this.maxMs - this.since(e.unlockedAt) }; }
 
   /** Drops elevations that ran out (each audited once) and applies the STEPUP_LOCK control file. Called before every decision. */
   private sweep() {
@@ -171,12 +180,11 @@ export class StepUp {
       this.elevations.clear();
       this.o.audit({ kind: "auth", ok: true, note: "stepup lock_now (control file)", length: n });
     }
-    const t = this.mono();
     for (const [k, e] of this.elevations) {
-      const idleEnd = e.lastActive + this.idleMs, hardEnd = e.unlockedAt + this.maxMs;
-      if (t < idleEnd && t < hardEnd) continue;
+      const l = this.left(e);
+      if (l.idle > 0 && l.hard > 0) continue;
       this.elevations.delete(k);
-      this.emit(hardEnd <= idleEnd ? "expired_hard" : "expired_idle", true, e);
+      this.emit(l.hard <= l.idle ? "expired_hard" : "expired_idle", true, e);
     }
   }
   private active(principal: string | undefined, fam: string | undefined): Elevation | undefined {
@@ -184,8 +192,8 @@ export class StepUp {
     return principal && fam ? this.elevations.get(this.key(principal, fam)) : undefined;
   }
   private remaining(e: Elevation): { idle_remaining_s: number; hard_remaining_s: number } {
-    const t = this.mono(), hard = e.unlockedAt + this.maxMs - t;
-    return { idle_remaining_s: Math.ceil(Math.min(e.lastActive + this.idleMs - t, hard) / 1000), hard_remaining_s: Math.ceil(hard / 1000) };
+    const l = this.left(e);
+    return { idle_remaining_s: Math.ceil(Math.min(l.idle, l.hard) / 1000), hard_remaining_s: Math.ceil(l.hard / 1000) };
   }
 
   /** The time step `code` belongs to within ±WINDOW_STEPS of now, or undefined. Every candidate is compared in constant time. */
@@ -200,12 +208,11 @@ export class StepUp {
     return found;
   }
   private fail(who: Caller, note: string) {
-    const t = this.mono();
-    this.failures = this.failures.filter((x) => t - x < LOCKOUT_WINDOW_MS);
-    this.failures.push(t);
+    this.failures = this.failures.filter((x) => this.since(x) < LOCKOUT_WINDOW_MS);
+    this.failures.push(this.stamp());
     this.emit(note, false, who);
     if (this.failures.length >= LOCKOUT_FAILURES) {
-      this.blockedUntil = t + LOCKOUT_MS;
+      this.blockedAt = this.stamp();
       this.failures = [];
       this.emit("unlock_locked_out", false, who);
     }
@@ -230,7 +237,7 @@ export class StepUp {
     }
     this.lastStep = step;
     // Failures are NOT cleared here: they age out of the 15-minute window, so the owner's unlocks cannot reset an attacker's count.
-    const t = this.mono();
+    const t = this.stamp();
     const e: Elevation = { unlockedAt: t, lastActive: t, app: who.app, principal: who.principal, step };
     this.elevations.set(this.key(who.principal, who.fam), e);
     this.emit("unlock_ok", true, who);
@@ -260,7 +267,7 @@ export class StepUp {
   privileged(who: { principal?: string; fam?: string }): { ok: true; done: () => void } | { ok: false } {
     const e = this.active(who.principal, who.fam);
     if (!e) return { ok: false };
-    return { ok: true, done: () => { if (this.active(who.principal, who.fam) === e) e.lastActive = this.mono(); } };
+    return { ok: true, done: () => { if (this.active(who.principal, who.fam) === e) e.lastActive = this.stamp(); } };
   }
 
   /** WriteConfig.confirm: refuses every write without an active elevation; a write that was sent resets the idle timeout. */
