@@ -132,8 +132,9 @@ export type UnlockResult = { ok: true; idle_remaining_s: number; hard_remaining_
 export interface UnlockStatus { state: "unlocked" | "locked"; idle_remaining_s: number; hard_remaining_s: number; unlock_blocked_s: number }
 /**
  * now: the wall clock (the TOTP time step, and elapsed time across system sleep). monoNow: a monotonic clock, which never goes backwards but
- * stops while the machine sleeps. Every timer (idle, hard cap, lockout) takes the LARGER of the two elapsed times, the wall one never below
- * zero: a backward clock step cannot extend an unlock, and a night asleep still ends it. Default monoNow: performance.now(), or the injected
+ * stops while the machine sleeps. The unlock timers (idle, hard cap) take the LARGER of the two elapsed times, the wall one never below zero:
+ * a backward clock step cannot extend an unlock, and a night asleep still ends it. The lockout and its failure window use the monotonic clock
+ * only, so no clock jump shortens them. Default monoNow: performance.now(), or the injected
  * `now` when only that is given (tests).
  */
 export interface StepUpOpts extends StepUpSettings { now?: () => number; monoNow?: () => number; audit: (e: AuditEvent) => void; controlDir?: string }
@@ -167,7 +168,9 @@ export class StepUp {
   private stamp(): Stamp { return { m: this.mono(), w: this.now() }; }
   /** Time since `s`: the larger of the monotonic and the (never negative) wall-clock elapsed time. */
   private since(s: Stamp): number { return Math.max(this.mono() - s.m, Math.max(0, this.now() - s.w)); }
-  private blockedMs(): number { return this.blockedAt ? Math.max(0, LOCKOUT_MS - this.since(this.blockedAt)) : 0; }
+  /** Monotonic time since `s`. The lockout and its failure window use only this: no wall-clock jump can shorten them (sleep lengthens them: the safe side). */
+  private monoSince(s: Stamp): number { return this.mono() - s.m; }
+  private blockedMs(): number { return this.blockedAt ? Math.max(0, LOCKOUT_MS - this.monoSince(this.blockedAt)) : 0; }
   /** Idle and hard time left (ms), each possibly <= 0. */
   private left(e: Elevation): { idle: number; hard: number } { return { idle: this.idleMs - this.since(e.lastActive), hard: this.maxMs - this.since(e.unlockedAt) }; }
 
@@ -208,7 +211,7 @@ export class StepUp {
     return found;
   }
   private fail(who: Caller, note: string) {
-    this.failures = this.failures.filter((x) => this.since(x) < LOCKOUT_WINDOW_MS);
+    this.failures = this.failures.filter((x) => this.monoSince(x) < LOCKOUT_WINDOW_MS);
     this.failures.push(this.stamp());
     this.emit(note, false, who);
     if (this.failures.length >= LOCKOUT_FAILURES) {

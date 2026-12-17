@@ -407,14 +407,21 @@ describe("StepUp: second review findings", () => {
     wall += 10 * MIN;
     expect(s.status(CLAUDE)).toMatchObject({ state: "unlocked", idle_remaining_s: 1200, hard_remaining_s: 14400 - 600 });
   });
-  it("[R2-1] a lockout also runs out across sleep, and a backward wall step does not shorten or lengthen it", () => {
+  it("[R3-2] a lockout and the failure window run on the monotonic clock only: no wall-clock jump, either way, shortens them", () => {
     let wall = T0, mono = 1_000;
     const s = new StepUp({ secret: SECRET, now: () => wall, monoNow: () => mono, audit: () => {} });
-    for (let i = 0; i < LOCKOUT_FAILURES; i++) s.unlock(CLAUDE, "000000" === totp(SECRET, Math.floor(wall / 1000)) ? "111111" : "000000");
+    const wrong = () => ("000000" === totp(SECRET, Math.floor(wall / 1000)) ? "111111" : "000000");
+    for (let i = 0; i < LOCKOUT_FAILURES; i++) s.unlock(CLAUDE, wrong());
     expect(s.status(CLAUDE).unlock_blocked_s).toBe(900);
     wall -= 3600_000; mono += 60_000;
     expect(s.status(CLAUDE).unlock_blocked_s).toBe(840);
-    wall += 3600_000 + 20 * MIN;                     // asleep 20 minutes
+    wall += 3600_000 + 20 * MIN;                     // a forward jump (or sleep) does not end it early: the safe side
+    expect(s.status(CLAUDE).unlock_blocked_s).toBe(840);
+    mono += 14 * MIN;
     expect(s.status(CLAUDE).unlock_blocked_s).toBe(0);
+    // failures do not age out early on a forward jump either
+    for (let i = 0; i < LOCKOUT_FAILURES - 1; i++) s.unlock(CLAUDE, wrong());
+    wall += 16 * MIN;
+    expect(s.unlock(CLAUDE, wrong())).toMatchObject({ ok: false, reason: "locked_out" });
   });
 });
