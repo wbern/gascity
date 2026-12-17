@@ -325,6 +325,26 @@ next check of any unlock, so its line can be later than the moment it expired. T
 injection steering it) can write, as before. A code spoken near someone else's device is usable by them within its 30 seconds if they hold a gc:write
 grant of their own and say it before the owner does (a code is single-use). With step-up off nothing changes (tested against the previous release byte for byte).
 
+### Terminal commands: run_command (optional, OFF by default)
+
+**What it is.** With `GC_MCP_SHELL=1` (refused at startup unless `GC_MCP_STEPUP_TOTP=1`) a `gc:write` token also gets `run_command(command)`. It needs an
+active step-up unlock of the caller's grant, exactly like the write tools, and the `WRITES_DISABLED` kill switch stops it. The command runs once through a
+non-interactive `/bin/sh -c` as the user gc-mcp runs as, in `GC_MCP_SHELL_CWD` (an existing absolute directory; default the home directory), with stdin
+from `/dev/null`, the server's environment minus every `GC_MCP_*` variable, a 120-second timeout that sends SIGTERM and then SIGKILL (after 2 seconds) to the
+command's whole process group, and stdout and stderr capped together at 64 KB (the rest is read and dropped). At most two commands run at once. A command
+that ran (any exit code, or a timeout) counts as privileged activity and resets the idle timer; a refused one does not.
+
+**What comes back** is the exit code and the output, redacted on a best-effort basis (the general secret patterns plus the TOTP secret itself in base32);
+a secret printed in another form (base64, split across lines) is not caught.
+
+**Audit:** every attempt is one `kind: "write"` line with `intent: "run_command"`, `target: "shell"`, the full `command` (redacted, never clipped) and
+`result` (`exit:<n>`, `timeout`, `signal:<name>`, or the refusal: `no_write_scope`, `writes_disabled`, `not_unlocked`, `bad_input`, `not_started`).
+The output is never audited. A refusal for want of an unlock also writes the step-up line `write_refused_not_unlocked`.
+
+**Residual risk, plainly.** While unlocked, run_command is the owner's account: it can read the TOTP secret file and the OAuth state, start processes that
+escape the process group (`setsid`, `nohup` into launchd) and outlive the timeout, and change anything the user can. The owner accepted this because the
+account has no sudo password; the bounds are the unlock (30 minutes idle, 4 hours at most), the audit line, and `lock_now` / `STEPUP_LOCK` / `WRITES_DISABLED`.
+
 ## Simple connect: dynamic client registration (optional, OFF by default)
 
 `GC_MCP_ALLOW_DCR=1` turns on `/register` and advertises `registration_endpoint` (and only then). Claude and ChatGPT then connect with just the URL: they register themselves, you type the owner

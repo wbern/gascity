@@ -12,6 +12,7 @@ import { readVerdict } from "./access.js";
 import { INTENTS, MAX_WRITE_TEXT, WRITE_SCOPE, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
 import { buildStepUpTools } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
+import { buildShellTool, type ShellGate } from "./shell-tools.js";
 
 export interface ToolDef {
   name: string;
@@ -39,6 +40,7 @@ export interface Deps {
   briefings?: Map<string, number>;   // per client: when it last asked for a briefing (in memory; a restart forgets it, which only widens the next window)
   clock?: Clock;                // tests inject a fake clock; production uses Date.now and setTimeout
   stepup?: StepUp;              // GC_MCP_STEPUP_TOTP=1: writes need a spoken-TOTP unlock; adds unlock, lock_now and unlock_status for gc:write tokens
+  shell?: ShellGate;            // GC_MCP_SHELL=1 (needs step-up): adds run_command for gc:write tokens
 }
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
@@ -233,5 +235,5 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
   }
-  return [...reads, ...writeTools, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])];
+  return [...reads, ...writeTools, ...(d.stepup ? buildStepUpTools(d.stepup, who) : []), ...(d.shell ? [buildShellTool(d.shell, who)] : [])];
 }

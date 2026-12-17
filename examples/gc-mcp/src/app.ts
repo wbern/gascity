@@ -14,6 +14,8 @@ import { createMcpServer } from "./server.js";
 import { OwnerApprovalProvider, RateLimiter, SCOPE, type ChatgptClientSpec } from "./oauth.js";
 import { SendMarkers, WriteGate, type WriteConfig } from "./writes.js";
 import { StepUp, type StepUpSettings } from "./stepup.js";
+import { ShellRunner, type ShellSettings } from "./shell.js";
+import { ShellGate } from "./shell-tools.js";
 import { AuditLog, clientTag } from "./audit.js";
 import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
@@ -28,6 +30,7 @@ export interface AppOpts {
   readDeny?: string[];         // sessions that may NOT be read (default: the write deny list, so nothing changes); [] opens reads of colleagues' sessions while writes stay blocked
   writes?: WriteConfig;        // Phase 4 write tools (send_to_session, respond_to_session): absent or enabled:false = read-only server, gc:write not advertised
   stepup?: StepUpSettings;     // GC_MCP_STEPUP_TOTP=1: every write needs a spoken-TOTP unlock of the caller's (client, token family). Needs writes.
+  shell?: ShellSettings;       // GC_MCP_SHELL=1: the run_command tool. Needs step-up.
   chatgpt?: ChatgptClientSpec; // optional second STATIC client for ChatGPT (exact https://chatgpt.com/ redirects; empty = cannot authorize)
   stateFile?: string;
   sendJournalFile?: string;    // durable session submit/respond guard
@@ -64,8 +67,11 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   if (o.stepup && !writesOn) throw new Error("step-up needs writes enabled: it guards the write tools");
   // Only an injected test clock is passed on: in production StepUp keeps Date.now for the TOTP step and a monotonic clock for its timers.
   const stepup = o.stepup ? new StepUp({ ...o.stepup, ...(o.now ? { now: o.now } : {}), audit: (e) => audit.write(e), controlDir: o.writes?.controlDir ?? o.controlDir }) : undefined;
+  if (o.shell && !stepup) throw new Error("run_command needs step-up (GC_MCP_STEPUP_TOTP=1)");
+  let writeGate: WriteGate | undefined;
+  const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
   const deps = writesOn
-    ? { ...o.deps, readDeny, markers, briefings, ...(stepup ? { stepup } : {}), writes: new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
+    ? { ...o.deps, readDeny, markers, briefings, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
     : { ...o.deps, readDeny, markers, briefings };
   const provider = new OwnerApprovalProvider({
     writesEnabled: writesOn,

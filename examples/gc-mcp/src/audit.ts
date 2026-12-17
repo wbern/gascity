@@ -22,6 +22,7 @@ export interface AuditEvent {
   target?: string;   // whom a write reaches: session id, mail recipient, sling target (rig-qualified), "mail:<id>"
   rig?: string;
   ref?: string;      // the mail message or bead the write acts on
+  command?: string;  // run_command: the full command (redacted, never clipped; at most 8000 characters). Its output is never audited
 }
 
 /** A stable, non-secret tag for an OAuth client id: the first 8 hex characters of its SHA-256 (the same tag the tool lines use). */
@@ -47,6 +48,7 @@ export class AuditLog {
     const line = JSON.stringify({ ts: this.now().toISOString(), ...e,
       args: e.args === undefined ? undefined : redactText(JSON.stringify(e.args)).slice(0, 300),
       note: e.note ? redactText(e.note).slice(0, 200) : undefined,
+      command: e.command === undefined ? undefined : redactText(e.command),
       // redact BEFORE clipping (a clipped secret can fall under a pattern threshold), one line, first 80 characters only
       preview: e.preview ? redactText(e.preview).replace(/\s+/g, " ").trim().slice(0, 80) : undefined });
     fs.appendFileSync(this.file, line + "\n", { mode: 0o600 });
