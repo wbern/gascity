@@ -144,15 +144,13 @@
 # rather than annotated because the review that matters is whether the
 # short-circuit should be probing at all, not whether it called correctly.
 #
-# Three rows are fork-local sites that predate this guard on the fork and were
+# Two rows are fork-local sites that predate this guard on the fork and were
 # pinned when upstream's guard first scanned the fork (gcw-o4qtt upstream
 # sync), not new readers: cmd/gc/wisp_gc_async.go's launchWispGC (wisp GC run
-# off the controller tick, #213), internal/api/huma_handlers_beads.go's
-# humaHandleBeadEphemeral (the ephemeral-bead list endpoint) and
-# cmd/gc/cmd_worktree.go's worktreeReapRigStores (worktree reclamation). Each
-# enumerates every rig store on purpose: they sweep or list across the whole
-# city rather than resolving one id. They await a storeref migration slice
-# like the upstream rows above.
+# off the controller tick, #213) and cmd/gc/cmd_worktree.go's
+# worktreeReapRigStores (worktree reclamation). Each enumerates every rig store
+# on purpose: they sweep across the whole city rather than resolving one id.
+# They await a storeref migration slice like the upstream rows above.
 cmd/gc/api_state.go	BeadStores	a:BeadStores	1
 cmd/gc/api_state.go	BeadStores	ast:returns-store-list	1
 cmd/gc/api_state.go	beadEventConfiguredStoreLocked	ast:uncounted-call-spelling	1
@@ -233,9 +231,7 @@ internal/api/handler_convoy_dispatch.go	workflowStoresWith	a:BeadStores	1
 internal/api/handler_convoys.go	isGraphConvoyID	a:BeadStores	1
 internal/api/handler_sling.go	sourceWorkflowStores	a:BeadStores	2
 internal/api/handler_status.go	statusWorkCounts	a:BeadStores	1
-internal/api/huma_handlers_beads.go	humaHandleBeadEphemeral	a:BeadStores	1
 internal/api/huma_handlers_beads.go	humaHandleBeadList	a:BeadStores	1
-internal/api/huma_handlers_beads.go	humaHandleBeadReady	a:BeadStores	1
 internal/api/residency_by_id.go	WorkLegsForID	c:WorkAxisRouter	1
 internal/api/residency_by_id.go	resolveLegByConfiguredIDPrefix	d:IDInNamespace	1
 internal/api/state.go	(file-scope)	a:BeadStores	1
