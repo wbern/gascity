@@ -1536,7 +1536,6 @@ cmd/gc/session_name_lookup.go	ensurePoolSessionIdentifiersAvailable	raw-param	1
 cmd/gc/session_name_lookup.go	ensurePoolSessionNameAvailable	mint	1
 cmd/gc/session_name_lookup.go	ensurePoolSessionNameAvailable	raw-param	1
 cmd/gc/session_name_lookup.go	findSessionNameByAgentLabel	raw-param	1
-cmd/gc/session_name_lookup.go	findSessionNameByMetadata	mint	1
 cmd/gc/session_name_lookup.go	findSessionNameByMetadata	raw-param	1
 cmd/gc/session_name_lookup.go	findSessionNameByTemplate	raw-param	1
 cmd/gc/session_name_lookup.go	lookupPoolSessionNameCandidates	raw-param	1

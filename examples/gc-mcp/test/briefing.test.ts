@@ -249,6 +249,15 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
 });
 
 describe("what_is_working_on: 'what is steve working on?'", () => {
+  it("says an agent reports an error, and never claims 'is active' when the state is unknown (ADR-0009, #286 review)", async () => {
+    const err = await city({ ...FIXTURE, detail: { "gc2-wisp-s1": { program_status: { state: "error" }, activity: "idle" } } }).tool("what_is_working_on").handler({ session: "steve" });
+    expect(err.structured).toMatchObject({ state: "reporting an error" });
+    expect(err.text).toMatch(/^crm steve is reporting an error/);
+    expect(err.text).not.toMatch(/is active|is idle|failed/);
+    const unk = await city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity: null, turn: null, program_status: null, active_bead: null } } }).tool("what_is_working_on").handler({ session: "steve" });
+    expect(unk.structured).toMatchObject({ state: "unknown" });
+    expect(unk.text).toBe("I can't tell what crm steve is doing.");
+  });
   it("resolves a spoken name or the default session and answers in 1-2 sentences with the bead TITLE", async () => {
     const c = city(FIXTURE);
     const r = await c.tool("what_is_working_on").handler({ session: "steve" });

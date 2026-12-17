@@ -162,13 +162,26 @@ func (s *Server) humaHandleSessionGet(ctx context.Context, input *SessionGetInpu
 	cfg := s.state.Config()
 	sp := s.state.SessionProvider()
 
-	id, err := s.resolveSessionGetID(store, input)
-	if err != nil {
-		return nil, humaResolveError(err)
+	var (
+		id   string
+		info session.Info
+		pr   session.PersistedResponse
+		err  error
+	)
+	if input.Live {
+		id, info, pr, err = s.sessionGetLive(store, mgr, input)
+	} else {
+		id, err = s.resolveSessionGetID(store, input)
+		if err != nil {
+			return nil, humaResolveError(err)
+		}
+		info, pr, err = sessionGetEnriched(session.NewStore(store), mgr, id)
+		if err != nil {
+			return nil, humaSessionManagerError(err)
+		}
 	}
-	info, pr, err := sessionGetEnriched(session.NewStore(store), mgr, id)
 	if err != nil {
-		return nil, humaSessionManagerError(err)
+		return nil, err
 	}
 	var strictOutput string
 	if input.PeekStrict {
@@ -190,13 +203,39 @@ func (s *Server) humaHandleSessionGet(ctx context.Context, input *SessionGetInpu
 	if len(s.conversationLaneKinds()) > 0 {
 		resp.Turn = s.observedSessionTurn(id, info.Generation)
 	}
-	freshness := cacheAgeSeconds(store)
+	var freshness cacheFreshness
+	if !input.Live {
+		freshness = cacheAgeSeconds(store)
+	}
 	return &IndexOutput[sessionResponse]{
 		Index:        index,
 		CacheAgeS:    freshness.ageS,
 		CacheRefresh: freshness.refresh,
 		Body:         resp,
 	}, nil
+}
+
+func (s *Server) sessionGetLive(store beads.SessionStore, mgr *session.Manager, input *SessionGetInput) (string, session.Info, session.PersistedResponse, error) {
+	id := input.ID
+	if !input.ExactID {
+		var err error
+		id, err = s.resolveSessionGetID(store, input)
+		if err != nil {
+			return "", session.Info{}, session.PersistedResponse{}, humaResolveError(err)
+		}
+	}
+	sessFront := session.NewStore(store)
+	// Always perform an independent live read rather than sharing an in-flight
+	// fetch across callers: a request arriving after an external Dolt commit
+	// must never join a read that captured the pre-commit row.
+	info, pr, err := sessionGetEnrichedLive(sessFront, mgr, id)
+	if err != nil {
+		if input.ExactID && errors.Is(err, session.ErrNotSession) {
+			return "", session.Info{}, session.PersistedResponse{}, humaResolveError(fmt.Errorf("%w: %q", session.ErrSessionNotFound, id))
+		}
+		return "", session.Info{}, session.PersistedResponse{}, humaSessionManagerError(err)
+	}
+	return id, info, pr, nil
 }
 
 // --- Session Create ---

@@ -65,6 +65,15 @@ function checkPath(p: string, label: string): void {
 }
 
 /** The MCP endpoint path. Defaults to `dflt` (the issuer's path, or /mcp when the issuer is the host root). */
+/** GC_MCP_PORT: unset or empty is 47811; otherwise plain decimal 1-65535, else it throws (Number("x") would bind an ephemeral port). */
+export function resolvePort(env: Record<string, string | undefined>): number {
+  const raw = env.GC_MCP_PORT;
+  if (raw === undefined || raw === "") return 47811;
+  const port = /^[1-9]\d{0,4}$/.test(raw) ? Number(raw) : NaN;
+  if (!(port <= 65535)) throw new Error(`GC_MCP_PORT must be a whole number from 1 to 65535, got ${JSON.stringify(raw).slice(0, 20)}`);
+  return port;
+}
+
 export function resolveMcpPath(env: Record<string, string | undefined>, dflt = "/mcp"): string {
   const p = env.GC_MCP_PATH ?? dflt;
   if (p === "/") return "/";

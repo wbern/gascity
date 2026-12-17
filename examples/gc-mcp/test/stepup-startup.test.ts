@@ -18,7 +18,8 @@ const HASH = hashPassphraseForTest();
 function startMain(env: Record<string, string>) {
   const state = tmp();
   // An unroutable API URL: a run that got past configuration would hang or fail on the network, never exit 2 with our message.
-  const r = spawnSync(process.execPath, [path.join(OUT, "main.js")], { env: { PATH: process.env.PATH ?? "", HOME: state, GC_MCP_OWNER_HASH: HASH, GC_MCP_STATE_DIR: state, GC_MCP_API_URL: "http://127.0.0.1:1", GC_MCP_PORT: "0", ...env }, encoding: "utf8", timeout: 20_000 });
+  // It stops at the supervisor lookup, before listen, so the (valid: 0 is refused since #286) port is never bound.
+  const r = spawnSync(process.execPath, [path.join(OUT, "main.js")], { env: { PATH: process.env.PATH ?? "", HOME: state, GC_MCP_OWNER_HASH: HASH, GC_MCP_STATE_DIR: state, GC_MCP_API_URL: "http://127.0.0.1:1", GC_MCP_PORT: "47899", ...env }, encoding: "utf8", timeout: 20_000 });
   return { code: r.status, err: r.stderr };
 }
 const secretFile = (mode: number) => { const f = path.join(tmp(), "totp"); fs.writeFileSync(f, base32Encode(Buffer.alloc(20, 9)) + "\n"); fs.chmodSync(f, mode); return f; };

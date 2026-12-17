@@ -119,8 +119,8 @@ With writes enabled and `gc:write` granted, `mail_send`, `mail_reply` and
 to a named target in a named rig, optionally using a formula. Creation and routing
 are separate calls, so a failed route leaves the created bead visible. No force,
 reassign, close, archive, delete, configuration or lifecycle action is exposed.
-Optional session lists govern session tools; they do not restrict these explicit
-mail and work actions.
+The optional session deny/allow lists also guard who these actions reach (deny
+wins): the mail recipient and the `bead_sling` target.
 
 All five actions enter `WriteGate.run`, share its rate limit and kill switch,
 validate strict input schemas, audit attempts without mail/task bodies, and call

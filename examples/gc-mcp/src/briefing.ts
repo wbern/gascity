@@ -236,7 +236,9 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
           : state === "waiting for input" ? `${name} is waiting for you${waitingFor ? `: ${waitingFor}` : "."}`
           : state === "stuck" ? `${name} looks stuck.`
           : state === "not running" ? `${name} is not running.`
-          : state === "idle" ? `${name} is idle${title ? `; it last worked on ${title}` : ""}.` : `${name} is active, but I can't tell what it is doing.`;
+          : state === "idle" ? `${name} is idle${title ? `; it last worked on ${title}` : ""}.`
+          : state === "reporting an error" ? `${name} is reporting an error${title ? ` while on ${title}` : ""}.`
+          : `I can't tell what ${name} is doing.`;   // unknown: nothing observed, so no "active" claim (ADR-0009)
         return { text: clip(text, 280), structured: { found: true, name, state, derived: true, source: stateSource(full, isWaiting), working_on: title || undefined, waiting_for: waitingFor || undefined, untrusted: !!(title || waitingFor) } };
       }),
     },

@@ -7,9 +7,11 @@ function toInt(ip: string): number | null {
   return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
 }
 export function parseCidr(c: string): { net: number; mask: number } {
-  const [ip, bitsS] = c.split("/");
-  const net = toInt(ip), bits = Number(bitsS);
-  if (net === null || !Number.isInteger(bits) || bits < 0 || bits > 32) throw new Error(`bad CIDR: ${c}`);
+  const parts = c.split("/");
+  // Exactly "a.b.c.d/N" with N plain decimal: Number("") is 0, so a lax parse would turn "1.2.3.4/" into 0.0.0.0/0.
+  const net = parts.length === 2 ? toInt(parts[0]) : null;
+  const bits = parts.length === 2 && /^\d{1,2}$/.test(parts[1]) ? Number(parts[1]) : NaN;
+  if (net === null || !(bits >= 0 && bits <= 32)) throw new Error(`bad CIDR: ${c}`);
   const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
   return { net: (net & mask) >>> 0, mask };
 }
