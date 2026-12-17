@@ -9,10 +9,11 @@ import { validateChatgptRedirects, type ChatgptClientSpec } from "./oauth.js";
 import { DEFAULT_WRITE_DENY, validatePatterns, type WriteConfig } from "./writes.js";
 import { validateExtraRedirects } from "./dcr.js";
 import { resolveCity } from "./city.js";
-import { resolveNetwork, resolveMcpPath, resolveIssuerPath } from "./netconfig.js";
+import { resolveNetwork, resolveMcpPath, resolveIssuerPath, resolvePort } from "./netconfig.js";
 import { stepUpFromEnv, LOCK_FILE } from "./stepup.js";
 
-const port = Number(process.env.GC_MCP_PORT ?? 47811);
+let port: number;
+try { port = resolvePort(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 const ownerHash = process.env.GC_MCP_OWNER_HASH;
 if (!ownerHash?.startsWith("scrypt1$")) {
   console.error("GC_MCP_OWNER_HASH is required (create one with: node scripts/hash-passphrase.mjs)");

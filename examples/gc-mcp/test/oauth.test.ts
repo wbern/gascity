@@ -361,6 +361,40 @@ describe("refresh rotation and reuse detection", () => {
     expect((await s.refresh(t2.refresh_token)).status).toBe(400); // family revoked
     expect((await s.mcpCall(t2.access_token)).status).toBe(401);
   });
+  it("a refresh naming the wrong resource is refused WITHOUT burning the token: the retry works and the family survives (#286 review)", async () => {
+    const s = await boot();
+    const t1 = await s.login();
+    const bad = await fetch(`${s.base}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", client_id: CID, refresh_token: t1.refresh_token, resource: `${s.base}/other` }) });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as any).error).toBe("invalid_target");
+    const ok = await s.refresh(t1.refresh_token);
+    expect(ok.status).toBe(200);                                         // not treated as a replay
+    const t2 = (await ok.json()) as { access_token: string };
+    expect((await s.mcpCall(t2.access_token)).status).toBe(200);        // family not revoked
+  });
+});
+
+describe("authorization code exchange: redirect_uri (OAuth 2.1 4.1.3, #286 review)", () => {
+  const exchange = (s: Awaited<ReturnType<typeof boot>>, code: string, verifier: string, redirect?: string) =>
+    fetch(`${s.base}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", client_id: CID, code, code_verifier: verifier, resource: s.res, ...(redirect === undefined ? {} : { redirect_uri: redirect }) }) });
+  for (const [name, redirect] of [["omitted", undefined], ["empty", ""], ["different", "https://claude.ai/api/mcp/other"]] as const) {
+    it(`refuses a token request whose redirect_uri is ${name}, and the code stays single-use`, async () => {
+      const s = await boot();
+      const { verifier, c } = await s.flow();
+      const code = s.getCode(c);
+      const r = await exchange(s, code, verifier, redirect);
+      expect(r.status).toBe(400);
+      expect(((await r.json()) as any).error).toBe("invalid_grant");
+      expect((await s.token(code, verifier)).status).toBe(400);          // burned even on failure
+    });
+  }
+  it("accepts the exact redirect_uri of the authorization request", async () => {
+    const s = await boot();
+    const { verifier, c } = await s.flow();
+    expect((await exchange(s, s.getCode(c), verifier, CB)).status).toBe(200);
+  });
 });
 
 describe("consent abuse limits", () => {

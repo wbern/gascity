@@ -133,16 +133,6 @@ func readCodexComposer(lines []string, message string) codexSubmitObservation {
 	if start < 0 {
 		return obs
 	}
-	// Only the status adjacent to the live composer can describe its turn.
-	// Draft text and older transcript output are not busy-state evidence.
-	for i := start - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" {
-			continue
-		}
-		obs.busy = (strings.HasPrefix(line, "• Working") || strings.HasPrefix(line, "Working (")) && strings.Contains(line, "esc to interrupt")
-		break
-	}
 	// Footer controls belong to the trailing footer block, never to an
 	// arbitrary line within the draft. Keep hard newlines and input spaces;
 	// capture-pane -J already joins terminal soft wraps.
@@ -154,10 +144,30 @@ func readCodexComposer(lines []string, message string) codexSubmitObservation {
 	for footer > start+1 && codexFooterLine(strings.TrimSpace(lines[footer-1])) {
 		footer--
 	}
-	if footer < end {
+	// Codex can draw matching full-width rules around the input. Draft
+	// continuation rows are indented, so keep the rules column-sensitive.
+	statusStart := start
+	framed := start > 0 && footer > start+1 &&
+		strings.HasPrefix(lines[start-1], "─") &&
+		strings.Trim(lines[start-1], "─") == "" &&
+		lines[start-1] == lines[footer-1]
+	if framed {
+		statusStart--
+	}
+	// Only the status adjacent to the live composer can describe its turn.
+	// Draft text and older transcript output are not busy-state evidence.
+	for i := statusStart - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		obs.busy = (strings.HasPrefix(line, "• Working") || strings.HasPrefix(line, "Working (")) && strings.Contains(line, "esc to interrupt")
+		break
+	}
+	if footer < end || framed {
 		// Consume exactly one separator. Earlier blank lines remain input;
 		// a draft may itself contain footer-like text or trailing newlines.
-		if footer <= start+1 || strings.TrimSpace(lines[footer-1]) != "" {
+		if !framed && (footer <= start+1 || strings.TrimSpace(lines[footer-1]) != "") {
 			return obs
 		}
 		for _, line := range lines[footer:end] {

@@ -1230,6 +1230,14 @@ export const READ_CATALOG = [
         "schema": {
           "type": "boolean"
         }
+      },
+      {
+        "name": "live",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "boolean"
+        }
       }
     ]
   },

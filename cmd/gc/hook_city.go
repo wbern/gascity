@@ -110,6 +110,8 @@ func (h *hookCity) claimOps() hookClaimOps {
 	ops.EmitExecutionStepStarted = func(step beads.Bead, dir string, env []string, assignee string) {
 		emitExecutionStepStarted(h.recorder(), step, dir, env, assignee)
 	}
+	ops.defaultEmitExecutionStepStarted = true
+	ops.cityRecorder = h.recorder
 	ops.EnqueueContinuationNudge = func(assignee, rootID string, stderr io.Writer) {
 		continuationNudgeEnqueueAt(h.path, assignee, rootID, stderr)
 	}
