@@ -20795,6 +20795,10 @@ export type GetV0CityByCityNameSessionByIdData = {
          * Resolve {id} as an exact session bead id only: a single point read that also finds closed sessions and answers 404 when no bead has that id. Skips the alias, runtime session_name, configured-name and closed-session name lookups. For callers holding a durable id.
          */
         exact_id?: boolean;
+        /**
+         * Bypass the supervisor's in-memory bead cache and read the session bead directly from the backing store.
+         */
+        live?: boolean;
     };
     url: '/v0/city/{cityName}/session/{id}';
 };

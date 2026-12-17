@@ -45,15 +45,79 @@ type BdBackupFreshnessCheck struct {
 }
 
 // NewBdBackupFreshnessCheckForConfig creates a freshness check across the city
-// and all managed rig scope roots, using preloaded city config to avoid
-// reparsing city.toml during doctor registration.
+// and every managed rig scope root that is not currently suspended, using
+// preloaded city config to avoid reparsing city.toml during doctor
+// registration. See withoutSuspendedRigScopeRoots for why suspended rigs are
+// excluded.
 func NewBdBackupFreshnessCheckForConfig(cityPath string, cfg *config.City, cfgErr error) *BdBackupFreshnessCheck {
+	scopeRoots := managedDoltScopeRootsForConfig(cityPath, cfg, cfgErr)
+	if cfgErr == nil {
+		scopeRoots = withoutSuspendedRigScopeRoots(cityPath, cfg, scopeRoots)
+	}
 	return &BdBackupFreshnessCheck{
 		cityPath:   cityPath,
-		scopeRoots: managedDoltScopeRootsForConfig(cityPath, cfg, cfgErr),
+		scopeRoots: scopeRoots,
 		maxAge:     defaultBackupFreshnessMaxAge,
 		now:        time.Now,
 	}
+}
+
+// withoutSuspendedRigScopeRoots drops the scope roots of rigs that are
+// currently suspended, so this check and BulkDeleteSafe judge exactly the rig
+// set the backup job maintains. mol-dog-backup deliberately leaves suspended
+// rigs cold (a bd call would restart a suspended scope's retired proxy and
+// Dolt, and nothing writes to it while it is suspended), and the order-tracking
+// sweep skips them for the same reason (orderTrackingSweepTargetsForConfig in
+// cmd/gc), so the gate guards no deletion in them. Judging their backups anyway
+// let one long-suspended rig block retention city-wide indefinitely, with no
+// backup action able to clear it short of resuming the rig.
+//
+// Suspension is the effective state — the runtime override in
+// .gc/runtime/suspension-state.json merged with each rig's authored default —
+// resolved by orderFiringCurrentSuspendedRigs, the same rule `gc rig list`
+// applies (buildEffectiveSuspendedRigNames in cmd/gc). The city scope is never
+// dropped, and a root shared with any active rig stays checked.
+func withoutSuspendedRigScopeRoots(cityPath string, cfg *config.City, scopeRoots []string) []string {
+	if cfg == nil {
+		return scopeRoots
+	}
+	suspended := orderFiringCurrentSuspendedRigs(cfg, cityPath)
+	if len(suspended) == 0 {
+		return scopeRoots
+	}
+	resolve := func(rigPath string) string {
+		rigPath = strings.TrimSpace(rigPath)
+		if rigPath == "" {
+			return ""
+		}
+		if !filepath.IsAbs(rigPath) {
+			rigPath = filepath.Join(cityPath, rigPath)
+		}
+		return filepath.Clean(rigPath)
+	}
+	skip := make(map[string]bool)
+	for _, rig := range cfg.Rigs {
+		if root := resolve(rig.Path); root != "" && suspended[strings.TrimSpace(rig.Name)] {
+			skip[root] = true
+		}
+	}
+	for _, rig := range cfg.Rigs {
+		if root := resolve(rig.Path); root != "" && !suspended[strings.TrimSpace(rig.Name)] {
+			delete(skip, root)
+		}
+	}
+	delete(skip, filepath.Clean(cityPath))
+	if len(skip) == 0 {
+		return scopeRoots
+	}
+	kept := make([]string, 0, len(scopeRoots))
+	for _, root := range scopeRoots {
+		if skip[filepath.Clean(strings.TrimSpace(root))] {
+			continue
+		}
+		kept = append(kept, root)
+	}
+	return kept
 }
 
 // NewBdBackupFreshnessCheckForScopeRoots creates a freshness check over an

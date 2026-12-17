@@ -644,11 +644,18 @@ func cmdHookWithOptionsContext(ctx context.Context, args []string, opts hookComm
 		triggerStoreDir := ""
 		triggerStoreRef := ""
 		if sessionTemplateContext && !opts.SkipTrigger {
-			var code int
-			var handled bool
-			triggerBeadID, triggerStoreRef, code, handled = currentHookClaimTriggerVia(city.sessionFront, sessionID, opts, stdout, stderr)
-			if handled {
-				return code
+			if fencedSession != nil {
+				// fenceHookClaimSession already verified this session and
+				// loaded its current row in this pre-query phase.
+				triggerBeadID = strings.TrimSpace(fencedSession.TriggerBeadID)
+				triggerStoreRef = strings.TrimSpace(fencedSession.TriggerBeadStoreRef)
+			} else {
+				var code int
+				var handled bool
+				triggerBeadID, triggerStoreRef, code, handled = currentHookClaimTriggerVia(city.sessionFront, sessionID, opts, stdout, stderr)
+				if handled {
+					return code
+				}
 			}
 			if triggerBeadID != "" {
 				triggerStoreDir, err = hookTriggerStoreDir(cityPath, cfg, &a, triggerStoreRef)
@@ -674,8 +681,10 @@ func cmdHookWithOptionsContext(ctx context.Context, args []string, opts hookComm
 			// The process env, as the pre-claim fence reads the token:
 			// queryEnv has GC_INSTANCE_TOKEN filtered out.
 			StartedFence: hookStartedFenceOf(os.Environ()),
-			// The fenced row, so the worktree check costs no extra read.
-			PoolSeat: hookClaimPoolSeatFor(cityPath, cityName, cfg.Rigs, fencedSession, &a),
+			// The fenced row, so the worktree check, pre-query drain skip, and
+			// session work_dir fallback cost no extra session-store reads.
+			FencedSession: fencedSession,
+			PoolSeat:      hookClaimPoolSeatFor(cityPath, cityName, cfg.Rigs, fencedSession, &a),
 		}
 		requiresEvidence, evidenceErr := hookExecutionEvidenceEnabled(cfg)
 		if evidenceErr != nil {
@@ -683,29 +692,37 @@ func cmdHookWithOptionsContext(ctx context.Context, args []string, opts hookComm
 			return 1
 		}
 		if !requiresEvidence && sessionID != "" {
-			front, err := city.sessionFront()
-			if err != nil {
-				fmt.Fprintf(stderr, "gc hook --claim: execution evidence unavailable: %v\n", err) //nolint:errcheck // best-effort diagnostic
-				return 1
+			if fencedSession != nil {
+				// OFF cannot erase prior enrollment; reuse the already-loaded
+				// pre-selection session row's work_started cell.
+				requiresEvidence = strings.TrimSpace(fencedSession.WorkStartedRaw) != ""
+			} else {
+				front, err := city.sessionFront()
+				if err != nil {
+					fmt.Fprintf(stderr, "gc hook --claim: execution evidence unavailable: %v\n", err) //nolint:errcheck // best-effort diagnostic
+					return 1
+				}
+				// OFF cannot erase prior enrollment. Only an authoritative read
+				// can establish that this session has no execution evidence.
+				_, _, enrolled, err := front.ExecutionEvidence(sessionID)
+				if err != nil {
+					fmt.Fprintf(stderr, "gc hook --claim: execution evidence unavailable: %v\n", err) //nolint:errcheck // best-effort diagnostic
+					return 1
+				}
+				requiresEvidence = enrolled
 			}
-			// OFF cannot erase prior enrollment. Only an authoritative read
-			// can establish that this session has no execution evidence.
-			_, _, enrolled, err := front.ExecutionEvidence(sessionID)
-			if err != nil {
-				fmt.Fprintf(stderr, "gc hook --claim: execution evidence unavailable: %v\n", err) //nolint:errcheck // best-effort diagnostic
-				return 1
-			}
-			requiresEvidence = enrolled
 		}
 		if requiresEvidence && sessionID != "" {
 			claimOpts.ExecutionFence = &executionFence
 		}
-		return claimHookWork(city, workQuery, workDir, queryEnv, stores, workStores, claimOpts, emitQueryFailure, stdout, stderr)
+		baseRun := inProcessWorkQueryRunner(ctx, cityPath, cfg, &a, topo, workQuery, shellWorkQueryWithEnv)
+		return claimHookWorkWithBaseRunner(city, workQuery, workDir, queryEnv, stores, workStores, claimOpts, emitQueryFailure, baseRun, stdout, stderr)
 	}
 	// The discovery door is fenced too: a draining seat must not be handed its
 	// preassigned continuation sibling by the packs' post-close `gc hook`.
 	visibility := hookDiscoveryVisibility(city, cityName, &a, identityCandidates, routeTargets, stderr)
-	runner := hookDiscoveryRunner(stores, hookRigLegRunner(cityPath, cfg, stores, shellWorkQueryWithEnv), visibility, emitQueryFailure, stderr)
+	baseRun := inProcessWorkQueryRunner(ctx, cityPath, cfg, &a, topo, workQuery, shellWorkQueryWithEnv)
+	runner := hookDiscoveryRunner(stores, hookRigLegRunner(cityPath, cfg, stores, baseRun), visibility, emitQueryFailure, stderr)
 	return hookDiscover(ctx, workQuery, workDir, false, hookDiscoveryOptions(assignee, identityCandidates, queryEnv, opts, strictDrainAck), city.claimOps(), runner, stdout, stderr, visibility)
 }
 
@@ -1024,6 +1041,10 @@ func hookClaimSessionEligibility(info session.Info, instanceToken string) (hookC
 // ops alone. workStores is every physical residence of the agent's work (the
 // scoped stores are the read set; claim handback needs the whole set).
 func claimHookWork(city *hookCity, workQuery, workDir string, queryEnv []string, stores, workStores []hookStore, claimOpts hookClaimOptions, emitFailure func(command string, err error), stdout, stderr io.Writer) int {
+	return claimHookWorkWithBaseRunner(city, workQuery, workDir, queryEnv, stores, workStores, claimOpts, emitFailure, shellWorkQueryWithEnv, stdout, stderr)
+}
+
+func claimHookWorkWithBaseRunner(city *hookCity, workQuery, workDir string, queryEnv []string, stores, workStores []hookStore, claimOpts hookClaimOptions, emitFailure func(command string, err error), baseRun hookStoreRunner, stdout, stderr io.Writer) int {
 	// The city relocates a class and its front door could not be projected.
 	// Claiming through the work store anyway would write ownership into a
 	// ledger that does not hold the bead, which is the wrong-answer lane this
@@ -1046,7 +1067,7 @@ func claimHookWork(city *hookCity, workQuery, workDir string, queryEnv []string,
 	// whatever is left on the way out (a release, a reclaim, a claim that
 	// stopped on an error).
 	defer ops.announceBeadEvents()
-	run := hookRigLegRunner(city.path, city.cfg, stores, shellWorkQueryWithEnv)
+	run := hookRigLegRunner(city.path, city.cfg, stores, baseRun)
 	return claimHookWorkWithRunner(workQuery, workDir, queryEnv, stores, claimOpts, ops, run, emitFailure, stdout, stderr)
 }
 

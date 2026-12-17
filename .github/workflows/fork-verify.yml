@@ -348,4 +348,6 @@ jobs:
           # Bound the peak the OOM came from. ubuntu-24.04 is 4 vCPU / 16GB;
           # the unbounded default is what exhausted a 10-core workstation.
           LINT_FLAGS: --concurrency=2 --timeout=20m
-        run: make lint
+        # The cmd/gc test analyzer can use most of a hosted runner's RAM.
+        # Run one Bazel action at a time so concurrent compilers cannot exhaust it.
+        run: make lint NOGO_BUILD_FLAGS="--keep_going --output_groups=nogo_fix --jobs=1"
