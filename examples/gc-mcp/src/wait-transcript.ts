@@ -1,6 +1,22 @@
 import {GcClient, GcError, TRANSCRIPT_MAX_BYTES} from './gc-client.js';
 export interface TranscriptTurn { id?: string; role?: string; text?: string; timestamp?: string }
 
+/** What the transcript endpoint served instead of a faithful conversation. */
+export type FallbackProjection = 'terminal_preview' | 'unknown';
+/** The supervisor could not read the provider's conversation log and served a fallback (format "text" is a terminal
+ * preview). That is NOT an empty conversation: the reply may already be on screen, so callers must say so. */
+export class ConversationUnavailable extends Error {
+ constructor(readonly projection: FallbackProjection) {
+  super(`Conversation transcript unavailable; the supervisor served ${projection === 'terminal_preview' ? 'a terminal preview' : 'an unknown projection'}`);
+  this.name = 'ConversationUnavailable';
+ }
+}
+/** The turns of a faithful conversation page; any other projection throws ConversationUnavailable. */
+export function conversationTurns(page: any): TranscriptTurn[] {
+ if (page?.format !== 'conversation') throw new ConversationUnavailable(page?.format === 'text' ? 'terminal_preview' : 'unknown');
+ return Array.isArray(page.turns) ? page.turns : [];
+}
+
 /** Per-call optimization only: never share cursors or transcript text between principals.
  * Keep the anchor BEFORE the earliest relevant output, and retain one preceding entry
  * so an in-progress tail can be re-read. Never advance it on polling: that would skip
@@ -10,7 +26,7 @@ export function waitTranscript(gc: GcClient, id: string, since: number) {
  return async (timeoutMs: number, signal?: AbortSignal): Promise<TranscriptTurn[]> => {
   const page: any = await gc.get(`/session/${encodeURIComponent(id)}/transcript`,
    {format:'conversation',tail:1,after:anchor},timeoutMs,TRANSCRIPT_MAX_BYTES,signal);
-  const turns: TranscriptTurn[] = Array.isArray(page.turns) ? page.turns : [];
+  const turns = conversationTurns(page);
   if (anchor && (page.id !== id || page.pagination?.has_newer_messages === true || turns.some(t => t.id === anchor)))
    throw new GcError(409,'Transcript cursor continuity is unknown. Do not resend.');
   if (!anchor && page.id === id && page.pagination?.has_newer_messages !== true && turns.length >= 2 &&

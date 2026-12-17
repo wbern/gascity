@@ -128,7 +128,7 @@ describe("authorization-code + PKCE flow", () => {
       const pathname = new URL(url).pathname;
       return Response.json(pathname.endsWith("/sessions")
         ? { total: 1, items: [{ id: "s1", alias: "agent", running: true }] }
-        : pathname.endsWith("/transcript") ? { id: "s1", turns } : { id: "s1", state: "active" });
+        : pathname.endsWith("/transcript") ? { id: "s1", format: "conversation", turns } : { id: "s1", state: "active" });
     }) as typeof fetch });
     const s = await boot({ callsPerMinute: 30, deps: { gc, markers, mailAgent: "human", now: () => new Date() } });
     const { access_token } = await s.login();

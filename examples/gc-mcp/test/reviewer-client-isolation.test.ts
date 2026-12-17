@@ -98,7 +98,7 @@ describe('OAuth client send-marker identity through HTTP MCP',()=>{
    const p=new URL(url).pathname;
    if(init.method==='POST'){posts++;return new Response(JSON.stringify({status:'accepted'}));}
    const body=p.endsWith('/sessions')?{total:1,items:[{id:'s1',alias:'agent',state:'active',running:true}]}
-    :p.endsWith('/transcript')?{turns:[{role:'assistant',text:'Reply for the sending client.',timestamp:new Date(sent+1000).toISOString()}]}
+    :p.endsWith('/transcript')?{format:'conversation',turns:[{role:'assistant',text:'Reply for the sending client.',timestamp:new Date(sent+1000).toISOString()}]}
     :{state:'active',program_status:{state:'idle'},last_active:new Date(sent+1000).toISOString()};
    return new Response(JSON.stringify(body));
   })as typeof fetch;
@@ -138,7 +138,7 @@ describe("persistent reply continuity through OAuth and HTTP MCP", () => {
    if(init.method==="POST"){posts++;pendingJournal=fs.readFileSync(sendJournalFile,"utf8");return new Response(JSON.stringify({status:"accepted"}));}
    reads++;
    const body=p.endsWith("/sessions")?{total:1,items:[{id:"s1",alias:"agent",state:"active",running:true}]}
-    :p.endsWith("/transcript")?{turns}:{id:"s1",state:"active"};
+    :p.endsWith("/transcript")?{format:"conversation",turns}:{id:"s1",state:"active"};
    return new Response(JSON.stringify(body));
   })as typeof fetch;
   const opts={allowDcr:true,writes:{enabled:true},sendJournalFile,stateFile:path.join(dir,"oauth.json"),replyStateFile:path.join(dir,"reply-state.json"),deps:{gc:new GcClient({baseUrl:"http://127.0.0.1:1",city:"gc2",fetchImpl}),mailAgent:"human",now:()=>new Date(sent),clock}};
