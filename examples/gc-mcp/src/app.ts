@@ -62,7 +62,8 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const markers = o.deps.markers ?? new SendMarkers({ file: o.replyStateFile, now });
   const briefings = o.deps.briefings ?? new Map<string, number>();
   if (o.stepup && !writesOn) throw new Error("step-up needs writes enabled: it guards the write tools");
-  const stepup = o.stepup ? new StepUp({ ...o.stepup, now, audit: (e) => audit.write(e), controlDir: o.writes?.controlDir ?? o.controlDir }) : undefined;
+  // Only an injected test clock is passed on: in production StepUp keeps Date.now for the TOTP step and a monotonic clock for its timers.
+  const stepup = o.stepup ? new StepUp({ ...o.stepup, ...(o.now ? { now: o.now } : {}), audit: (e) => audit.write(e), controlDir: o.writes?.controlDir ?? o.controlDir }) : undefined;
   const deps = writesOn
     ? { ...o.deps, readDeny, markers, briefings, ...(stepup ? { stepup } : {}), writes: new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
     : { ...o.deps, readDeny, markers, briefings };
@@ -240,7 +241,8 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     const client = req.auth?.clientId ?? "?";
     if (!callLimiter.hit(client)) { res.status(429).json({ error: "rate_limited" }); return; }
     const mcp = createMcpServer(deps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
-      { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: req.auth?.scopes ?? [], ...(typeof req.auth?.extra?.fam === "string" ? { fam: req.auth.extra.fam } : {}) });
+      // fam (the token family) is passed only with step-up on: it binds the unlock, and the write gate's replay and journal keys follow it.
+      { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: req.auth?.scopes ?? [], ...(stepup && typeof req.auth?.extra?.fam === "string" ? { fam: req.auth.extra.fam } : {}) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => { void transport.close(); void mcp.close(); });
     try {

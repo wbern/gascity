@@ -130,8 +130,12 @@ export interface Caller { principal: string; fam: string; app: string }
 export type UnlockRefusal = "bad_input" | "bad_code" | "replay" | "locked_out" | "no_family";
 export type UnlockResult = { ok: true; idle_remaining_s: number; hard_remaining_s: number } | { ok: false; reason: UnlockRefusal; unlock_blocked_s: number };
 export interface UnlockStatus { state: "unlocked" | "locked"; idle_remaining_s: number; hard_remaining_s: number; unlock_blocked_s: number }
-export interface StepUpOpts extends StepUpSettings { now?: () => number; audit: (e: AuditEvent) => void; controlDir?: string }
-interface Elevation { unlockedAt: number; lastActive: number; app: string; principal: string }
+/**
+ * now: the wall clock, used ONLY for the TOTP time step. monoNow: the clock every timer runs on (idle, hard cap, lockout); it must not go
+ * backwards, so a clock step cannot extend an unlock. Default: performance.now(), or the injected `now` when only that is given (tests).
+ */
+export interface StepUpOpts extends StepUpSettings { now?: () => number; monoNow?: () => number; audit: (e: AuditEvent) => void; controlDir?: string }
+interface Elevation { unlockedAt: number; lastActive: number; app: string; principal: string; step: number }
 
 export class StepUp {
   private elevations = new Map<string, Elevation>();
@@ -139,12 +143,14 @@ export class StepUp {
   private blockedUntil = 0;
   private lastStep = -1;
   private readonly now: () => number;
+  private readonly mono: () => number;
   readonly idleMs: number;
   readonly maxMs: number;
 
   constructor(private o: StepUpOpts) {
     if (o.secret.length < MIN_SECRET_BYTES) throw new Error(`the TOTP secret must be at least ${MIN_SECRET_BYTES} bytes`);
     this.now = o.now ?? Date.now;
+    this.mono = o.monoNow ?? o.now ?? (() => performance.now());
     this.idleMs = o.idleMs ?? DEFAULT_IDLE_S * 1000;
     this.maxMs = o.maxMs ?? DEFAULT_MAX_S * 1000;
     if (this.idleMs > this.maxMs) throw new Error("the step-up idle timeout must not exceed the hard maximum");
@@ -154,7 +160,7 @@ export class StepUp {
   private emit(note: string, ok: boolean, who: { app: string; principal: string }, more: Partial<AuditEvent> = {}) {
     this.o.audit({ kind: "auth", ok, note: `stepup ${note}`, app: who.app, client: clientTag(who.principal), ...more });
   }
-  private blockedMs(): number { return Math.max(0, this.blockedUntil - this.now()); }
+  private blockedMs(): number { return Math.max(0, this.blockedUntil - this.mono()); }
 
   /** Drops elevations that ran out (each audited once) and applies the STEPUP_LOCK control file. Called before every decision. */
   private sweep() {
@@ -165,7 +171,7 @@ export class StepUp {
       this.elevations.clear();
       this.o.audit({ kind: "auth", ok: true, note: "stepup lock_now (control file)", length: n });
     }
-    const t = this.now();
+    const t = this.mono();
     for (const [k, e] of this.elevations) {
       const idleEnd = e.lastActive + this.idleMs, hardEnd = e.unlockedAt + this.maxMs;
       if (t < idleEnd && t < hardEnd) continue;
@@ -178,7 +184,7 @@ export class StepUp {
     return principal && fam ? this.elevations.get(this.key(principal, fam)) : undefined;
   }
   private remaining(e: Elevation): { idle_remaining_s: number; hard_remaining_s: number } {
-    const t = this.now(), hard = e.unlockedAt + this.maxMs - t;
+    const t = this.mono(), hard = e.unlockedAt + this.maxMs - t;
     return { idle_remaining_s: Math.ceil(Math.min(e.lastActive + this.idleMs - t, hard) / 1000), hard_remaining_s: Math.ceil(hard / 1000) };
   }
 
@@ -194,7 +200,7 @@ export class StepUp {
     return found;
   }
   private fail(who: Caller, note: string) {
-    const t = this.now();
+    const t = this.mono();
     this.failures = this.failures.filter((x) => t - x < LOCKOUT_WINDOW_MS);
     this.failures.push(t);
     this.emit(note, false, who);
@@ -215,11 +221,17 @@ export class StepUp {
     if (!/^\d{6}$/.test(code)) return refuse("bad_input");
     const step = this.matchStep(code);
     if (step === undefined) { this.fail(who, "unlock_bad_code"); return refuse(this.blockedMs() > 0 ? "locked_out" : "bad_code"); }
-    if (step <= this.lastStep) { this.fail(who, "unlock_replay"); return refuse(this.blockedMs() > 0 ? "locked_out" : "replay"); }
+    if (step <= this.lastStep) {
+      // A client retrying the call that just unlocked THIS grant: the same answer again, without a failure and without touching its timers.
+      const mine = this.elevations.get(this.key(who.principal, who.fam));
+      if (mine && mine.step === step) { this.emit("unlock_repeat", true, who); return { ok: true, ...this.remaining(mine) }; }
+      this.fail(who, "unlock_replay");
+      return refuse(this.blockedMs() > 0 ? "locked_out" : "replay");
+    }
     this.lastStep = step;
-    this.failures = [];
-    const t = this.now();
-    const e: Elevation = { unlockedAt: t, lastActive: t, app: who.app, principal: who.principal };
+    // Failures are NOT cleared here: they age out of the 15-minute window, so the owner's unlocks cannot reset an attacker's count.
+    const t = this.mono();
+    const e: Elevation = { unlockedAt: t, lastActive: t, app: who.app, principal: who.principal, step };
     this.elevations.set(this.key(who.principal, who.fam), e);
     this.emit("unlock_ok", true, who);
     return { ok: true, ...this.remaining(e) };
@@ -248,7 +260,7 @@ export class StepUp {
   privileged(who: { principal?: string; fam?: string }): { ok: true; done: () => void } | { ok: false } {
     const e = this.active(who.principal, who.fam);
     if (!e) return { ok: false };
-    return { ok: true, done: () => { if (this.active(who.principal, who.fam) === e) e.lastActive = this.now(); } };
+    return { ok: true, done: () => { if (this.active(who.principal, who.fam) === e) e.lastActive = this.mono(); } };
   }
 
   /** WriteConfig.confirm: refuses every write without an active elevation; a write that was sent resets the idle timeout. */

@@ -209,6 +209,12 @@ export class WriteGate {
   /** Text as sent with provenance on: the client's display name and its OAuth client tag. */
   private label(ctx: WriteCtx, text: string): string { return withProvenance(text, ctx.client, clientTag(ctx.principal ?? ctx.client)); }
 
+  /**
+   * Whose replay cache, pending send and journal entry this is: the OAuth client id, plus the token family when the caller has one (step-up on),
+   * so a locked grant never receives another grant's cached result. Without a family it is the client id, as before.
+   */
+  private grant(ctx: WriteCtx): string { const id = ctx.principal ?? ctx.client; return ctx.fam ? `${id}\u0000${ctx.fam}` : id; }
+
   /** Spend one write from the caller's own bucket AND the global one, or neither. Returns the bucket that is full, if any. */
   private spend(ctx: WriteCtx): "client" | "global" | undefined {
     const key = `client:${ctx.principal ?? ctx.client}`;
@@ -307,17 +313,21 @@ export class WriteGate {
     if(to)resolved=clip(redactText(to.label),64);
     if(to){const perm=this.permitsParty(to);const label=clip(redactText(to.label),60);
       if(!perm.ok)return refuse(perm.reason,perm.reason==='denied_session'?`${label} is on the do-not-write list, so nothing was sent.`:`${label} is not on the write allow list, so nothing was sent.`);}
-    const digest=crypto.createHash('sha256').update([ctx.principal??ctx.client,kind,id,JSON.stringify(parsed.data)].join('\0')).digest('hex');
+    const digest=crypto.createHash('sha256').update([this.grant(ctx),kind,id,JSON.stringify(parsed.data)].join('\0')).digest('hex');
     const now=this.nowMs(),windowMs=this.cfg.replayWindowMs??REPLAY_WINDOW_MS;
     for(const[k,v]of this.replays)if(now-v.at>windowMs)this.replays.delete(k);
     const seen=this.replays.get(digest);if(seen){log('replayed',seen.res.structured.sent===true);return{...seen.res,structured:{...seen.res.structured,replayed:true}};}
     const pending=this.domainPending.get(digest);if(pending){const r=await pending;log('replayed',r.structured.sent===true);return{...r,structured:{...r.structured,replayed:true}};}
-    const full=this.spend(ctx);if(full)return refuse('rate_limited','Too many actions in the last minute. Try again shortly.',{limit:full});
+    // Without a confirm hook the buckets are spent here, as they always were; with one (the step-up) only after it allowed the write.
+    const rate=()=>{const full=this.spend(ctx);return full?refuse('rate_limited','Too many actions in the last minute. Try again shortly.',{limit:full}):undefined;};
+    if(!this.cfg.confirm){const limited=rate();if(limited)return limited;}
     const attempt=(async():Promise<WriteResult>=>{
       let confirmation:Confirmation;
       try{confirmation=await(this.cfg.confirm??confirmWrite)(this.confirmCtx(ctx,id,kind,preview.length));}
       catch{return refuse('confirmation_failed','Owner confirmation could not be checked, so nothing was sent.');}
       if(!confirmation.allow)return refuse(confirmation.code??'confirmation_refused',confirmation.say??'The owner confirmation was not given, so nothing was sent.');
+      // A confirmation hook is passed first, so writes it refuses cannot use up the owner's writes.
+      if(this.cfg.confirm){const limited=rate();if(limited)return limited;}
       if(!this.active)return refuse('writes_disabled','Writes are switched off by the owner.');
       // A failure may have happened after acceptance. Cache that uncertain outcome too: never blindly resend.
       const key=crypto.randomUUID();let result:WriteResult;
@@ -376,8 +386,8 @@ export class WriteGate {
     // 5. a repeated identical send within the window (voice clients retry) returns the first acknowledgement instead of sending twice
     const now = this.nowMs();
     const windowMs = this.cfg.replayWindowMs ?? REPLAY_WINDOW_MS;
-    const rkey = crypto.createHash("sha256").update([ctx.principal??ctx.client, kind, hit.id, intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
-    const requestDigest = crypto.createHash("sha256").update([ctx.principal??ctx.client, kind, query?.trim() ? normalize(query) : "$default", intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
+    const rkey = crypto.createHash("sha256").update([this.grant(ctx), kind, hit.id, intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
+    const requestDigest = crypto.createHash("sha256").update([this.grant(ctx), kind, query?.trim() ? normalize(query) : "$default", intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
     for (const [k, v] of this.replays) if (now - v.at > windowMs) this.replays.delete(k);
     const seen = this.replays.get(rkey);
     if (seen) { log("replayed", seen.res.structured.sent === true, hit.id); return { text: seen.res.text, structured: { ...seen.res.structured, replayed: true } }; }
@@ -387,7 +397,7 @@ export class WriteGate {
       log("replayed", result.structured.sent === true, hit.id);
       return { text: result.text, structured: { ...result.structured, replayed: true } };
     }
-    const durable = this.journal?.lookup(ctx.principal??ctx.client, rkey, requestDigest);
+    const durable = this.journal?.lookup(this.grant(ctx), rkey, requestDigest);
     if (durable) {
       if (durable.session !== String(hit.id)) return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { handle: durable.handle, idempotency_key: durable.key, completion: "not_proven" });
       const accepted = durable.outcome === "accepted";
@@ -395,12 +405,13 @@ export class WriteGate {
       return { text: accepted ? "Gas City already accepted that message. Completion is still unverified." : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
     }
     const attempt = (async (): Promise<WriteResult> => {
-      // 6. rate limit (a replay or a refusal above never spends it)
-      const full = this.spend(ctx);
-      if (full) return refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full });
-      // 7. the second-factor hook (allow today)
+      // 6. rate limit (a replay or a refusal above never spends it) and 7. the second-factor hook. With a hook installed (the step-up) the
+      // hook goes first, so writes it refuses cannot use up the owner's writes; without one the order is as it always was.
+      const rate = () => { const full = this.spend(ctx); return full ? refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full }) : undefined; };
+      if (!this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
       const c = await (this.cfg.confirm ?? confirmWrite)(this.confirmCtx(ctx, String(hit.id), kind, length, intent));
       if (!c.allow) return refuse(c.code ?? "confirmation_refused", c.say ?? `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);
+      if (this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
       // 8. send: a fresh idempotency key per call, and a marker so wait_for_reply knows "since when"
       const key = crypto.randomUUID();
@@ -408,12 +419,12 @@ export class WriteGate {
       const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt);
       this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
-      this.journal?.begin({ digest: rkey, requestDigest, client: ctx.principal??ctx.client, operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
+      this.journal?.begin({ digest: rkey, requestDigest, client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
       try {
         const r = await send(String(hit.id), key);
         const requestId = typeof r.request_id === "string" ? redactText(r.request_id) : undefined;
-        this.journal?.finish(ctx.principal??ctx.client, rkey, "accepted", requestId && REQUEST_ID.test(requestId) ? requestId : undefined);
+        this.journal?.finish(this.grant(ctx), rkey, "accepted", requestId && REQUEST_ID.test(requestId) ? requestId : undefined);
         log("sent", true, hit.id);
         c.onSent?.();
         const queued = hit.running === false ? " The session is not running; delivery is not confirmed." : "";
@@ -428,7 +439,7 @@ export class WriteGate {
         return out;
       } catch (e) {
         if (e instanceof ReplyStateError) throw e; // A post-POST save failure must leave the pre-POST pending guard intact.
-        this.journal?.finish(ctx.principal??ctx.client, rkey, "unknown");
+        this.journal?.finish(this.grant(ctx), rkey, "unknown");
         const status = e instanceof GcError ? e.status : 0;
         log(`error:${status || "no_response"}`, false, hit.id);
         const why = e instanceof GcError ? clip(redactText(e.message), 80) : "unexpected error";

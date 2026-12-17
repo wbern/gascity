@@ -80,7 +80,8 @@ describe("step-up ON: the unlock lifecycle", () => {
     const wrong = String((Number(c) + 1) % 1e6).padStart(6, "0");
     expect(text(await s.call(token.access_token, "unlock", { code: wrong }))).toMatch(/not accepted/);
     expect((await s.call(token.access_token, "unlock", { code: c })).structuredContent.unlocked).toBe(true);
-    const again = await s.call(token.access_token, "unlock", { code: c });
+    const other = (await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token;
+    const again = await s.call(other, "unlock", { code: c });
     expect(again.structuredContent).toMatchObject({ unlocked: false, reason: "replay" });
     expect(text(again)).toMatch(/already used/);
   });
@@ -174,5 +175,36 @@ describe("step-up ON: the unlock lifecycle", () => {
     const tok = await second.refresh(CLAUDE, login.token.refresh_token);
     expect(text(await second.call(tok.access_token, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_TEXT);
     second.close();
+  });
+});
+
+describe("step-up ON: adversarial review findings", () => {
+  it("[2] a locked grant never gets another grant's cached write result (replay cache, pending dedup and journal are per grant)", async () => {
+    const { s, code } = await start();
+    const a = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    const b = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(a, "unlock", { code: code() });
+    expect((await s.call(a, "send_to_session", { session: "mayor", text: "deploy now" })).structuredContent.sent).toBe(true);
+    expect((await s.call(a, "mail_send", { to: "mayor", subject: "Hi" })).structuredContent.sent).toBe(true);
+    const rs = await s.call(b, "send_to_session", { session: "mayor", text: "deploy now" });
+    expect(text(rs)).toBe(LOCKED_TEXT);
+    expect(rs.structuredContent).toMatchObject({ sent: false, reason: "not_unlocked" });
+    expect(rs.structuredContent.replayed).toBeUndefined();
+    const rm = await s.call(b, "mail_send", { to: "mayor", subject: "Hi" });
+    expect(text(rm)).toBe(LOCKED_TEXT);
+    expect(s.sup.posts()).toHaveLength(2);
+    // the unlocked grant still gets its own replay protection
+    expect((await s.call(a, "send_to_session", { session: "mayor", text: "deploy now" })).structuredContent.replayed).toBe(true);
+    expect(s.sup.posts()).toHaveLength(2);
+  });
+  it("[5] refused locked writes do not use up the write rate limit", async () => {
+    const { s, code } = await start();
+    const thief = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    const owner = (await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token;
+    for (let i = 0; i < 25; i++) expect(text(await s.call(thief, "send_to_session", { session: "mayor", text: `spam ${i}` }))).toBe(LOCKED_TEXT);
+    for (let i = 0; i < 5; i++) expect(text(await s.call(thief, "mail_send", { to: "mayor", subject: `spam ${i}` }))).toBe(LOCKED_TEXT);
+    await s.call(owner, "unlock", { code: code() });
+    expect((await s.call(owner, "send_to_session", { session: "mayor", text: "real" })).structuredContent.sent).toBe(true);
+    expect((await s.call(owner, "mail_send", { to: "mayor", subject: "real" })).structuredContent.sent).toBe(true);
   });
 });

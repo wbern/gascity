@@ -293,7 +293,12 @@ token refreshes do not. Nothing extends the hard cap; saying a new code starts a
 
 **Codes.** A code's time step is accepted once per process, by any app (a transcript that heard the code cannot replay it), and a newer step makes older
 ones unusable. Five failed codes (wrong or replayed) within 15 minutes block `unlock` for EVERYONE for 15 minutes; a lockout does not drop an unlock that is
-already open. It is global on purpose: behind the NAT every caller has the same address, and there are only 10^6 codes.
+already open, and a successful unlock does not clear the count (failures only age out). It is global on purpose: behind the NAT every caller has the
+same address, and there are only 10^6 codes. A client retrying the very call that unlocked its own grant gets the same answer again (`unlock_repeat`),
+not a failure. The idle and hard timers run on a monotonic clock, so stepping the system clock back cannot extend an unlock.
+
+**Writes while locked.** A refused write does not spend the write rate limit, and with step-up on the write replay cache and send journal are kept per
+grant (client id and token family), so a locked grant never receives another grant's cached result.
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -310,7 +315,7 @@ and a terminal QR code. Scan it, then clear the terminal scrollback. `--show <fi
 an unlock is ever written to disk.
 
 **Audit** (`kind: "auth"`, `note: "stepup <event>"`, with the app name and client tag, never the code): `unlock_ok`, `unlock_bad_code`, `unlock_replay`,
-`unlock_locked_out` (once when the lockout starts) and `unlock_locked_out (attempt refused)`, `expired_idle`, `expired_hard`, `lock_now`,
+`unlock_locked_out` (once when the lockout starts) and `unlock_locked_out (attempt refused)`, `unlock_repeat`, `expired_idle`, `expired_hard`, `lock_now`,
 `lock_now (control file)`, `write_refused_not_unlocked`. The refused write's own `kind: "write"` line has `result: "not_unlocked"`. Expiry is noticed at the
 next check of any unlock, so its line can be later than the moment it expired. The `unlock` tool's arguments are never written to the generic tool line.
 

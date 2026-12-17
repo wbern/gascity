@@ -156,14 +156,15 @@ describe("StepUp: unlock", () => {
     r.s.unlock(CLAUDE, ok);
     expect(JSON.stringify(r.events)).not.toContain(ok);
   });
-  it("a code is single-use per process: the same step is a replay, for this client or any other", () => {
+  it("a code is single-use per process: the same step is a replay for any other grant (the unlocking grant's retry is idempotent)", () => {
     const r = rig();
     const c = r.code();
     expect(r.s.unlock(CLAUDE, c).ok).toBe(true);
-    expect(r.s.unlock(CLAUDE, c)).toMatchObject({ ok: false, reason: "replay" });
+    expect(r.s.unlock(CLAUDE, c).ok).toBe(true);
     expect(r.s.unlock(GPT, c)).toMatchObject({ ok: false, reason: "replay" });
+    expect(r.s.unlock({ ...CLAUDE, fam: "famB" }, c)).toMatchObject({ ok: false, reason: "replay" });
     expect(r.s.status(GPT).state).toBe("locked");
-    expect(r.notes()).toEqual(["stepup unlock_ok", "stepup unlock_replay", "stepup unlock_replay"]);
+    expect(r.notes()).toEqual(["stepup unlock_ok", "stepup unlock_repeat", "stepup unlock_replay", "stepup unlock_replay"]);
   });
   it("an older step is a replay once a newer one was accepted; the next step's code works", () => {
     const r = rig();
@@ -344,5 +345,48 @@ describe("StepUp: locking and write refusal", () => {
     r.s.unlock(CLAUDE, r.code());
     const again = new StepUp({ secret: SECRET, now: r.now, audit: () => {} });
     expect(again.status(CLAUDE).state).toBe("locked");
+  });
+});
+
+// ---------------------------------------------------------------- findings of the independent adversarial review
+describe("StepUp: adversarial review findings", () => {
+  const wrongOf = (c: string) => String((Number(c) + 500_000) % 1_000_000).padStart(6, "0");
+  it("[1] the owner's successful unlock does not reset the global failure count: 4 bad, an unlock, 1 bad is a lockout", () => {
+    const r = rig();
+    for (let i = 0; i < LOCKOUT_FAILURES - 1; i++) r.s.unlock(GPT, wrongOf(r.code()));
+    expect(r.s.unlock(CLAUDE, r.code()).ok).toBe(true);
+    r.adv(30_000);
+    expect(r.s.unlock(GPT, wrongOf(r.code()))).toMatchObject({ ok: false, reason: "locked_out" });
+    expect(r.notes()).toContain("stepup unlock_locked_out");
+  });
+  it("[3] repeating the code that just unlocked this grant is an idempotent success, not a failure", () => {
+    const r = rig();
+    const c = r.code();
+    expect(r.s.unlock(CLAUDE, c).ok).toBe(true);
+    r.adv(5_000);
+    for (let i = 0; i < LOCKOUT_FAILURES + 1; i++) expect(r.s.unlock(CLAUDE, c)).toMatchObject({ ok: true, idle_remaining_s: 1795 });
+    expect(r.s.status(CLAUDE).unlock_blocked_s).toBe(0);
+    expect(r.notes().filter((n) => n === "stepup unlock_replay")).toHaveLength(0);
+    // still a replay for any OTHER grant, and it does not refresh the hard cap of this one
+    expect(r.s.unlock({ ...CLAUDE, fam: "famB" }, c)).toMatchObject({ ok: false, reason: "replay" });
+    expect(r.s.status(CLAUDE).hard_remaining_s).toBe(14400 - 5);
+  });
+  it("[4] a backward wall-clock step does not extend the hard cap or the idle timeout (monotonic timers)", async () => {
+    let wall = T0, mono = 1_000;
+    const s = new StepUp({ secret: SECRET, now: () => wall, monoNow: () => mono, audit: () => {} });
+    expect(s.unlock(CLAUDE, totp(SECRET, Math.floor(wall / 1000))).ok).toBe(true);
+    for (let i = 0; i < 16; i++) {
+      wall += 15 * MIN; mono += 15 * MIN;
+      if (i === 3) wall -= 3600_000;              // NTP steps the clock back an hour
+      const c = await s.confirm(ctxOf(CLAUDE)); if (c.allow) c.onSent?.();
+    }
+    expect(s.status(CLAUDE).state).toBe("locked");   // 4 hours of monotonic time have passed
+  });
+});
+
+describe("StepUp: the code comparison", () => {
+  it("only six ASCII digits reach the comparison (full-width digits are refused, not crashed on)", () => {
+    const r = rig();
+    expect(r.s.unlock(CLAUDE, "１２３４５６")).toMatchObject({ ok: false, reason: "bad_input" });
   });
 });
