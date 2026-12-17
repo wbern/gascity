@@ -58,7 +58,7 @@ describe("lists are read across pages and never silently truncated", () => {
 describe("transcripts: `tail` is compaction SEGMENTS, so one segment is asked for and no more than three reads happen per wait", () => {
   const mk = (turns: any[], detail: any = {}) => {
     const calls: string[] = [];
-    const gc = client((p, q) => { calls.push(`${p}?${q}`); if (p === "/sessions") return json({ total: 1, items: [{ id: "gc2-wisp-a", alias: "agent", state: "active", running: true }] }); if (/transcript$/.test(p)) return json({ turns }); return json({ id: "gc2-wisp-a", ...detail }); });
+    const gc = client((p, q) => { calls.push(`${p}?${q}`); if (p === "/sessions") return json({ total: 1, items: [{ id: "gc2-wisp-a", alias: "agent", state: "active", running: true }] }); if (/transcript$/.test(p)) return json({ format: "conversation", turns }); return json({ id: "gc2-wisp-a", ...detail }); });
     const clock = { t: 1_800_000_000_000, now() { return clock.t; }, async sleep(ms: number) { clock.t += ms; } };      // a clock that advances, like a real one
     const d: Deps = { gc, mailAgent: "human", now: () => new Date(), defaultSession: "agent", clock };
     return { calls, tools: buildVoiceTools(d, { client: "c", scopes: ["gc:read"] }) };

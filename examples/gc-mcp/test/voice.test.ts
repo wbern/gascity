@@ -17,7 +17,7 @@ const SESS: SessionRef[] = [
   { id: "gc2-wisp-sl", alias: "sleeper", template: "sleep", state: "asleep", running: false },
 ];
 
-function world(over: { sessions?: SessionRef[]; transcripts?: Record<string, any[]>; detail?: Record<string, any>; pending?: Record<string, any>; onSleep?: (t: number) => void } = {}) {
+function world(over: { sessions?: SessionRef[]; transcripts?: Record<string, any[]>; pages?: Record<string, any>; detail?: Record<string, any>; pending?: Record<string, any>; onSleep?: (t: number) => void } = {}) {
   const clock = { t: T0, now() { return clock.t; }, async sleep(ms: number) { clock.t += ms; over.onSleep?.(clock.t); } };
   const calls: { method: string; path: string; query?: string; body?: any; headers: Record<string, string> }[] = [];
   const transcripts = over.transcripts ?? {};
@@ -28,7 +28,7 @@ function world(over: { sessions?: SessionRef[]; transcripts?: Record<string, any
     if (method === "POST") return new Response(JSON.stringify({ request_id: "req-1", status: "accepted" }), { status: 202 });
     if (p.endsWith("/sessions")) return new Response(JSON.stringify({ total: sessions.length, items: sessions }), { status: 200 });
     let m = /\/session\/([^/]+)\/transcript$/.exec(p);
-    if (m) return new Response(JSON.stringify({ turns: transcripts[m[1]] ?? [] }), { status: 200 });
+    if (m) return new Response(JSON.stringify(over.pages?.[m[1]] ?? { format: "conversation", turns: transcripts[m[1]] ?? [] }), { status: 200 });
     m = /\/session\/([^/]+)\/pending$/.exec(p);
     if (m) return new Response(JSON.stringify({ supported: true, pending: over.pending?.[m[1]] ?? null }), { status: 200 });
     m = /\/session\/([^/]+)$/.exec(p);
@@ -535,6 +535,50 @@ describe("latest_reply and read_more: long replies in speakable pieces", () => {
   it("a session that has said nothing yet is spoken as such", async () => {
     const w = world();
     expect((await w.tool(w.mk().d, R, "latest_reply").handler({})).text).toMatch(/has not said anything yet/);
+  });
+});
+
+// gcw-9dqrs: a Claude Code session whose JSONL the supervisor cannot locate is served as format "text" (a terminal
+// preview, role "output"). That is not an empty conversation: the reply may already be on screen.
+describe("a terminal-preview transcript is never reported as 'no reply yet'", () => {
+  const PANE = "> Interrupting for a quick status check...\n\u25cf I'm waiting on GC3; nothing is in progress on my side right now.";
+  const preview = { id: "gc2-wisp-s1", format: "text", turns: [{ role: "output", text: PANE }] };
+  it("wait_for_reply after interrupt_now stops at once and points to the preview instead of burning empty windows", async () => {
+    const w = world({ pages: { "gc2-wisp-s1": preview } }); const { gate, d } = w.mk();
+    const ack = await gate.submit(W, "steve", "Interrupting for a quick status check...", "interrupt_now");
+    expect(ack.structured.sent).toBe(true);
+    const r = await w.tool(d, W, "wait_for_reply").handler({ handle: ack.structured.handle, max_seconds: 20 });
+    expect(r.structured).toMatchObject({ found: true, reply_available: false, complete: false, completion: "not_proven", reason: "conversation_unavailable",
+      available_projection: "terminal_preview", wait_stopped: true, preview: { tool: "peek_session", arguments: { session: "gc2-wisp-s1" } } });
+    expect(r.structured.continue_wait).toBeUndefined();
+    expect(r.structured.waited_ms).toBeLessThan(POLL_MS);
+    expect(r.text).toMatch(/peek_session/);
+    expect(r.text).toMatch(/do not resend/i);
+    expect(r.text.length).toBeLessThanOrEqual(SPOKEN_MAX);
+    expect(JSON.stringify(r.structured)).not.toContain("waiting on GC3");   // preview text is not passed off as a faithful reply
+    expect(w.posts()).toHaveLength(1);
+  });
+  it("a since-marker wait without a handle reports the same", async () => {
+    const w = world({ pages: { "gc2-wisp-s1": preview } }); const { d } = w.mk();
+    const r = await w.tool(d, R, "wait_for_reply").handler({ session: "steve", since: `m${T0}`, max_seconds: 5 });
+    expect(r.structured).toMatchObject({ reply_available: false, reason: "conversation_unavailable", available_projection: "terminal_preview" });
+  });
+  it("an unrecognised projection is reported as unknown, not as text", async () => {
+    const w = world({ pages: { "gc2-wisp-s1": { id: "gc2-wisp-s1", turns: [] } } }); const { d } = w.mk();
+    const r = await w.tool(d, R, "wait_for_reply").handler({ session: "steve", since: `m${T0}`, max_seconds: 5 });
+    expect(r.structured).toMatchObject({ reason: "conversation_unavailable", available_projection: "unknown" });
+  });
+  it("latest_reply does not say the agent has said nothing", async () => {
+    const w = world({ pages: { "gc2-wisp-s1": preview } });
+    const r = await w.tool(w.mk().d, R, "latest_reply").handler({ session: "steve" });
+    expect(r.text).not.toMatch(/has not said anything/);
+    expect(r.structured).toMatchObject({ found: true, reason: "conversation_unavailable", available_projection: "terminal_preview", preview: { tool: "peek_session", arguments: { session: "gc2-wisp-s1" } } });
+  });
+  it("read_more does not say the reply ended", async () => {
+    const w = world({ pages: { "gc2-wisp-s1": preview } });
+    const r = await w.tool(w.mk().d, R, "read_more").handler({ session: "steve", offset: 0 });
+    expect(r.text).not.toMatch(/end of the reply/);
+    expect(r.structured).toMatchObject({ reason: "conversation_unavailable", available_projection: "terminal_preview" });
   });
 });
 

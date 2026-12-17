@@ -1,12 +1,12 @@
 import {it,expect} from 'vitest';
 import {GcClient,GcError} from '../src/gc-client.js';
-import {waitTranscript} from '../src/wait-transcript.js';
+import {waitTranscript,ConversationUnavailable} from '../src/wait-transcript.js';
 const at=(n:number)=>new Date(n).toISOString();
 const turn=(id:string,n:number,text=id)=>({id,role:'assistant',timestamp:at(n),text});
 function fixture(pages:any[]){
  const queries:URL[]=[];
  const gc=new GcClient({baseUrl:'http://127.0.0.1:1',city:'gc2',fetchImpl:(async(url:any)=>{
-  queries.push(new URL(url));const p=pages.shift();return new Response(JSON.stringify(p?.error?{detail:'cursor invalidated'}:p),{status:p?.error?409:200});
+  queries.push(new URL(url));const p=pages.shift();return new Response(JSON.stringify(p?.error?{detail:'cursor invalidated'}:{format:'conversation',...p}),{status:p?.error?409:200});
  })as typeof fetch});
  return {gc,queries};
 }
@@ -65,7 +65,7 @@ function voiceFixture(invalidate=false){
   if(u.pathname.endsWith('/sessions'))value={items:[{id:'fixed',alias:'helper'}],total:1};
   else if(u.pathname.endsWith('/transcript')){
    if(invalidate&&u.searchParams.has('after'))return new Response(JSON.stringify({detail:'cursor invalidated'}),{status:409});
-   value={id:'fixed',turns:reads++===0?old:u.searchParams.has('after')?[old[2],...fresh]:[...old,...fresh]};
+   value={id:'fixed',format:'conversation',turns:reads++===0?old:u.searchParams.has('after')?[old[2],...fresh]:[...old,...fresh]};
   }else value={id:'fixed',last_active:String(now),activity:'working'};
   return new Response(JSON.stringify(value));
  })as typeof fetch});
@@ -91,4 +91,10 @@ it('reports cursor loss without a fallback read or completion claim',async()=>{
  const f=voiceFixture(true);const r=await f.tool('client-a').handler({handle:f.handle,max_seconds:3});
  expect(r.structured).toMatchObject({reason:'reply_cursor_unavailable',complete:false,reply_available:false});
  expect(f.queries.filter(u=>u.pathname.endsWith('/transcript'))).toHaveLength(2);
+});
+it('refuses a terminal preview or unknown projection instead of returning it as an empty conversation (gcw-9dqrs)',async()=>{
+ for(const [page,projection] of [[{format:'text',turns:[{role:'output',text:'pane'}]},'terminal_preview'],[{format:undefined,turns:[]},'unknown']] as const){
+  const f=fixture([{id:'s',...page}]);
+  await expect(waitTranscript(f.gc,'s',10)(100)).rejects.toEqual(new ConversationUnavailable(projection));
+ }
 });

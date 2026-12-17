@@ -8,7 +8,7 @@ it("continues the selected handle candidate when a newer reply already exists",a
  const turns=[{role:"assistant",text:long,timestamp:new Date(base+10).toISOString()},{role:"assistant",text:"A newer reply exists too.",timestamp:new Date(base+20).toISOString()}];
  const gc=new GcClient({baseUrl:"http://127.0.0.1:1",city:"c",fetchImpl:(async u=>{
   const p=new URL(String(u)).pathname;
-  return new Response(JSON.stringify(p.endsWith("/sessions")?{items:[{id:"s1",alias:"agent",state:"active"}],total:1}:p.endsWith("/transcript")?{turns}:{id:"s1",state:"active",running:true}));
+  return new Response(JSON.stringify(p.endsWith("/sessions")?{items:[{id:"s1",alias:"agent",state:"active"}],total:1}:p.endsWith("/transcript")?{format:"conversation",turns}:{id:"s1",state:"active",running:true}));
  })as typeof fetch});
  const tools=buildTools({gc,markers,mailAgent:"human",now:()=>new Date(base+30),clock:{now:()=>base+30,sleep:async()=>{}}},{client:"owner",scopes:["gc:read"]});
  const first=await tools.find(t=>t.name==="wait_for_reply")!.handler({handle,max_seconds:1});

@@ -24,7 +24,7 @@ function world(over: { peekAllow?: string[] | undefined; readDeny?: string[]; wr
     const p = new URL(url).pathname.replace(/^\/v0\/city\/[^/]+/, "");
     if (init?.method === "POST") return new Response(JSON.stringify({ request_id: "r", status: "accepted" }), { status: 202 });
     if (p === "/sessions") return new Response(JSON.stringify({ items: SESS, total: SESS.length }), { status: 200 });
-    if (/\/transcript$/.test(p)) return new Response(JSON.stringify({ turns: TURNS }), { status: 200 });
+    if (/\/transcript$/.test(p)) return new Response(JSON.stringify({ format: "conversation", turns: TURNS }), { status: 200 });
     if (p === "/pending") return new Response(JSON.stringify({ items: [] }), { status: 200 });
     if (/^\/bead\//.test(p)) return new Response(JSON.stringify({ id: "x", title: "Secret roadmap for the quarter" }), { status: 200 });
     if (/^\/session\//.test(p)) { const id = p.split("/")[2]; return new Response(JSON.stringify(SESS.find((s) => s.id === id) ?? {}), { status: 200 }); }
