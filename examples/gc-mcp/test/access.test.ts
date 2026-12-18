@@ -123,9 +123,16 @@ describe("the briefing hides a task title only when the OPERATOR protected that 
     expect(r.text).toMatch(/crm steve on Fix the login page/);
     expect((r.structured as any).busiest.find((b: any) => /zachris/.test(b.name)).title).toBe("");
   });
+  it("the text shape names the protected agent as busy, keeps its task out of the text and the agent list, and shows the others in full", async () => {
+    const r = await briefingWith({ writesCfg: { deny: ["zachris-*"] } }, "text");
+    expect(r.text).not.toMatch(/Secret roadmap|gcw-sec1/);
+    expect(JSON.stringify(r.structured)).not.toMatch(/Secret roadmap|gcw-sec1/);
+    expect(r.text).toMatch(/zachris[^\n]*: \(protected; not shown\)/);
+    expect(r.text).toMatch(/: gcw-ok01 Fix the login page/);
+  });
 });
 
-function briefingWith(over: Parameters<typeof world>[0]) {
+function briefingWith(over: Parameters<typeof world>[0], format: "voice" | "text" = "voice") {
   const sessions = [...SESS.slice(0, 2), { ...SESS[2], activity: "working", active_bead: "gcw-ok01", last_active: iso(T0 - 5000) }];
   const w = world({ peekAllow: undefined, ...over });
   const fetchOrig = (w.deps.gc as any).o.fetchImpl;
@@ -136,5 +143,5 @@ function briefingWith(over: Parameters<typeof world>[0]) {
     if (p === "/bead/gcw-ok01") return new Response(JSON.stringify({ title: "Fix the login page" }), { status: 200 });
     return fetchOrig(url, init);
   }) as unknown as typeof fetch;
-  return w.run("briefing", w.RO);
+  return w.run("briefing", w.RO, { format });
 }

@@ -10,7 +10,7 @@ import { buildVoiceTools } from "./voice.js";
 import { buildBriefingTools } from "./briefing.js";
 import { readVerdict } from "./access.js";
 import { INTENTS, MAX_WRITE_TEXT, WRITE_SCOPE, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
-import { buildStepUpTools } from "./stepup-tools.js";
+import { buildStepUpTools, LOCKED_WRITE_HINT, unlockState } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
 import { buildShellTool, type ShellGate } from "./shell-tools.js";
 
@@ -79,7 +79,9 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const cost = u?.today?.cost_usd_estimate;
         if (u?.available && typeof cost === "number" && cost > 0 && !u.today.unpriced) text += ` About $${Math.round(cost)} spent today.`;
         else if (u?.available && u.today?.invocations) text += ` ${u.today.invocations} model calls today.`;
-        return { text, structured: { name: s.name, agents: s.agents, work: s.work, mail: s.mail, uptime_sec: s.uptime_sec, cost_today_usd: u?.today?.cost_usd_estimate } };
+        const lock = unlockState(d.stepup, who);
+        if (lock) text += ` ${lock.line}`;
+        return { text, structured: { name: s.name, agents: s.agents, work: s.work, mail: s.mail, uptime_sec: s.uptime_sec, cost_today_usd: u?.today?.cost_usd_estimate, ...(lock ? { unlock: lock.status } : {}) } };
       }),
     },
     {
@@ -235,5 +237,8 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
   }
-  return [...reads, ...writeTools, ...(d.stepup ? buildStepUpTools(d.stepup, who) : []), ...(d.shell ? [buildShellTool(d.shell, who)] : [])];
+  const gated = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : [])];
+  // With step-up on, every write says to ask for the code first, so a locked client asks instead of failing its first write.
+  const writes = d.stepup ? gated.map((t) => (t.isWrite ? { ...t, description: t.description + LOCKED_WRITE_HINT } : t)) : gated;
+  return [...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])];
 }

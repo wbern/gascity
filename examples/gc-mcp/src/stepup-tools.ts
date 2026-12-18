@@ -1,8 +1,8 @@
 // The three step-up tools a gc:write token sees when GC_MCP_STEPUP_TOTP=1: unlock(code), lock_now(), unlock_status().
 import { z } from "zod";
 import type { ToolDef } from "./tools.js";
-import type { WriteCtx } from "./writes.js";
-import type { Caller, StepUp, UnlockRefusal } from "./stepup.js";
+import { WRITE_SCOPE, type WriteCtx } from "./writes.js";
+import type { Caller, StepUp, UnlockRefusal, UnlockStatus } from "./stepup.js";
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
 
@@ -11,6 +11,19 @@ export function spokenDuration(seconds: number): string {
   if (seconds >= 3600 && seconds % 3600 === 0) { const h = seconds / 3600; return `${h} hour${h === 1 ? "" : "s"}`; }
   const m = Math.max(1, Math.ceil(seconds / 60));
   return `${m} minute${m === 1 ? "" : "s"}`;
+}
+
+/** Appended to every write tool's description while step-up is on: ask for the code BEFORE a write fails on the lock. */
+export const LOCKED_WRITE_HINT = " Locked? Ask for the unlock code first.";
+
+/** One line saying whether this caller's writes are locked, for read answers (briefing, city_status) to carry. Only when step-up is on and the token
+ *  can write at all; checking does not keep it unlocked. */
+export function unlockState(stepup: StepUp | undefined, who: WriteCtx | undefined): { line: string; status: UnlockStatus } | undefined {
+  if (!stepup || !who?.scopes.includes(WRITE_SCOPE)) return undefined;
+  const status = stepup.status({ principal: who.principal ?? "", fam: who.fam ?? "" });
+  const line = status.state === "unlocked" ? `Writes unlocked, ${spokenDuration(status.idle_remaining_s)} idle left.`
+    : "Writes are locked; say unlock and your 6-digit code before asking for a change.";
+  return { line, status };
 }
 
 const REFUSED: Record<UnlockRefusal, (blockedS: number) => string> = {
