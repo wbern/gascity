@@ -218,7 +218,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "respond_to_session", title: "Answer an agent that is waiting for you", isWrite: true,
-      description: "Use when an agent is waiting on the person. A permission request takes action allow or deny. A question takes action select with text set to one of its options exactly as listed (or the option's number); a free-text answer only works in the terminal. Pass request_id from waiting_for_answer or session_state so a newer question is never answered by mistake.",
+      description: "Use when an agent is waiting on the person. A permission request takes allow or deny. A question takes select with text set to one option as listed (or its number); dismiss closes the question without choosing (like Esc): the agent gets no answer and accepts messages again. Free text only works in the terminal. Pass request_id from waiting_for_answer or session_state.",
       inputShape: { session: z.string().min(1).max(128).optional(), action: z.string().min(1).max(MAX_OPTION_CHARS), text: z.string().max(MAX_WRITE_TEXT).optional(), request_id: z.string().max(128).optional() },
       annotations: WRITE_ANN,
       handler: async (a) => gate.respond(who, a.session === undefined ? undefined : String(a.session), String(a.action), a.text === undefined ? undefined : String(a.text), a.request_id === undefined ? undefined : String(a.request_id)),

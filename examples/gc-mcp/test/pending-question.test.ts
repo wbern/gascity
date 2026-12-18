@@ -18,7 +18,7 @@ const APPROVAL = { request_id: "req-approve-1", kind: "approval", prompt: "Run r
 const conflict = (detail: string) => ({ status: 409, json: { title: "Session State Conflict", status: 409, detail } });
 
 /** A supervisor that behaves like core: typed text is refused while anything is pending, and a question only takes select + one option. */
-function supervisor(initial: typeof QUESTION | typeof APPROVAL | null = QUESTION, opts: { stop?: { status: number; json: unknown } } = {}) {
+function supervisor(initial: typeof QUESTION | typeof APPROVAL | null = QUESTION, opts: { stop?: { status: number; json: unknown }; dismiss?: "supported" | "unavailable" } = {}) {
   let pending: any = initial;
   const posts: { path: string; body: any }[] = [];
   const answer = (p: string, body: any): { status: number; json: unknown } => {
@@ -29,6 +29,8 @@ function supervisor(initial: typeof QUESTION | typeof APPROVAL | null = QUESTION
     if (p.endsWith("/respond")) {
       if (!pending) return conflict("no_pending: no pending interaction");
       if (body.request_id && body.request_id !== pending.request_id) return conflict(`invalid_interaction: pending interaction does not match request: pending ${pending.request_id}, request ${body.request_id}`);
+      if (pending.kind === "question" && body.action === "dismiss" && opts.dismiss === "supported") { pending = null; return { status: 202, json: { id: SID, status: "accepted" } }; }
+      if (pending.kind === "question" && body.action === "dismiss" && opts.dismiss === "unavailable") return conflict("action_unavailable: this runtime cannot dismiss a question");
       if (pending.kind === "question" && (body.action !== "select" || !pending.options.includes(body.text)))
         return conflict(`invalid_interaction: pending interaction does not match request: interaction action unavailable: a question takes action "select" with one of its options, got action ${JSON.stringify(body.action)}`);
       pending = null;
@@ -165,6 +167,36 @@ describe("respond_to_session answers a question with select and one of its optio
     expect(r.structured).toMatchObject({ sent: false, reason: "bad_action" });
     expect(r.text).toMatch(/allow or deny/);
     expect(sup.posts).toEqual([]);
+  });
+});
+
+describe("respond_to_session dismiss closes a question without choosing (core gcw-el7gy)", () => {
+  it("dismiss is sent to core unchanged, with the open question's request id", async () => {
+    const sup = supervisor(QUESTION, { dismiss: "supported" });
+    const r = await gate(sup).g.respond(W, "crm/designer", "dismiss");
+    expect(r.structured).toMatchObject({ sent: true, action: "dismiss" });
+    expect(sup.posts).toEqual([{ path: `/session/${SID}/respond`, body: { action: "dismiss", request_id: QUESTION.request_id } }]);
+  });
+  it("a supervisor without dismiss (409 invalid_interaction) gets the fallback: use stop_turn or answer an option", async () => {
+    const sup = supervisor(QUESTION);
+    const r = await gate(sup).g.respond(W, "crm/designer", "dismiss");
+    expect(r.structured).toMatchObject({ sent: false, reason: "action_not_accepted", status: 409 });
+    expect(r.text).toMatch(/cannot dismiss questions yet; use stop_turn or answer an option/);
+    expect(r.text).toContain("Raise limit to 64 (Recommended), Waive code review or Wait for pipeline fix");
+    expect(r.text).not.toMatch(/could not be confirmed/i);
+  });
+  it("409 action_unavailable is reported like action_not_accepted, with the same fallback", async () => {
+    const sup = supervisor(QUESTION, { dismiss: "unavailable" });
+    const r = await gate(sup).g.respond(W, "crm/designer", "dismiss");
+    expect(r.structured).toMatchObject({ sent: false, reason: "action_not_accepted", status: 409 });
+    expect(r.text).toMatch(/cannot dismiss questions yet; use stop_turn or answer an option/);
+    expect(r.text).toContain("this runtime cannot dismiss a question");
+  });
+  it("respond_to_session's description says what dismiss does", () => {
+    const { g, gc, markers } = gate();
+    const respond = buildTools({ gc, mailAgent: "human", now: () => new Date(), writes: g, markers }, W).find((t) => t.name === "respond_to_session")!;
+    expect(respond.description).toMatch(/dismiss closes the question without choosing \(like Esc\)/);
+    expect(respond.description).toMatch(/accepts messages again/);
   });
 });
 

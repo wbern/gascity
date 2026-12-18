@@ -28,7 +28,7 @@ export const GUIDE_SOURCES = {
   "mcp": {
     "repository": "wbern/gascity",
     "path": "examples/gc-mcp/README.md",
-    "sha256": "3724c23da5254f68e5f55e0e92c44ff281f0b8a7f8008b2d6abc3d37b19f0c5b"
+    "sha256": "f5c6e4578638c5dd5b9dcc2a9ea04c88484fd3d35104f42a4aafa7a50c85b660"
   },
   "reply": {
     "repository": "wbern/gascity",

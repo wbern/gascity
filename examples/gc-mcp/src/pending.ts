@@ -5,6 +5,8 @@ import { untrusted } from "./text.js";
 
 /** The respond action that answers a question; its text names one option (core: tmux QuestionSelectAction). */
 export const QUESTION_SELECT = "select";
+/** The respond action that closes a question without choosing (like Esc); core gcw-el7gy. Older supervisors refuse it. */
+export const QUESTION_DISMISS = "dismiss";
 export const MAX_OPTION_CHARS = 200;
 const PROMPT_CHARS = 400;
 
