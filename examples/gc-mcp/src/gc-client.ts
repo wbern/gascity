@@ -21,6 +21,7 @@ export interface GcClientOpts {
 export const WRITE_OPS = {
   submit: { path: "/session/{id}/submit", operationId: "submit-session" },
   respond: { path: "/session/{id}/respond", operationId: "respond-session" },
+  stop: { path: "/session/{id}/stop", operationId: "post-v0-city-by-city-name-session-by-id-stop" },
   mail_send: { path: "/mail", operationId: "send-mail" },
   mail_reply: { path: "/mail/{id}/reply", operationId: "reply-mail" },
   mail_mark_read: { path: "/mail/{id}/read", operationId: "post-v0-city-by-city-name-mail-by-id-read" },

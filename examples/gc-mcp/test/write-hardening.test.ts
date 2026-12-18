@@ -343,7 +343,7 @@ describe("(c) provenance: MCP-originated text says which channel and client it c
 });
 
 describe("(d) write tools are annotated destructive; read tools are unchanged", () => {
-  const OPEN_WORLD: Record<string, boolean> = { send_to_session: true, respond_to_session: true, mail_send: true, mail_reply: true, bead_sling: true, mail_mark_read: false, bead_create: false };
+  const OPEN_WORLD: Record<string, boolean> = { send_to_session: true, respond_to_session: true, stop_turn: false, mail_send: true, mail_reply: true, bead_sling: true, mail_mark_read: false, bead_create: false };
   it("every write tool says destructiveHint true, never readOnlyHint, and openWorldHint where its text reaches an autonomous agent", () => {
     const s = setup();
     const tools = buildTools(s.deps, s.who), writes = tools.filter((t) => t.isWrite);
@@ -353,7 +353,7 @@ describe("(d) write tools are annotated destructive; read tools are unchanged", 
       expect(a.destructiveHint, t.name).toBe(true);
       expect("readOnlyHint" in a, t.name).toBe(false);
       expect(a.openWorldHint, t.name).toBe(OPEN_WORLD[t.name]);
-      expect(a.idempotentHint, t.name).toBe(t.name === "mail_mark_read");
+      expect(a.idempotentHint, t.name).toBe(t.name === "mail_mark_read" || t.name === "stop_turn");
     }
     for (const t of tools.filter((t) => !t.isWrite)) expect(t.annotations, t.name).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
   });
