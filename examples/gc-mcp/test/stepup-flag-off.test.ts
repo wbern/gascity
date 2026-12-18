@@ -1,14 +1,15 @@
 // GC_MCP_STEPUP_TOTP unset must leave the server exactly as it was. The digests below were recorded from 41e57253e8 (the
 // commit this feature branches from) BEFORE any step-up code existed: tools/list for each kind of token, the consent page and
-// the protected-resource metadata. Any byte that changes in what a client sees fails here.
+// the protected-resource metadata. Any byte that changes in what a client sees fails here. Re-recorded once for a deliberate
+// tool-description change for gcw-pswkf: wait_for_reply (final answer vs interim progress), briefing (format: text|voice) and read_more (recent_replies).
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
 const BASELINE = {
-  writesOffRead: "aded5acd2ab895cfb2f9a108c51fa5944ed44c3c9ac1fe4c0b5e9d41bb9bdc05",
-  writesOnRead: "aded5acd2ab895cfb2f9a108c51fa5944ed44c3c9ac1fe4c0b5e9d41bb9bdc05",
-  writesOnWrite: "09b6565dcf758c3d58e33c4b41a35ca5e198d066665eac0a63f76f31f7a9b9e6",
-  writesOnWriteChatgpt: "09b6565dcf758c3d58e33c4b41a35ca5e198d066665eac0a63f76f31f7a9b9e6",
+  writesOffRead: "1216fe96ff68383515ec915d43cf06e4ca236f507621b6cf49e24aeff36429f4",
+  writesOnRead: "1216fe96ff68383515ec915d43cf06e4ca236f507621b6cf49e24aeff36429f4",
+  writesOnWrite: "1b45f56c3732093d143437e962d986368cb0c569a5e9666d02a9c3a735ec6d66",
+  writesOnWriteChatgpt: "1b45f56c3732093d143437e962d986368cb0c569a5e9666d02a9c3a735ec6d66",
 };
 
 let s: Booted | undefined;

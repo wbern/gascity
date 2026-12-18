@@ -1,25 +1,43 @@
-// The voice-first read experience: ONE call that answers "how are my agents doing?" as a few short spoken sentences, and "what is steve working on?".
+// ONE call that answers "how are my agents doing?", and "what is steve working on?". Two shapes of the same facts:
+// - text (the default): for chat clients that read the answer. Full names, full titles, ids kept, every agent listed, ending with the tools to expand it.
+// - voice: a few short spoken sentences. Nothing is read out as an id: names are spoken the way people say them, titles are scrubbed.
 // Only data the supervisor already provides (status, sessions, pending interactions, human gates, work titles, recent events); a source that cannot be
-// read is named in one clause and never guessed. Nothing here reads out an id: names are spoken the way people say them, titles are scrubbed.
+// read is named in one clause and never guessed. structured carries the full lists in both shapes.
 import { z } from "zod";
 import { SHA, UUID, WISP, ID_TOKEN, listPages, spokenName, type SessionRef } from "./sessions.js";
 export { spokenName };
 import { clean, clip, guard, type ToolResult } from "./text.js";
-import { deriveState, realClock, stateSource, target } from "./voice.js";
+import { deriveState, realClock, stateSource, target, type AgentState } from "./voice.js";
+import { unlockState } from "./stepup-tools.js";
 import { isReadDenied } from "./access.js";
 import type { Deps, ToolDef } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 
-export const BRIEFING_MAX = 400;
+export const BRIEFING_MAX = 400;          // voice only: the text shape is never clipped to this
+export const BRIEFING_FORMATS = ["text", "voice"] as const;
+const TEXT_LIST_MAX = 50;                   // per list in the text shape; past it, an explicit count says what was not listed
+const TEXT_FIELD_MAX = 300;                 // one untrusted title, question or subject in the text shape
 const FIRST_WINDOW_MS = 12 * 3_600_000;
 const MAX_WINDOW_MS = 7 * 86_400_000;
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
 
 /** Spoken form of a title from beads, mail or agents: untrusted text, redacted, with ids and links removed. */
+/** Spoken form of a title from beads, mail or agents: untrusted text, redacted, with ids and links removed. Never a fragment: a clip that leaves under three
+ *  words, or ends in digits or punctuation ("reply to : does the 09 16"), falls back to a longer clean subject. */
 export function spokenTitle(raw: unknown, max: number): string {
-  let s = clean(raw).replace(UUID, "").replace(WISP, "").replace(ID_TOKEN, "").replace(SHA, "").replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/#(\d+)/g, "$1").replace(/\s@\s?/g, " ").replace(/[_]+/g, " ").replace(/\s+/g, " ").trim();
-  if (s.length > max) { const cut = s.slice(0, max + 1); s = cut.slice(0, Math.max(cut.lastIndexOf(" "), Math.floor(max * 0.6))); }   // a word boundary, never a mid-word "…" (it is read aloud)
-  return s.replace(/[\s,;:(-]+$/g, "").replace(/(?:\s+(?:for|on|of|to|and|with|in|at|by|the|a|an|is|are))+$/i, "").trim();
+  const s = clean(raw).replace(UUID, "").replace(WISP, "").replace(ID_TOKEN, "").replace(SHA, "").replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/#(\d+)/g, "$1").replace(/\s@\s?/g, " ").replace(/[_]+/g, " ")
+    .replace(/\s+([:;,.])(?=\s|$)/g, "$1").replace(/\s+/g, " ").trim();   // a removed id leaves "to : does"; the colon rejoins its word
+  let t = "";
+  for (const m of [max, max * 2, max * 4]) { t = clipSpoken(s, m); if (!isFragment(t) || t.length >= s.length) break; }
+  return isFragment(t) ? t.replace(/(?:[\s,;:(/-]+\d+)+$/, "").replace(/[\s,;:(/-]+$/, "").trim() || t : t;
+}
+const WORD = /\p{L}{2,}/u;
+/** Under three real words, or a dangling digit or punctuation at the end: what a cut-off clip sounds like. */
+const isFragment = (t: string) => t.split(/\s+/).filter((w) => WORD.test(w)).length < 3 || /[\d,;:(/-]$/.test(t);
+function clipSpoken(s: string, max: number): string {
+  let t = s;
+  if (t.length > max) { const cut = t.slice(0, max + 1); t = cut.slice(0, Math.max(cut.lastIndexOf(" "), Math.floor(max * 0.6))); }   // a word boundary, never a mid-word "…" (it is read aloud)
+  return t.replace(/[\s,;:(-]+$/g, "").replace(/(?:\s+(?:for|on|of|to|and|with|in|at|by|the|a|an|is|are))+$/i, "").trim();
 }
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
@@ -35,12 +53,31 @@ const itemsOf = (x: any): any[] => (Array.isArray(x?.items) ? x.items : []);
 const GENERIC_GATE = /^(human|timer|manual|decision|gate)?$|^[a-z]+:[a-z0-9-]+$/i;
 const firstSentence = (t: string) => t.split(/\n|\.\s|;\s|\s[—-]\s/)[0] ?? t;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-export function decisionQuestion(b: any, ownerName?: string): string {
+/** The raw question a decision asks: its Decision-needed line, else its title, else its Reason line (a generic "Gate: human" title says nothing). */
+function rawQuestion(b: any): string {
   const desc = String(b.description ?? "");
   const decision = /(?:^|\n)\s*Decision needed:\s*(.+)/i.exec(desc)?.[1];
   const reason = /(?:^|\n)\s*Reason:\s*(.+)/i.exec(desc)?.[1];
   const title = String(b.title ?? "").replace(/^gate:\s*/i, "").trim();
-  const chosen = decision ?? (GENERIC_GATE.test(title) ? reason : title) ?? reason ?? "";
+  return (decision ?? (GENERIC_GATE.test(title) ? reason : title) ?? reason ?? "").trim();
+}
+export interface DecisionRefs { repos: string[]; prs: number[]; beads: string[] }
+const REPO_PR = /(?:github\.com\/)?\b([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\s+(?:PR|pull request)\s*#?|#|\/pull\/)(\d{1,7})\b/gi;
+const GH_REPO = /github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*)/gi;
+const PR_NUM = /(?:\bPR\s*#?|\bpull request\s*#?|\/pull\/|(?<![\w/])#)(\d{1,7})\b/gi;
+/** What a decision points at, read from its raw title and description BEFORE any scrubbing: a repo only when it is tied to a PR or a GitHub link
+ *  ("mayor/William" is a person, not a repo), PR numbers, and other bead ids. */
+export function decisionRefs(b: any): DecisionRefs {
+  const raw = `${b.title ?? ""}\n${b.description ?? ""}`;
+  const repos = new Set<string>(), prs = new Set<number>(), beads = new Set<string>();
+  for (const m of raw.matchAll(REPO_PR)) repos.add(m[1].replace(/\.git$/, ""));
+  for (const m of raw.matchAll(GH_REPO)) repos.add(m[1].replace(/\.git$/, ""));
+  for (const m of raw.matchAll(PR_NUM)) prs.add(Number(m[1]));
+  for (const m of raw.replace(UUID, "").replace(WISP, "").matchAll(ID_TOKEN)) if (m[0] !== b.id) beads.add(m[0]);
+  return { repos: [...repos], prs: [...prs], beads: [...beads] };
+}
+export function decisionQuestion(b: any, ownerName?: string): string {
+  const chosen = rawQuestion(b);
   const toYou = ownerName ? firstSentence(chosen).replace(new RegExp(`^${esc(ownerName)}('s)?\\s+`, "i"), "your ") : firstSentence(chosen);
   return spokenTitle(toYou, 56).replace(/[/_-]+/g, " ");   // scrub ids FIRST, then make it speakable (hyphens and slashes become spaces)
 }
@@ -57,23 +94,34 @@ export function isFlaggedMail(m: any, ownerName?: string): boolean {
 const AUTOMATED_TITLE = /^(order:|mol-|orphan-sweep|sling-|gate\b)/i;   // automation and gates are not "tasks"; a single token (an id or an agent identity such as rig/agent-2) is not a task title either
 const TASK_TYPES = new Set(["task", "bug", "feature", "story", "epic", "chore"]);
 const days = (ms: number) => { const d = Math.floor(ms / 86_400_000); return d >= 1 ? plural(d, "day") : plural(Math.max(1, Math.floor(ms / 3_600_000)), "hour"); };
-const holds = (s: SessionRef, assignees: Map<string, string>): string | undefined => {
+interface Task { id: string; title: string }
+const holds = (s: SessionRef, assignees: Map<string, Task>): Task | undefined => {
   for (const n of [s.id, s.alias, s.session_name, s.template, s.agent_name]) { const t = n ? assignees.get(String(n)) : undefined; if (t) return t; }
   return undefined;
 };
+/** The full name a person types: the alias, template or agent name as the city knows it (never spoken-scrubbed); the id only when there is nothing else. */
+const fullName = (s: SessionRef): string => clip(clean(s.alias || s.template || s.agent_name || s.id), 120);
+const field = (raw: unknown) => clip(clean(raw), TEXT_FIELD_MAX);
+const ageOf = (now: number, at: unknown): number | undefined => { const t = Date.parse(String(at ?? "")); return Number.isFinite(t) ? Math.max(0, Math.round((now - t) / 1000)) : undefined; };
+/** At most TEXT_LIST_MAX lines, and an explicit count of what was not listed: never a silent cut. */
+const listed = (lines: string[], rest: (n: number) => string): string[] => lines.length <= TEXT_LIST_MAX ? lines : [...lines.slice(0, TEXT_LIST_MAX), rest(lines.length - TEXT_LIST_MAX)];
+/** The last line of the text shape: the summary is not the answer; these tools expand it. Every name here is a real tool (a test holds it to that). */
+const EXPAND_HINT = "Expand before answering: bead_show <id> for a decision or task, mail_inbox for mail, what_is_working_on <name> for one agent, list_sessions for every session.";
 
 export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const clock = d.clock ?? realClock;
   const memory = d.briefings ?? new Map<string, number>();
   const gc = d.gc;
-  const title = async (id: string, n: number) => { try { return spokenTitle(((await gc.get(`/bead/${encodeURIComponent(id)}`)) as any).title, n); } catch { return ""; } };
+  const rawTitle = async (id: string): Promise<string> => { try { return String(((await gc.get(`/bead/${encodeURIComponent(id)}`)) as any).title ?? ""); } catch { return ""; } };
+  const title = async (id: string, n: number) => spokenTitle(await rawTitle(id), n);
 
   return [
     {
       name: "briefing", title: "Ask how the agents are doing",
-      description: "Use when the person asks how are my agents doing, how are things, or is anything going on. One call gives a few calm sentences: what needs them first, who is working on what, what finished since last time, and mail only if it matters.",
-      inputShape: {}, annotations: RO,
-      handler: guard(async () => {
+      description: "Use when the person asks how are my agents doing, how are things, or is anything going on. A SUMMARY: what needs them first, who is working on what, what finished, mail that matters. Expand each needs-you item with the tool named at the end before you answer. Default text keeps full names and ids; pass format voice only when speaking aloud.",
+      inputShape: { format: z.enum(BRIEFING_FORMATS).optional() }, annotations: RO,
+      handler: guard(async (a: { format?: (typeof BRIEFING_FORMATS)[number] }) => {
+        const format = a?.format ?? "text";
         const now = clock.now();
         const client = who?.principal ?? who?.client ?? "";
         const last = memory.get(client);
@@ -95,29 +143,40 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         unavailable.sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));   // a stable order, whatever finished first
 
         // ---- who holds what: in-progress beads by assignee (newest first)
-        const assignees = new Map<string, string>();
+        const assignees = new Map<string, Task>();
         for (const b of [...itemsOf(inprog)].sort((x: any, y: any) => String(y.updated_at).localeCompare(String(x.updated_at)))) {
-          const a = String(b.assignee ?? ""); if (a && !assignees.has(a)) assignees.set(a, spokenTitle(b.title, 45));
+          const who = String(b.assignee ?? ""); if (who && !assignees.has(who)) assignees.set(who, { id: String(b.id ?? ""), title: String(b.title ?? "") });
         }
         // ---- classify sessions (waiting > stuck > not running > working > idle). An agent in a turn, or holding a bead, is working, never idle.
         const sessions: SessionRef[] = sess ? itemsOf(sess) : [];
         const waitingIds = new Set<string>(itemsOf(pend).map((p: any) => String(p.session_id)));
         const counts = { working: 0, idle: 0, waiting: 0, stuck: 0, not_running: 0, reported_error: 0, unknown: 0 };
-        const working: { s: SessionRef; title: string }[] = [], waiting: SessionRef[] = [], stuck: SessionRef[] = [], reportedErrors: SessionRef[] = [];
+        type Working = { s: SessionRef; title: string; task?: Task };
+        const working: Working[] = [], waiting: SessionRef[] = [], stuck: SessionRef[] = [], reportedErrors: SessionRef[] = [];
+        const stateOf = new Map<string, AgentState>();
         for (const s of sessions) {
-          const st = deriveState(s, s, waitingIds.has(s.id));
-          const heldTitle = holds(s, assignees);
+          let st = deriveState(s, s, waitingIds.has(s.id));
+          const held = holds(s, assignees);
           if (st === "waiting for input") { counts.waiting++; waiting.push(s); }
           else if (st === "stuck") { counts.stuck++; stuck.push(s); }
           else if (st === "reporting an error") { counts.reported_error++; reportedErrors.push(s); }
           else if (st === "not running") counts.not_running++;
-          else if (st === "working" || s.active_bead || heldTitle) { counts.working++; working.push({ s, title: isReadDenied(d, s) ? "" : (heldTitle ?? "") }); }   // a protected session may be named as busy, but what it works on is not ours to say
+          else if (st === "working" || s.active_bead || held) {   // a protected session may be named as busy, but what it works on is not ours to say
+            st = "working"; counts.working++;
+            working.push(isReadDenied(d, s) ? { s, title: "" } : { s, title: held ? spokenTitle(held.title, 45) : "", task: held });
+          }
           else if (st === "idle") counts.idle++;
           else counts.unknown++;
+          stateOf.set(s.id, st);
         }
         for (const id of waitingIds) if (!sessions.some((s) => s.id === id)) { counts.waiting++; waiting.push({ id }); }
         working.sort((a, b) => String(b.s.last_active).localeCompare(String(a.s.last_active)));
-        await Promise.all(working.slice(0, 8).map(async (w) => { if (!w.title && w.s.active_bead && !isReadDenied(d, w.s)) w.title = await title(String(w.s.active_bead), 45); }));
+        // what each busy agent works on: the text shape names every one, the voice shape at most a few
+        await Promise.all(working.slice(0, format === "text" ? TEXT_LIST_MAX : 8).map(async (w) => {
+          if (w.task || !w.s.active_bead || isReadDenied(d, w.s)) return;
+          const id = String(w.s.active_bead), t = await rawTitle(id);
+          w.task = { id, title: t }; if (!w.title) w.title = spokenTitle(t, 45);
+        }));
         // name the ones whose work we can SAY first (a name alone tells nothing), most recently active first within each group
         const shown = [...working].sort((a, b) => Number(!!b.title) - Number(!!a.title)).slice(0, 3);
 
@@ -135,11 +194,20 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         }
         const oldestMs = humanGates.length ? now - Math.min(...humanGates.map((b: any) => Date.parse(String(b.created_at)) || now)) : 0;
         const stale = humanGates.length > 10;
+        // every open human decision, in full: what it asks, who asked, and what it points at (read before any scrubbing)
+        const decisions = humanGates.map((b: any) => {
+          const blocked = blockedId(b), refs = decisionRefs(b);
+          if (blocked && blocked !== b.id && !refs.beads.includes(blocked)) refs.beads.push(blocked);
+          const asker = b.created_by ?? b.from;
+          return { id: String(b.id ?? ""), question_full: field(rawQuestion(b)), ...(asker ? { asker: clip(clean(asker), 120) } : {}), created_at: b.created_at, refs };
+        });
 
         // ---- mail: only what is for the owner; a big pile of notices is not news
         const mailItems = itemsOf(mail);
         const flagged = mailItems.filter((m: any) => isFlaggedMail(m, d.ownerName));
         const unread = typeof mail?.total === "number" ? mail.total : mailItems.length;
+        const mailFull = [...mailItems].sort((x: any, y: any) => String(y.created_at).localeCompare(String(x.created_at)))
+          .map((m: any) => ({ id: String(m.id ?? ""), from: clip(clean(m.from), 120), subject_full: field(m.subject), age_s: ageOf(now, m.created_at), flagged: isFlaggedMail(m, d.ownerName) }));
 
         // ---- what finished (tasks, not automation), by title
         const closed = itemsOf(events).filter((e: any) => /bead\.closed/i.test(String(e.type)));
@@ -188,16 +256,68 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const mailLine = [mail && !flagged.length && unread > 0 ? (unread > 50 ? "A lot of unread notices, nothing flagged for you" : `${plural(unread, "unread mail", "unread mail")}`) : "", unavailPhrase].filter(Boolean).join("; ");
         const build = (nAsks: number, nWork: number, nDone: number, withMail: boolean, withDone: boolean) =>
           [needs(nAsks), workLine(nWork), withDone ? doneLine(nDone) : "", withMail && mailLine ? `${mailLine}.` : ""].filter(Boolean);
+        const lock = unlockState(d.stepup, who);
         let text = "";
-        for (const [a2, w, f, m, dn] of [[2, 3, 2, true, true], [2, 3, 2, false, true], [2, 2, 1, false, true], [1, 2, 0, false, true], [1, 1, 0, false, true], [1, 1, 0, false, false], [0, 1, 0, false, false]] as const) {
+        if (format === "text") text = textBriefing();
+        else for (const [a2, w, f, m, dn] of [[2, 3, 2, true, true], [2, 3, 2, false, true], [2, 2, 1, false, true], [1, 2, 0, false, true], [1, 1, 0, false, true], [1, 1, 0, false, false], [0, 1, 0, false, false]] as const) {
           text = build(a2, w, f, m, dn).join(" ");
           if (text.length <= BRIEFING_MAX) break;
         }
-        if (!text) text = `I couldn't read ${andList(unavailable.map((u) => `the ${u}`))}, so I can't tell how things are.`;
-        if (text.length > BRIEFING_MAX) text = clip(text.slice(0, BRIEFING_MAX - 1), BRIEFING_MAX).replace(/[\s,;:(]+\S*$/, "") + ".";
+        if (format === "voice") {
+          const room = BRIEFING_MAX - (lock ? lock.line.length + 1 : 0);   // the lock line is never cut: it decides whether the next request can work
+          if (text.length > room) {
+            for (const [a2, w] of [[1, 1], [0, 1], [0, 0]] as const) { text = build(a2, w, 0, false, false).join(" "); if (text.length <= room) break; }
+            if (text.length > room) text = clip(text.slice(0, room - 1), room).replace(/[\s,;:(]+\S*$/, "") + ".";
+          }
+          if (!text) text = `I couldn't read ${andList(unavailable.map((u) => `the ${u}`))}, so I can't tell how things are.`;
+          if (lock) text = `${text} ${lock.line}`;
+        }
 
-        return { text, structured: { counts, attention, busiest: shown.map((w) => ({ name: spokenName(w.s), title: w.title })), finished: { count: real.length, titles: finishedTitles.slice(0, 5), capped: closed.length >= 100 },
-          mail: { unread: mail ? unread : undefined, flagged: flagged.length }, decisions: { open: humanGates.length, oldest_ms: oldestMs, stale }, unavailable, since_ms: windowMs,
+        /** The text shape: the same facts with nothing scrubbed or collapsed. Untrusted titles are redacted and links dropped, never clipped short. */
+        function textBriefing(): string {
+          const out: string[] = [];
+          const ids = (xs: SessionRef[]) => xs.map((s) => `${fullName(s)} (${s.id})`);
+          const atLeast = (gates as any)?.truncated ? "at least " : "";
+          const nNeeds = humanGates.length + waiting.length + Math.max(stuck.length, quarantined) + reportedErrors.length + flagged.length;
+          if (nNeeds) {
+            out.push(`Needs you (${atLeast}${nNeeds}):`);
+            if (humanGates.length) out.push(stale ? `- ${atLeast}${humanGates.length} open decisions; many look stale (the oldest is ${days(oldestMs)} old). Newest first:`
+              : `- ${atLeast}${plural(humanGates.length, "decision")}, newest first:`);
+            out.push(...listed(decisions.map((x) => `- Decision ${x.id}${x.asker ? `, asked by ${x.asker}` : ""}${x.created_at ? `, ${howLong(Math.max(0, now - (Date.parse(String(x.created_at)) || now)))} old` : ""}: ${x.question_full || "(no question text)"}`),
+              (n) => `- ${n} older decisions not listed here (all are in structured decisions).`));
+            if (waiting.length) out.push(...listed(ids(waiting).map((n) => `- Waiting for input: ${n}`), (n) => `- ${n} more agents waiting for input.`));
+            if (stuck.length) out.push(...listed(ids(stuck).map((n) => `- Stuck: ${n}`), (n) => `- ${n} more stuck agents.`));
+            if (quarantined > stuck.length) out.push(`- ${quarantined} agents quarantined by the city.`);
+            if (reportedErrors.length) out.push(...listed(ids(reportedErrors).map((n) => `- Reported an error: ${n}`), (n) => `- ${n} more agents reporting errors.`));
+            for (const m of mailFull.filter((m) => m.flagged)) out.push(`- Mail ${m.id} from ${m.from}: ${m.subject_full}`);
+          } else if (gates && pend && sess) out.push("Nothing needs you right now.");
+          if (sess) {
+            out.push(`Working (${working.length}):`);
+            out.push(...listed(working.map((w) => `- ${fullName(w.s)}: ${w.task ? `${w.task.id} ${field(w.task.title) || "(title unavailable)"}` : isReadDenied(d, w.s) ? "(protected; not shown)" : "(task not visible)"}`),
+              (n) => `- ${n} more working agents (all are in structured agents).`));
+            const by = (st: AgentState) => sessions.filter((s) => stateOf.get(s.id) === st).map(fullName);
+            for (const [label, st] of [["Idle", "idle"], ["Not running", "not running"], ["Activity unknown", "unknown"]] as const) {
+              const xs = by(st); if (xs.length) out.push(`${label} (${xs.length}): ${xs.join(", ")}.`);
+            }
+            if ((sess as any).truncated) out.push(`The session list was cut short by the city: counted ${sessions.length} of ${(sess as any).total}.`);
+          }
+          if (events) {
+            const fin = [...new Map(real.map((e: any) => [String(e?.payload?.bead?.id ?? e?.payload?.bead?.title), e?.payload?.bead])).values()];
+            out.push(fin.length ? `Finished ${last === undefined ? "in the last 12 hours" : `since your last briefing ${howLong(windowMs)} ago`} (${fin.length}${closed.length >= 100 ? "+" : ""}): ${fin.slice(0, TEXT_LIST_MAX).map((b: any) => `${b.id ? `${b.id} ` : ""}${field(b.title)}`).join("; ")}.`
+              : `Nothing finished ${last === undefined ? "in the last 12 hours" : "since your last briefing"}.`);
+          }
+          if (mail) out.push(`Mail: ${unread} unread${flagged.length ? `, ${flagged.length} flagged above` : ""}.`);
+          if (unavailable.length) out.push(`I couldn't read ${andList(unavailable.map((u) => `the ${u}`))}; nothing there was guessed.`);
+          if (lock) out.push(lock.line);
+          out.push(EXPAND_HINT);
+          return out.join("\n");
+        }
+
+        return { text, structured: { format, counts, attention, decisions, mail_items: mailFull,
+          agents: sessions.slice(0, 1000).map((s) => { const w = working.find((x) => x.s === s); return { name: fullName(s), session_id: s.id, state: stateOf.get(s.id) ?? "unknown", ...(w?.task ? { task: { id: w.task.id, title: field(w.task.title) } } : {}) }; }),
+          ...(lock ? { unlock: lock.status } : {}),
+          busiest: shown.map((w) => ({ name: spokenName(w.s), title: w.title })), finished: { count: real.length, titles: finishedTitles.slice(0, 5), capped: closed.length >= 100 },
+          mail: { unread: mail ? unread : undefined, flagged: flagged.length }, decision_summary: { open: humanGates.length, oldest_ms: oldestMs, stale }, unavailable, since_ms: windowMs,
           first_briefing: last === undefined, untrusted: true,
           truncated: { sessions: !!(sess as any)?.truncated, decisions: !!(gates as any)?.truncated, finished: closed.length >= 100 },
           partial: [sess, gates, mail].some((p: any) => p?.partial) || undefined,

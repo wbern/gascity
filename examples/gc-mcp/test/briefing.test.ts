@@ -5,7 +5,8 @@ import { GcClient, GcError } from "../src/gc-client.js";
 import { createMcpServer } from "../src/server.js";
 import { buildTools, type Deps } from "../src/tools.js";
 import { INSTRUCTIONS } from "../src/instructions.js";
-import { BRIEFING_MAX } from "../src/briefing.js";
+import { BRIEFING_MAX, decisionQuestion, spokenTitle } from "../src/briefing.js";
+import { StepUp, totp } from "../src/stepup.js";
 import { WRITE_SCOPE, WriteGate } from "../src/writes.js";
 
 const T0 = 1_800_000_000_000;
@@ -36,7 +37,7 @@ function city(f: Fix = {}) {
   const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc3", fetchImpl });
   const deps: Deps = { gc, mailAgent: "human", now: () => new Date(clock.t), clock, briefings: new Map(), defaultSession: "claude-william", ownerName: "William" };
   const tool = (name: string, who = R) => buildTools(deps, who).find((t) => t.name === name)!;
-  return { deps, clock, seen, tool, brief: (who = R) => tool("briefing", who).handler({}) };
+  return { deps, clock, seen, tool, brief: (who = R, args: Record<string, unknown> = { format: "voice" }) => tool("briefing", who).handler(args), briefText: (who = R) => tool("briefing", who).handler({}) };
 }
 const closedEv = (title: string, type = "task") => ({ type: "bead.closed", payload: { bead: { title, issue_type: type, status: "closed" } } });
 const FIXTURE: Fix = {
@@ -188,7 +189,7 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     expect(newest[0]).toMatch(/^your decision on verified phone permit boundary/i);       // the newest gate has a real title: used (Gate: and William removed)
     expect(newest[1]).toMatch(/approve the preview/);                                          // an explicit "Decision needed:" line beats the title
     expect(new Set(newest).size).toBe(2);
-    expect((r.structured as any).decisions).toMatchObject({ open: 49, stale: true });
+    expect((r.structured as any).decision_summary).toMatchObject({ open: 49, stale: true });
   });
   it("describes a generic 'Gate: human' by its Reason line, and falls back to the blocked bead's title", async () => {
     const only = (gates: any[], beads: Record<string, string> = {}) => city({ ...noisy, gates, beads: { ...noisy.beads, ...beads } }).brief();
@@ -330,3 +331,143 @@ describe("tool titles and descriptions are plain spoken intent", () => {
   expect((r.structured.attention as any[]).some(a=>a.kind==='reported_error')).toBe(true);
   expect(r.text).toMatch(/reported an error/);expect(r.text).not.toMatch(/Nobody is working/);
  });
+
+// ---------------------------------------------------------------- gcw-pswkf: a CHAT client got a lossy, voice-shaped answer
+describe("briefing text mode (the default): full names, ids kept, nothing collapsed", () => {
+  const INCIDENT_GATES = [
+    { id: "gcw-q7k2a", title: "Gate: human", await_type: "human", status: "open", issue_type: "gate", created_by: "gas-city-wbern/architect", created_at: iso(T0 - 600_000),
+      description: "Decision needed: Needs William authorization so push guard passes for wbern/gascity PR #311 (gcw-o89l6)\nReason: push guard" },
+    { id: "gcw-r8m3b", title: "Waiting on mayor/William reply to gcw-x9z1: does the 09-16 release still need a manual approval step", await_type: "human", status: "open", issue_type: "gate", created_by: "mayor", created_at: iso(T0 - 1_200_000) },
+  ];
+  const INCIDENT: Fix = { ...FIXTURE, gates: INCIDENT_GATES,
+    mail: { items: [{ id: "gm-1a2b", from: "mayor", subject: "Plan review for the 2026-12-18 release needs you before the freeze window closes", created_at: iso(T0 - 300_000) }, { id: "gm-3c4d", from: "devops", subject: "FYI done", created_at: iso(T0 - 60_000) }], total: 2 } };
+
+  it("defaults to text: every decision keeps its id, asker and full question; refs name the repo, PR and beads", async () => {
+    const r = await city(INCIDENT).briefText();
+    const s = r.structured as any;
+    expect(s.format).toBe("text");
+    expect(s.decisions).toEqual([
+      { id: "gcw-q7k2a", question_full: "Needs William authorization so push guard passes for wbern/gascity PR #311 (gcw-o89l6)", asker: "gas-city-wbern/architect", created_at: iso(T0 - 600_000),
+        refs: { repos: ["wbern/gascity"], prs: [311], beads: ["gcw-o89l6"] } },
+      { id: "gcw-r8m3b", question_full: "Waiting on mayor/William reply to gcw-x9z1: does the 09-16 release still need a manual approval step", asker: "mayor", created_at: iso(T0 - 1_200_000),
+        refs: { repos: [], prs: [], beads: ["gcw-x9z1"] } },
+    ]);
+    expect(r.text).toContain("gcw-q7k2a");
+    expect(r.text).toContain("Needs William authorization so push guard passes for wbern/gascity PR #311 (gcw-o89l6)");
+    expect(r.text).toContain("asked by gas-city-wbern/architect");
+    expect(r.text).toContain("does the 09-16 release still need a manual approval step");
+  });
+
+  it("lists EVERY agent with its full name, state and task (id and full title), never 'and N more'", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => S(`gc2-wisp-b${i}`, { template: `rig-${i}/worker-${i}`, activity: "working", active_bead: `gcw-z${i}00`, last_active: iso(T0 - i * 1000) }));
+    const beads = Object.fromEntries(many.map((m, i) => [m.active_bead, `A long but meaningful title about task number ${i} that the owner wants to read in full without clipping`]));
+    const r = await city({ ...CALM, sessions: [...CALM.sessions!, ...many], beads: { ...CALM.beads, ...beads } }).briefText();
+    const s = r.structured as any;
+    expect(r.text).not.toMatch(/\band \d+ more\b/);
+    for (let i = 0; i < 12; i++) {
+      expect(r.text).toContain(`rig-${i}/worker-${i}`);
+      expect(r.text).toContain(`gcw-z${i}00`);
+      expect(r.text).toContain(`A long but meaningful title about task number ${i} that the owner wants to read in full without clipping`);
+    }
+    expect(r.text).toContain("crm/steve");
+    expect(s.agents).toHaveLength(CALM.sessions!.length + 12);
+    expect(s.agents).toContainEqual({ name: "crm/steve", session_id: "gc2-wisp-s1", state: "working", task: { id: "gcw-a111", title: "Fix the login redirect (gcw-a111)" } });
+    expect(s.agents).toContainEqual({ name: "sleeper", session_id: "gc2-wisp-sl", state: "not running" });
+  });
+
+  it("returns mail with id, sender, full subject and age; flagged mail is named in the prose with its id", async () => {
+    const r = await city(INCIDENT).briefText();
+    expect((r.structured as any).mail_items).toEqual([
+      { id: "gm-3c4d", from: "devops", subject_full: "FYI done", age_s: 60, flagged: false },   // newest first
+      { id: "gm-1a2b", from: "mayor", subject_full: "Plan review for the 2026-12-18 release needs you before the freeze window closes", age_s: 300, flagged: true },
+    ]);
+    expect(r.text).toContain("gm-1a2b");
+    expect(r.text).toContain("Plan review for the 2026-12-18 release needs you before the freeze window closes");
+  });
+
+  it("ends with follow-up hints that name tools which actually exist", async () => {
+    const c = city(INCIDENT);
+    const r = await c.briefText();
+    const last = r.text.trim().split("\n").at(-1)!;
+    expect(last).toMatch(/^Expand before answering:/);
+    const named = [...last.matchAll(/\b([a-z]+(?:_[a-z]+)+)\b/g)].map((m) => m[1]);
+    expect(named).toEqual(expect.arrayContaining(["bead_show", "what_is_working_on", "mail_inbox", "list_sessions"]));
+    const exists = new Set(buildTools(c.deps, R).map((t) => t.name));
+    for (const n of named) expect(exists.has(n), n).toBe(true);
+  });
+
+  it("format: voice keeps today's short spoken shape; an unknown format is refused by the schema", async () => {
+    const c = city(INCIDENT);
+    const v = await c.brief(R, { format: "voice" });
+    expect(v.text.length).toBeLessThanOrEqual(BRIEFING_MAX);
+    expect(v.text).not.toMatch(ID_LIKE);
+    expect((v.structured as any).format).toBe("voice");
+    expect((v.structured as any).decisions).toHaveLength(2);   // structured detail is never voice-clipped
+    const shape = buildTools(c.deps, R).find((t) => t.name === "briefing")!.inputShape as any;
+    expect(shape.format.safeParse("text").success).toBe(true);
+    expect(shape.format.safeParse("markdown").success).toBe(false);
+  });
+});
+
+describe("spokenTitle never emits a fragment (gcw-pswkf: 'Waiting on mayor William reply to : does the 09 16')", () => {
+  it("the incident decision is spoken as a whole thought, not a cut-off fragment", async () => {
+    const q = decisionQuestion({ title: "Waiting on mayor/William reply to gcw-x9z1: does the 09-16 release still need a manual approval step", await_type: "human" });
+    expect(q).not.toMatch(/\s:\s/);
+    expect(q).not.toMatch(/[\d:;,(-]$/);
+    expect(q.split(/\s+/).filter((w) => /\p{L}{2,}/u.test(w)).length).toBeGreaterThanOrEqual(3);
+    expect(q).toMatch(/release/);
+  });
+  it("falls back to a longer clean subject when the clipped one ends in digits or punctuation or has under three words", () => {
+    expect(spokenTitle("reply to gcw-x9z1: does the 09-16", 56)).not.toMatch(/[\d:]$|\s:\s/);
+    expect(spokenTitle("Bump the 2026 12 18 release train to version 4 2 1 and then announce it widely", 30)).not.toMatch(/\d$/);
+    expect(spokenTitle("Fix it gcw-a1b2 now please, the whole thing", 8).split(" ").length).toBeGreaterThanOrEqual(3);
+    expect(spokenTitle("Renew the certificate for mcp.gc3", 56)).toBe("Renew the certificate for mcp.gc3");
+  });
+});
+
+describe("unlock state is said when step-up is on (gcw-pswkf: the first write failed on the lock with no warning)", () => {
+  const SECRET = Buffer.from("12345678901234567890");
+  const W = { client: "Claude", principal: "p1", fam: "f1", scopes: ["gc:read", WRITE_SCOPE] };
+  const rigStep = () => {
+    const c = city(CALM);
+    const stepup = new StepUp({ secret: SECRET, now: () => c.clock.t, audit: () => {} });
+    c.deps.stepup = stepup;
+    return { c, stepup };
+  };
+  it("locked: briefing and city_status say writes are locked and to give the code first", async () => {
+    const { c } = rigStep();
+    for (const r of [await c.briefText(W), await c.brief(W), await c.tool("city_status", W).handler({})]) {
+      expect(r.text).toMatch(/writes are locked; say unlock and your 6-digit code before asking for a change/i);
+      expect((r.structured as any).unlock).toMatchObject({ state: "locked" });
+    }
+  });
+  it("unlocked: says how much idle time is left", async () => {
+    const { c, stepup } = rigStep();
+    expect(stepup.unlock({ principal: "p1", fam: "f1", app: "Claude" }, totp(SECRET, Math.floor(c.clock.t / 1000))).ok).toBe(true);
+    c.clock.t += 5 * 60_000;
+    const r = await c.tool("city_status", W).handler({});
+    expect(r.text).toMatch(/writes unlocked, 25 minutes idle left/i);
+    expect((await c.briefText(W)).text).toMatch(/writes unlocked, 25 minutes idle left/i);
+  });
+  it("no line without step-up, and none for a read-only token", async () => {
+    const { c } = rigStep();
+    expect((await c.briefText(R)).text).not.toMatch(/unlock/i);
+    expect((await city(CALM).briefText(W)).text).not.toMatch(/unlock/i);
+  });
+});
+
+describe("tool descriptions steer a chat client away from the lossy path", () => {
+  it("briefing says it is a summary whose needs-you items must be expanded before answering", () => {
+    const b = buildTools(city(FIXTURE).deps, R).find((t) => t.name === "briefing")!;
+    expect(b.description).toMatch(/summary/i);
+    expect(b.description).toMatch(/expand/i);
+    expect(b.description).toMatch(/format.*voice/i);
+  });
+  it("with step-up on, write tools tell the agent to ask for the unlock code BEFORE writing while locked", () => {
+    const c = city(FIXTURE);
+    c.deps.stepup = new StepUp({ secret: Buffer.from("12345678901234567890"), now: () => c.clock.t, audit: () => {} });
+    c.deps.writes = new WriteGate(new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc3", fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch }), { enabled: true }, () => undefined);
+    const tools = buildTools(c.deps, { client: "c", principal: "p", fam: "f", scopes: ["gc:read", WRITE_SCOPE] });
+    for (const t of tools.filter((t) => t.isWrite)) expect(t.description, t.name).toMatch(/locked.*ask.*unlock code (first|before)/i);
+  });
+});

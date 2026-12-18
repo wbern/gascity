@@ -4,13 +4,14 @@ import { describe, it, expect, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
+import { LOCKED_WRITE_HINT } from "../src/stepup-tools.js";
 import { totp, LOCKED_TEXT } from "../src/stepup.js";
 
 const SECRET = Buffer.from("0123456789abcdefghij");
 const T0 = 1_800_000_000_000;
 const MIN = 60_000;
 const STEPUP_TOOLS = ["unlock", "lock_now", "unlock_status"];
-const WRITES_ON_WRITE_BASELINE = "09b6565dcf758c3d58e33c4b41a35ca5e198d066665eac0a63f76f31f7a9b9e6";   // test/stepup-flag-off.test.ts
+const WRITES_ON_WRITE_BASELINE = "1b45f56c3732093d143437e962d986368cb0c569a5e9666d02a9c3a735ec6d66";   // test/stepup-flag-off.test.ts
 
 let s: Booted | undefined;
 afterEach(() => { s?.close(); s = undefined; });
@@ -29,7 +30,12 @@ describe("step-up ON: tool listing", () => {
     const tools = await s.tools(token.access_token);
     const names = tools.map((t: any) => t.name);
     for (const n of STEPUP_TOOLS) expect(names).toContain(n);
-    expect(digestTools(tools.filter((t: any) => !STEPUP_TOOLS.includes(t.name)))).toBe(WRITES_ON_WRITE_BASELINE);
+    // The one deliberate difference: each write tool's description ends with the hint to ask for the code first (gcw-pswkf).
+    const writes = tools.filter((t: any) => t.annotations?.destructiveHint === true);
+    expect(writes.length).toBeGreaterThan(0);
+    for (const t of writes) expect(t.description, t.name).toMatch(new RegExp(`${LOCKED_WRITE_HINT.replace(/[.?]/g, "\\$&")}$`));
+    const unhinted = tools.filter((t: any) => !STEPUP_TOOLS.includes(t.name)).map((t: any) => (t.description?.endsWith(LOCKED_WRITE_HINT) ? { ...t, description: t.description.slice(0, -LOCKED_WRITE_HINT.length) } : t));
+    expect(digestTools(unhinted)).toBe(WRITES_ON_WRITE_BASELINE);
     const unlock = tools.find((t: any) => t.name === "unlock");
     expect(unlock.annotations.readOnlyHint).toBeUndefined();
     expect(tools.find((t: any) => t.name === "unlock_status").annotations.readOnlyHint).toBe(true);

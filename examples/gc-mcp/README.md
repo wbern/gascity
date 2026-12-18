@@ -39,12 +39,22 @@ tmux). The client sends only the seven approved operations in the fixed table in
 sent or refused, is audited (client name and client-id tag, target, intent, length, an 80-character redacted preview, outcome); `WRITES_DISABLED` in the state dir turns writes off for the next
 request while reads keep working. `confirmWrite()` in `src/writes.ts` is the single place a later second factor (TOTP/push) slots in; it allows today.
 
-Voice-first read experience: `briefing` answers "how are my agents doing?" in ONE call as a calm morning briefing, at most 400 characters: what needs the owner FIRST (open human
+`briefing` answers "how are my agents doing?" in ONE call, in two shapes of the same facts. `format: "text"` (the default, for chat clients that read the answer) keeps full
+names, full titles and ids, lists every working agent with its task id and title, every open human decision with its id, asker and full question, flagged mail with its id, and ends
+with the tools that expand it (`bead_show`, `mail_inbox`, `what_is_working_on`, `list_sessions`); nothing is clipped or collapsed into "N more" below 50 lines per list, and past that an
+explicit count says what was left out. structuredContent always carries `decisions[]` `{id, question_full, asker, created_at, refs: {repos, prs, beads}}`, `agents[]`
+`{name, session_id, state, task?}` and `mail_items[]` `{id, from, subject_full, age_s, flagged}`. With step-up on, `briefing` and `city_status` end with the caller's unlock state
+("Writes are locked; say unlock and your 6-digit code before asking for a change." or "Writes unlocked, 25 minutes idle left."), and every write tool's description says to ask
+for the code first. `format: "voice"` is the calm spoken briefing, at most 400 characters: what needs the owner FIRST (open human
 decisions described by their question, never a raw gate title, newest first, with "many look stale, the oldest is N days old" past ten; agents waiting for input; stuck work; mail from the
 mayor or marked for the owner), then who is working and on what (an agent in a turn, or holding a bead, is working; "nobody is working right now" when so), then what finished (real tasks by
 title, never automation), then mail only if useful (a pile of notices is "nothing flagged for you", never a count). Default briefings omit bare identifiers; when requested, pair IDs with an authoritative short title and speak them. A source the supervisor
 cannot give is named in one clause, never guessed. `what_is_working_on(session?)` answers "what is steve working on?" in a sentence or two. The server sends `instructions` in the
 initialize result written for a spoken assistant, and every tool's title and description is plain spoken intent ("Ask how the agents are doing", "Say something to an agent").
+
+Every tool result carries the short text first and then its structuredContent serialized as a second text block, as the MCP spec recommends for clients that read only `content`.
+A text-only chat client therefore sees the send `handle`, `continue_wait`, `reply_id`, `next_offset` and the `read_session` passages, not just the spoken summary. `latest_reply` lists
+`recent_replies` (the last five answers by `reply_id`, newest first, with a short preview) and `read_more` reads any of them.
 
 Reading is by scope only: `gc:read` reads ANY session, and nothing is protected by default. If an operator DOES configure a list and it refuses a read, the answer says why in one speakable
 sentence with `{found:true, allowed:false, reason, name}` in structuredContent (`src/access.ts`): `denied_session` ("zachris gemini 2 is on the protected list, so I will not read or write it. Ask the
@@ -190,11 +200,19 @@ A single deadline starts before session lookup and is carried through every
 lookup page, status read, transcript read and sleep. Each transport read aborts
 at its remaining budget; `waited_ms` includes lookup. No background read races
 continue after a timeout.
-Handles pin their first available candidate fingerprint after the send boundary;
-a handle-only retry returns that candidate or `reply_candidate_unavailable`
-if it was removed, never silently substitutes a later segment's output.
-`after_reply_id` selects the first candidate after that fingerprint. Retries do
-not skip it just because newer candidates arrived. If compaction or editing
+The polled session record decides what a candidate is. While the agent's turn
+is still running, its text is interim progress (often the first block before
+tool calls): it is never returned as the answer and never pinned. At the
+deadline it comes back marked `interim: true, turn_complete: false` with the
+same `continue_wait` boundary. Once the turn has ended, the LAST message after
+the boundary is the answer, marked `turn_complete: true`. While the turn runs, one
+transcript read is held back so that the final answer can be read when the turn ends.
+Only a final answer is pinned to a handle. A handle-only retry returns it, or
+`reply_candidate_unavailable` if it was removed. It never silently substitutes a
+later segment's output. `after_reply_id` selects the final answer after that
+fingerprint. If the record gives no turn signal (`turn_state: "unknown"`), the
+earlier rule applies: the handle pins the first candidate and `after_reply_id`
+selects the next one. If compaction or editing
 removes the fingerprint, `reply_cursor_unavailable` reports unknown continuity;
 check the latest output before explicitly resetting the cursor. This is not a
 causal completion signal or a guarantee of history beyond the available segment.
