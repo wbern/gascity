@@ -181,6 +181,34 @@ DEMO_PASSPHRASE=... DEMO_CLIENT_ID=$(cat ~/.local/state/gc-mcp/client-id) node s
 - [ ] raw supervisor `:8372` is not reachable from the public hostname
 - [ ] (if enabled) a request from outside the allowed ranges gets 403 on `/mcp`
 - [ ] kill switch tested: `touch DISABLED` -> 503; remove -> works
+- [ ] protocol conformance (8.1) passes for the deployed release and the public URL
+
+### 8.1 Protocol conformance after every deploy (both handshakes)
+
+`scripts/conformance.mjs` checks the two MCP handshakes gc-mcp serves: `initialize` (2025-11-25; ChatGPT, Codex,
+Antigravity/Gemini, Claude Code) and `server/discover` with the per-request `_meta` envelope (2026-07-28; claude.ai).
+It prints PASS/FAIL per step and a JSON summary (`--json` prints only the JSON), and exits 1 on any failure. It never
+uses an owner token: the live server's access tokens exist only in its memory and only the owner's consent mints them.
+Run it from a gc-mcp checkout with dev dependencies installed (`npm ci`), on the host that runs the server:
+
+```sh
+# 1. the deployed release itself, booted in-process on loopback: memory-only OAuth state, no audit file, a fake
+#    supervisor that refuses writes, a throwaway passphrase and a read-only test token minted by its own OAuth flow.
+#    Both eras: tools/list, city_status, send_to_session refused without gc:write; the two tool lists must match.
+node scripts/conformance.mjs --self --dist /opt/gc-mcp/current/dist          # GC3 (clodcod)
+node scripts/conformance.mjs --self --dist <GC2 release>/dist                # GC2 (the Mac)
+
+# 2. the public URL through the real edge, no credentials: protected-resource and authorization-server metadata,
+#    the 401 challenge (with resource_metadata) for an unauthenticated initialize AND server/discover, 405 on GET.
+node scripts/conformance.mjs --target https://mcp.gc3.enmansbyra.se/mcp
+node scripts/conformance.mjs --target https://mcp.gc2.enmansbyra.se/mcp
+```
+
+Both must report `"ok":true`. A release built before SDK v2 passes the edge and the 2025-11-25 steps and fails every
+`modern-*` step ("the server did not offer pinned protocol version 2026-07-28 via server/discover"). The edge tier
+alone cannot tell the two apart (everything past discovery is behind the bearer layer), which is why step 1 runs the
+deployed artifact. CI runs the same checks against the in-process app (`test/conformance.test.ts`). Live clients
+(claude.ai web, mobile and voice; ChatGPT chat and voice) still need a manual check after a deploy.
 
 ## 9. Rollback
 `touch <state>/DISABLED` (instant), then disable the nginx vhost (or delete the HostUp DNS record) and
