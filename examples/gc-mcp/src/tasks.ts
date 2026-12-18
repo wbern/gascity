@@ -19,7 +19,12 @@ import type { WriteCtx } from "./writes.js";
 export const TASK_TTL_MS = 25 * 60 * 60 * 1000;
 /** Polling hint; the campaign bound is 30 s. */
 export const TASK_POLL_MS = 5_000;
-const MAX_TASKS = 500;
+const MAX_TASKS = 200;
+/** tasks.json must stay under loadPrivateJson's 1 MB cap, or a restart refuses to start: keep a margin, drop the oldest settled results first. */
+const FILE_BUDGET_BYTES = 900_000;
+/** Stored status and acknowledgement texts are clipped, so even MAX_TASKS working tasks fit the budget. */
+const MAX_TEXT = 1_000;
+const clipText = (s: string) => (s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT - 1)}…` : s);
 const TERMINAL = ["completed", "failed", "cancelled"] as const;
 
 /** The grant a request belongs to: OAuth client id plus token family (one per authorization, kept across refreshes). */
@@ -80,7 +85,8 @@ export class GcTaskStore implements TaskStore {
   }
 
   async create(params: CreateTaskParams): Promise<Task> {
-    const context = ReplyTaskSchema.parse(params.context);
+    const parsed = ReplyTaskSchema.parse(params.context);
+    const context = { ...parsed, ack: clipText(parsed.ack) };
     const t = this.now();
     const rec: TaskRecord = { taskId: crypto.randomUUID(), principal: params.principal, createdAt: t, updatedAt: t, ttlMs: params.ttlMs,
       pollIntervalMs: params.pollIntervalMs, context, status: "working", statusMessage: context.ack };
@@ -128,13 +134,13 @@ export class GcTaskStore implements TaskStore {
     try { outcome = await this.o.probe(rec.context); }
     catch (e) { outcome = { state: "working", message: `Could not check the reply just now (${e instanceof Error ? e.message : String(e)}); still following it.` }; }
     if (rec.status !== "working") return;   // a concurrent cancel won
-    if (outcome.state === "working") { if (outcome.message !== rec.statusMessage) { rec.statusMessage = outcome.message; rec.updatedAt = this.now(); this.save(); } return; }
+    if (outcome.state === "working") { const message = clipText(outcome.message); if (message !== rec.statusMessage) { rec.statusMessage = message; rec.updatedAt = this.now(); this.save(); } return; }
     this.settle(rec, outcome);
   }
 
   private settle(rec: TaskRecord, outcome: Exclude<ProbeOutcome, { state: "working" }>): void {
     rec.status = outcome.state;
-    rec.statusMessage = outcome.message;
+    rec.statusMessage = clipText(outcome.message);
     rec.updatedAt = this.now();
     if (outcome.state === "completed") rec.result = outcome.result as Record<string, unknown>;
     if (outcome.state === "failed") rec.error = { code: ProtocolErrorCode.InternalError, message: outcome.message };
@@ -155,7 +161,13 @@ export class GcTaskStore implements TaskStore {
     const settled = [...this.tasks.values()].filter((r) => r.status !== "working").sort((a, b) => a.updatedAt - b.updatedAt);
     while (this.tasks.size >= MAX_TASKS && settled.length) this.tasks.delete(settled.shift()!.taskId);
   }
-  private save(): void { if (this.o.file) savePrivateJson(this.o.file, { tasks: [...this.tasks.values()] }); }
+  private save(): void {
+    if (!this.o.file) return;
+    const body = () => ({ tasks: [...this.tasks.values()] });
+    const settled = [...this.tasks.values()].filter((r) => r.status !== "working").sort((a, b) => a.updatedAt - b.updatedAt);
+    while (Buffer.byteLength(JSON.stringify(body())) > FILE_BUDGET_BYTES && settled.length) this.tasks.delete(settled.shift()!.taskId);
+    savePrivateJson(this.o.file, body());
+  }
 }
 
 /** What createMcpServer needs to offer tasks on one 2026-07-28 request. */

@@ -230,3 +230,24 @@ describe("task_status: a task's state without the tasks extension (after a clien
     } finally { await client.close(); await plain.client.close(); }
   });
 });
+
+describe("tasks.json stays loadable", () => {
+  it("many large completed results never push the file past the private-file size cap, and it reloads after a restart", async () => {
+    const { GcTaskStore } = await import("../src/tasks.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-taskcap-")); dirs.push(dir);
+    const file = path.join(dir, "tasks.json");
+    const big = "x".repeat(8_000);
+    const store = new GcTaskStore({ file, probe: async () => ({ state: "completed", message: "done", result: { content: [{ type: "text", text: big }], structuredContent: { page: big } } }) });
+    const ids: string[] = [];
+    for (let i = 0; i < 600; i++) {
+      const t = await store.create({ ttlMs: 3_600_000, principal: "c|f", context: { kind: "reply", handle: `h${i}`, client: "c", principal: "c", ack: "sent" } });
+      await store.get(t.taskId, { principal: "c|f" });   // settles it with the large result
+      ids.push(t.taskId);
+    }
+    expect(fs.statSync(file).size).toBeLessThan(1_000_000);
+    const reloaded = new GcTaskStore({ file, probe: async () => ({ state: "working", message: "-" }) });
+    const newest = await reloaded.get(ids.at(-1)!, { principal: "c|f" });
+    expect(newest?.status).toBe("completed");                                   // the newest results survive
+    if (newest?.status === "completed") expect(JSON.stringify(newest.result)).toContain(big);
+  });
+});
