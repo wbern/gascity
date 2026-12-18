@@ -1421,7 +1421,7 @@ func (s *Server) answerLaneRespond(ctx context.Context, id, key string, op opjou
 
 // laneRespondRefusal is the refusal a closed lane respond answers with, nil
 // when it succeeded: skipped{stale} is 409 no_pending; failed{unsupported}
-// 501; refused:action the runtime's refusal, 409 invalid_interaction; and
+// 501; refused:action the runtime's refusal, 409 action_unavailable; and
 // any other failure, or a cancel, 409 op_already_failed. That last one
 // offers a resend under a new Idempotency-Key only when nothing was sent. An
 // answer that may have reached its prompt (maybe_delivered, or
@@ -1439,7 +1439,7 @@ func laneRespondRefusal(op opjournal.Op) error {
 	case arm == opjournal.ArmFailed && reason == opjournal.ReasonUnsupported:
 		return humaSessionManagerError(fmt.Errorf("%s: %w", closed, session.ErrInteractionUnsupported))
 	case arm == opjournal.ArmFailed && op.Outcome.Reason == opjournal.ReasonRefusedAction:
-		return humaSessionManagerError(fmt.Errorf("%s: %w: %w", closed, session.ErrInteractionMismatch, runtime.ErrInteractionActionUnavailable))
+		return humaSessionManagerError(fmt.Errorf("%s: %w: %w; read the session's pending interaction for the actions it takes", closed, session.ErrInteractionActionUnavailable, runtime.ErrInteractionActionUnavailable))
 	case op.MaybeDelivered > 0 || reason == opjournal.ReasonAmbiguousDelivery:
 		return apierr.OpAlreadyFailed.Msg(fmt.Sprintf("%s: %s: the answer may have reached its prompt, so it is never sent again; read the session's pending interaction before answering again", opAlreadyFailedCode, closed))
 	}

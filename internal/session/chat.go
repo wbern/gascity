@@ -624,6 +624,13 @@ var (
 	// ErrInteractionMismatch reports that the response does not match the
 	// currently pending interaction request.
 	ErrInteractionMismatch = errors.New("pending interaction does not match request")
+	// ErrInteractionActionUnavailable reports that the pending interaction
+	// the response names does not take the response's action: an approval's
+	// menu has no option for it, a question takes only select (naming one of
+	// its options) and dismiss, or the action is unknown to the prompt. The
+	// provider's refusal stays wrapped and names what the prompt does take.
+	// Nothing was sent, and the interaction stays pending.
+	ErrInteractionActionUnavailable = errors.New("pending interaction does not offer the requested action")
 	// ErrPendingInteraction reports that the session is blocked on a pending
 	// approval or question and cannot accept a new user turn. It is the
 	// runtime sentinel, so a refusal raised by the provider itself (for
@@ -1538,7 +1545,7 @@ func (m *Manager) pendingInteractionLocked(sessName string) error {
 // names the pending request, so callers can tell the operator what must be
 // answered before text can be delivered: a permission prompt with Respond's
 // approve or deny, a question with Respond's select (naming one of its
-// options) or in the terminal.
+// options) or in the terminal, or canceled with Respond's dismiss.
 func PendingInteractionError(pending *runtime.PendingInteraction) error {
 	what := strings.TrimSpace(pending.Kind)
 	if what == "" {
@@ -1551,9 +1558,9 @@ func PendingInteractionError(pending *runtime.PendingInteraction) error {
 		what += " (request " + pending.RequestID + ")"
 	}
 	if strings.TrimSpace(pending.Kind) == "question" {
-		// A question is answered by picking one of its options; free text
-		// and chat are answered in the terminal.
-		return fmt.Errorf("%w: %s is waiting for an answer; respond to it (select one of its options) or answer it in the terminal (gc session attach <session>); text sent now would select one of its options", ErrPendingInteraction, what)
+		// A question is answered by picking one of its options, or canceled
+		// by dismissing it; free text and chat are answered in the terminal.
+		return fmt.Errorf("%w: %s is waiting for an answer; respond to it (select one of its options, or dismiss it to cancel the question) or answer it in the terminal (gc session attach <session>); text sent now would select one of its options", ErrPendingInteraction, what)
 	}
 	return fmt.Errorf("%w: %s is waiting for an answer; respond to it (approve or deny) before sending text", ErrPendingInteraction, what)
 }
@@ -2161,15 +2168,12 @@ func (m *Manager) respond(id string, response runtime.InteractionResponse, send 
 			if errors.Is(err, runtime.ErrInteractionGone) {
 				return fmt.Errorf("%w: %w", ErrInteractionMismatch, err)
 			}
-			if errors.Is(err, runtime.ErrInteractionActionUnavailable) {
-				return fmt.Errorf("%w: %w", ErrInteractionMismatch, err)
+			if errors.Is(err, runtime.ErrInteractionActionUnavailable) || errors.Is(err, runtime.ErrInteractionResponseInvalid) {
+				return fmt.Errorf("%w: %w", ErrInteractionActionUnavailable, err)
 			}
 			if errors.Is(err, runtime.ErrSessionNotFound) {
 				log.Printf("session: respond runtime session gone for %q: %v", sessName, err)
 				return ErrNoPendingInteraction
-			}
-			if errors.Is(err, runtime.ErrInteractionResponseInvalid) {
-				return fmt.Errorf("%w: %w", ErrInteractionMismatch, err)
 			}
 			return fmt.Errorf("responding to pending interaction: %w", err)
 		}

@@ -121,8 +121,8 @@ func TestACPPermissionRoundTripThroughManager(t *testing.T) {
 		t.Fatalf("SendImmediate while pending = %v, want ErrPendingInteraction", err)
 	}
 	err = mgr.Respond(info.ID, runtime.InteractionResponse{RequestID: pending.RequestID, Action: "approve_always"})
-	if !errors.Is(err, ErrInteractionMismatch) {
-		t.Fatalf("Respond(approve_always, not offered) = %v, want ErrInteractionMismatch", err)
+	if !errors.Is(err, ErrInteractionActionUnavailable) {
+		t.Fatalf("Respond(approve_always, not offered) = %v, want ErrInteractionActionUnavailable", err)
 	}
 	if still, _, _ := mgr.Pending(info.ID); still == nil {
 		t.Fatal("invalid response cleared the pending interaction")
