@@ -20,6 +20,14 @@ import { QUESTION_DISMISS, QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQue
 export { SendMarkers } from "./reply-state.js";
 export { WRITE_SCOPE };
 export const MAX_WRITE_TEXT = 4000;
+// send_to_session reply_words (GC_MCP_REPLY_WORDS, on by default): a REQUEST to the agent, one appended line. Nothing is ever cut server-side.
+export const REPLY_WORDS_MIN = 5;
+export const REPLY_WORDS_MAX = 500;
+// On the argument, not the tool: send_to_session's description is already at the 420-character limit for tool descriptions.
+export const REPLY_WORDS_HINT = `Adds one line asking the agent to answer in at most this many words (${REPLY_WORDS_MIN}-${REPLY_WORDS_MAX}). A request only; nothing is cut.`;
+export const validReplyWords = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= REPLY_WORDS_MIN && (n as number) <= REPLY_WORDS_MAX;
+/** The message with exactly one plain line appended asking for an answer of at most `n` words. */
+export const withReplyWords = (text: string, n: number) => `${text}\nPlease answer in at most ${n} words.`;
 export const INTENTS = ["default", "follow_up", "interrupt_now"] as const;
 export type Intent = (typeof INTENTS)[number];
 /** NO session is protected by default: the server has no opinion about whose agent is whose (gc3 is the owner's machine). An operator may set a list. */

@@ -5,14 +5,20 @@
 // dropping execution {taskSupport: "forbidden"} (the spec default) and inputSchema.$schema moving from draft-07 to 2020-12 (the spec
 // default dialect); re-framed the v1 way the lists are byte-identical to the previous digests (evidence in the PR).
 // Re-recorded for gcw-1j6ex (MCP tasks): one added read tool, task_status; with it removed the lists hash to the previous digests.
+// Re-recorded for gcw-xbixf: described mode/max_chars arguments and " Text chats: mode chat, max_chars." on latest_reply, read_more, read_session; wait_for_reply "wait 10 s"; a described reply_words argument on send_to_session; with GC_MCP_CHAT_READS=0, GC_MCP_WAIT_DEFAULT_10S=0 and GC_MCP_REPLY_WORDS=0 the lists hash to the previous digests (test below).
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
 const BASELINE = {
-  writesOffRead: "dc367f7cb3067335560b90659e30dd31aa51d57351cb509675b4fc80e3eb2d64",
-  writesOnRead: "dc367f7cb3067335560b90659e30dd31aa51d57351cb509675b4fc80e3eb2d64",
-  writesOnWrite: "c260f879af148e75d098a3ba7f486c555999833258829729d2f5a3b70d867519",
-  writesOnWriteChatgpt: "c260f879af148e75d098a3ba7f486c555999833258829729d2f5a3b70d867519",
+  writesOffRead: "8f6d317cd60da0486e8b6ad820fef8d030490c64d368332f539723c8b2f32329",
+  writesOnRead: "8f6d317cd60da0486e8b6ad820fef8d030490c64d368332f539723c8b2f32329",
+  writesOnWrite: "a88940b7a4f9a9bd0388d89ea7e3ba7a63eea181e54789ae0237b20e4dcc9632",
+  writesOnWriteChatgpt: "a88940b7a4f9a9bd0388d89ea7e3ba7a63eea181e54789ae0237b20e4dcc9632",
+};
+// The lists before gcw-xbixf (2c87d6823c): what all three of its switches set to 0 must still serve, byte for byte.
+const BEFORE_GCW_XBIXF = {
+  read: "dc367f7cb3067335560b90659e30dd31aa51d57351cb509675b4fc80e3eb2d64",
+  write: "c260f879af148e75d098a3ba7f486c555999833258829729d2f5a3b70d867519",
 };
 
 let s: Booted | undefined;
@@ -37,6 +43,16 @@ describe("step-up OFF (GC_MCP_STEPUP_TOTP unset): byte-for-byte what 41e57253e8 
       expect(digestTools(t)).toBe(BASELINE[k]);
       for (const n of ["unlock", "lock_now", "unlock_status", "run_command"]) expect(t.map((x: any) => x.name)).not.toContain(n);
     }
+  });
+  it("gcw-xbixf switches all off (chat reads, 10 s wait default, reply_words): read and write tokens see the lists from before gcw-xbixf", async () => {
+    const off = { chatReads: false, waitDefault10s: false, replyWords: false };
+    s = await boot({ deps: off });
+    expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_XBIXF.read);
+    s.close();
+    s = await boot({ writes: { enabled: true }, deps: off });
+    expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read")).token.access_token))).toBe(BEFORE_GCW_XBIXF.read);
+    expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_XBIXF.write);
+    expect(digestTools(await s.tools((await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_XBIXF.write);
   });
   it("writes on: a write is sent at once with no unlock, and audits exactly as before", async () => {
     s = await boot({ writes: { enabled: true } });

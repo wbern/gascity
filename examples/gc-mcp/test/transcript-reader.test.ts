@@ -115,3 +115,46 @@ it('measures the final guarded representation when clipped metadata expands unde
  expect(Buffer.byteLength(JSON.stringify(r.structured))).toBeLessThanOrEqual(8192);
  expect(JSON.stringify(r.structured)).not.toContain('fixture-value');
 });
+
+// gcw-xbixf: chat-sized pages (GC_MCP_CHAT_READS, on unless Deps.chatReads is false). Snapshot ids and refs are random, so compare with them blanked.
+const UUID=/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+const same=(r:unknown)=>JSON.parse(JSON.stringify(r).replace(UUID,'<uuid>'));
+const longReport=Array.from({length:300},(_,i)=>`Line ${i+1}: evidence https://example.com/${i} keeps its link.`).join('\n');
+it('chat reads: voice and no mode page exactly like the switch-off reader; switch off lists and honours neither field',async()=>{
+ const w=world([row('a','short'),row('e',longReport)]);const off={...w.d,chatReads:false};
+ const old=same(await w.tool('a',off).handler({last:2}));
+ expect(same(await w.tool().handler({last:2}))).toEqual(old);
+ expect(same(await w.tool().handler({last:2,mode:'voice'}))).toEqual(old);
+ expect(same(await w.tool().handler({last:2,mode:'voice',max_chars:500}))).toEqual(old);
+ expect(same(await w.tool('a',off).handler({last:2,mode:'chat',max_chars:500}))).toEqual(old);
+ const on=w.tool(),t=w.tool('a',off);
+ expect(Object.keys(t.inputShape)).not.toContain('mode');expect(Object.keys(t.inputShape)).not.toContain('max_chars');expect(t.description).not.toMatch(/max_chars/);
+ expect(Object.keys(on.inputShape)).toEqual([...Object.keys(t.inputShape),'mode','max_chars']);expect(on.description.startsWith(t.description)).toBe(true);
+});
+it('chat reads: chat mode caps each page at 3000 text characters, keeps formatting and the untrusted flag on every page, and covers the text exactly',async()=>{
+ const w=world([row('a','short'),row('e',longReport)]);let r=await w.tool().handler({last:2,mode:'chat'});
+ const joined:Record<string,string>={},pages:any[]=[];
+ for(let n=0;;n++){
+  const s=r.structured as any;pages.push(s);
+  expect(s).toMatchObject({found:true,untrusted:true,completion:'not_proven',mode:'chat',max_chars:3000});
+  expect(s.messages.reduce((k:number,m:any)=>k+m.text.length,0)).toBeLessThanOrEqual(3000);
+  for(const m of s.messages){joined[m.role+m.at+(m.source_entry_id??'')]??='';expect(m.offset).toBe(joined[m.role+m.at+(m.source_entry_id??'')].length);joined[m.role+m.at+(m.source_entry_id??'')]+=m.text;}
+  if(s.snapshot_end)break;if(n>40)throw Error('pagination stalled');
+  r=await w.tool().handler(s.continue_read.arguments);
+ }
+ expect(pages.length).toBeGreaterThan(longReport.length/3000);
+ expect(Object.values(joined)).toEqual(['short',longReport]);   // links and newlines preserved: chat pages are not cleaned, only split
+});
+it('chat reads: max_chars alone implies chat; bounds are enforced; a cursor keeps its page size and refuses new sizing',async()=>{
+ const w=world([row('e',longReport)]);const t=w.tool();
+ for(const bad of [199,8001,2.5])expect((t.inputShape.max_chars as any).safeParse(bad).success,String(bad)).toBe(false);
+ expect((t.inputShape.mode as any).safeParse('shout').success).toBe(false);
+ const first=await t.handler({last:1,max_chars:500});const s=first.structured as any;
+ expect(s).toMatchObject({mode:'chat',max_chars:500});expect(s.messages[0].text.length).toBeLessThanOrEqual(500);
+ const next=await t.handler(s.continue_read.arguments);expect((next.structured as any).messages[0].text.length).toBeLessThanOrEqual(500);expect(next.structured).toMatchObject({max_chars:500});
+ expect((await t.handler({...s.continue_read.arguments,max_chars:800})).structured.reason).toBe('conflicting_cursor');
+ expect((await t.handler({...s.continue_read.arguments,mode:'chat'})).structured.reason).toBe('conflicting_cursor');
+ const clamped=await t.handler({last:1,max_chars:1_000_000});expect(clamped.structured).toMatchObject({max_chars:8000});
+ const big=await t.handler({last:1,mode:'chat',max_chars:8000,page_bytes:8192});   // the byte budget still applies under a char cap
+ expect(Buffer.byteLength(JSON.stringify(big.structured))).toBeLessThanOrEqual(8192);
+});

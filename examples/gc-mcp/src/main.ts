@@ -132,6 +132,13 @@ if (process.env.GC_MCP_READ_DENY_SESSIONS !== undefined) {
   console.error(`gc-mcp: read deny list: ${show(readDeny ?? writeList)}${readDeny === undefined ? " (same as write)" : ""}`);
 }
 
+// gcw-xbixf, each ON unless set to 0 (0 = that tool exactly as before): chat-sized pages on latest_reply/read_more/read_session (mode, max_chars),
+// wait_for_reply's 10 s default (0 = 15 s), and send_to_session's reply_words.
+let chatReads: boolean, waitDefault10s: boolean, replyWords: boolean;
+try { chatReads = flag("GC_MCP_CHAT_READS", true); waitDefault10s = flag("GC_MCP_WAIT_DEFAULT_10S", true); replyWords = flag("GC_MCP_REPLY_WORDS", true); }
+catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: chat reads ${chatReads ? "ON" : "off"}, wait default ${waitDefault10s ? 10 : 15} s, reply_words ${replyWords ? "ON" : "off"}`);
+
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
 try { city = await resolveCity(apiUrl, process.env.GC_MCP_CITY); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -149,6 +156,9 @@ const { app } = createApp({
     now: () => new Date(),
     peekAllow: list(process.env.GC_MCP_PEEK_ALLOW),
     defaultSession,
+    chatReads,
+    waitDefault10s,
+    replyWords,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,

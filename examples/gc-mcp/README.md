@@ -82,8 +82,12 @@ Voice loop (vibe coding by voice): `GC_MCP_DEFAULT_SESSION` (for example `claude
 A spoken name is resolved against the live session list (`src/sessions.ts`): exact match first, then a unique case-insensitive prefix, suffix or contains match
 (`steve` is `crm/steve`; `crm slash steve` works); if more than one fits, the tool asks ("I found crm slash steve and crm slash bob, which one?") and sends nothing.
 Read tools for the loop (all spoken text <= 280 characters, full text in structuredContent, replies redacted, links dropped and labelled untrusted): `session_state`
-(working | idle | waiting for input | not running), `latest_reply`, `read_more(offset)` for the rest of a long reply, and `wait_for_reply(max_seconds <= 20, default 15)`, which polls the
+(working | idle | waiting for input | not running), `latest_reply`, `read_more(offset)` for the rest of a long reply, and `wait_for_reply(max_seconds <= 20, default 10)`, which polls the
 transcript for candidate output after our own send (use its handle, or the legacy marker). Output never proves completion; repeat bounded checks within the agreed wait budget.
+Chat-sized reads: `latest_reply`, `read_more` and `read_session` take `mode` (`voice`|`chat`, set by the model, never sniffed from the client) and `max_chars` (200 to 8000);
+chat pages default to 3000 characters and every page keeps the untrusted framing; voice or no mode keeps each tool's default page (spoken length; `read_session` its byte budget). `send_to_session` takes `reply_words`
+(5 to 500): one appended line asking the agent to answer in at most that many words, a request only. Each is ON unless switched off with `0`, which restores the tool
+exactly: `GC_MCP_CHAT_READS`, `GC_MCP_WAIT_DEFAULT_10S` (`0` = the 15 s default), `GC_MCP_REPLY_WORDS`.
 A repeated identical send within 60 seconds from the same client returns the first acknowledgement instead of sending twice (voice clients retry); each real send has its own
 idempotency key. Any `gc:read` token reads any session's replies (the default session only fills in an omitted name).
 

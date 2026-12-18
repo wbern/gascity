@@ -42,15 +42,16 @@ const freePort = () => new Promise<number>((res) => { const s = net.createServer
 
 export interface Booted extends Awaited<ReturnType<typeof boot>> {}
 /** Boots an app; `close()` stops it and removes its directory. */
-export async function boot(over: Partial<AppOpts> = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-e2e-"))) {
+export async function boot(over: Omit<Partial<AppOpts>, "deps"> & { deps?: Partial<AppOpts["deps"]> } = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-e2e-"))) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const res = `${base}/mcp`;
   const sup = supervisor();
+  const { deps: depsOver, ...rest } = over;   // deps overrides merge into the supervisor-backed defaults
   const { app, provider } = createApp({
-    deps: { gc: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl }), mailAgent: "human", now: () => new Date() },
+    deps: { gc: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl }), mailAgent: "human", now: () => new Date(), ...depsOver },
     publicUrl: new URL(base), ownerHash: HASH, staticClientId: CLAUDE, chatgpt: { clientId: GPT, redirectUris: [GPT_CB] },
-    stateFile: path.join(dir, "state.json"), auditFile: path.join(dir, "audit.jsonl"), controlDir: dir, ...over,
+    stateFile: path.join(dir, "state.json"), auditFile: path.join(dir, "audit.jsonl"), controlDir: dir, ...rest,
   });
   const srv = await listen(app, port);
   const form = (b: Record<string, string>) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(b) });
