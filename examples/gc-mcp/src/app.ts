@@ -21,6 +21,7 @@ import { ShellGate } from "./shell-tools.js";
 import { AuditLog, clientTag } from "./audit.js";
 import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
+import { ownerScope } from "./anything-back.js";
 
 // requireBearerAuth sets req.auth; SDK v1 declared that on Express's Request, server-legacy does not.
 declare module "express-serve-static-core" {
@@ -72,6 +73,8 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const readDeny = o.readDeny ?? o.writes?.deny ?? o.deps.readDeny;   // unset everywhere = the built-in deny list (access.ts)
   const markers = o.deps.markers ?? new SendMarkers({ file: o.replyStateFile, now });
   const briefings = o.deps.briefings ?? new Map<string, number>();
+  // "You" for anything-back: the owner's own static apps (Claude, ChatGPT) see each other's sends; a dynamically registered client sees only its own.
+  const scopeOf = ownerScope([o.staticClientId, o.chatgpt?.clientId]);
   if (o.stepup && !writesOn) throw new Error("step-up needs writes enabled: it guards the write tools");
   // Only an injected test clock is passed on: in production StepUp keeps Date.now for the TOTP step and a monotonic clock for its timers.
   const stepup = o.stepup ? new StepUp({ ...o.stepup, ...(o.now ? { now: o.now } : {}), audit: (e) => audit.write(e), controlDir: o.writes?.controlDir ?? o.controlDir }) : undefined;
@@ -79,8 +82,8 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   let writeGate: WriteGate | undefined;
   const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
   const deps = writesOn
-    ? { ...o.deps, readDeny, markers, briefings, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
-    : { ...o.deps, readDeny, markers, briefings };
+    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
+    : { ...o.deps, readDeny, markers, briefings, scopeOf };
   // MCP tasks follow a reply through wait_for_reply's own logic, one short look per tasks/get, as the client that sent it.
   const replyTool = (t: ReplyTask) => buildTools(deps, { client: t.client, principal: t.principal, scopes: [SCOPE] }).find((x) => x.name === "wait_for_reply")!;
   const tasks = new GcTaskStore({ file: o.tasksFile, now,

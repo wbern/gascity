@@ -138,6 +138,10 @@ let chatReads: boolean, waitDefault10s: boolean, replyWords: boolean;
 try { chatReads = flag("GC_MCP_CHAT_READS", true); waitDefault10s = flag("GC_MCP_WAIT_DEFAULT_10S", true); replyWords = flag("GC_MCP_REPLY_WORDS", true); }
 catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: chat reads ${chatReads ? "ON" : "off"}, wait default ${waitDefault10s ? 10 : 15} s, reply_words ${replyWords ? "ON" : "off"}`);
+// gcw-lads7, ON unless set to 0 (0 = latest_reply and wait_for_reply exactly as before): with no session or handle they answer over all open sends.
+let anythingBack: boolean;
+try { anythingBack = flag("GC_MCP_ANYTHING_BACK", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: anything back ${anythingBack ? "ON" : "off"}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -159,6 +163,7 @@ const { app } = createApp({
     chatReads,
     waitDefault10s,
     replyWords,
+    anythingBack,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,

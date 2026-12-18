@@ -92,7 +92,7 @@ export function turnState(detail: any, hit: SessionRef): TurnState {
   return st === "working" ? "running" : st === "idle" || st === "not running" ? "ended" : "unknown";
 }
 
-interface Turn { role?: string; text?: string; timestamp?: string }
+export interface Turn { role?: string; text?: string; timestamp?: string }
 /** The API's `tail` counts compaction SEGMENTS (not messages): read the last segment only; callers take the last messages from it. */
 async function transcript(d: Deps, id: string, timeoutMs?: number, signal?: AbortSignal): Promise<Turn[]> {
   const t: any = await d.gc.get(`/session/${encodeURIComponent(id)}/transcript`, { format: "conversation", tail: 1 }, timeoutMs, TRANSCRIPT_MAX_BYTES, signal);
@@ -100,8 +100,8 @@ async function transcript(d: Deps, id: string, timeoutMs?: number, signal?: Abor
 }
 const assistantTurns = (turns: Turn[]) => turns.filter((x) => /assistant|agent/i.test(String(x.role ?? "")));
 /** Assistant turns, or the ConversationUnavailable that explains why none can be read. */
-const assistantTurnsOf = (d: Deps, id: string): Promise<Turn[] | ConversationUnavailable> =>
-  transcript(d, id).then(assistantTurns, (e) => (e instanceof ConversationUnavailable ? e : Promise.reject(e)));
+export const assistantTurnsOf = (d: Deps, id: string, timeoutMs?: number): Promise<Turn[] | ConversationUnavailable> =>
+  transcript(d, id, timeoutMs).then(assistantTurns, (e) => (e instanceof ConversationUnavailable ? e : Promise.reject(e)));
 
 /** A fallback projection is not "no reply": say the conversation cannot be read and point at the terminal preview. */
 function conversationUnavailable(label: string, hit: SessionRef, e: ConversationUnavailable, extra: Record<string, unknown> = {}): ToolResult {

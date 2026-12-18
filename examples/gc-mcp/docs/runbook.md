@@ -305,13 +305,14 @@ Set `GC_MCP_DEFAULT_SESSION=claude-william` (or whichever session is yours): eve
 "the mayor", "crm slash steve") is resolved against the live session list: exact first, then a unique partial match; if it is ambiguous the tool asks which one and sends nothing.
 The loop is `send_to_session` (returns at once with an acknowledgement and a marker), `wait_for_reply` (at most 20 seconds, so it returns before a chat client's tool timeout; call it again to keep waiting),
 `session_state` (working, idle, waiting for input), `latest_reply` and `read_more` for long replies. A retried identical send within 60 seconds is acknowledged, not sent twice.
-Three switches, each ON when unset; `0` restores that tool exactly as before (arguments, description, behaviour); anything but `0` or `1` stops startup:
+Four switches, each ON when unset; `0` restores that tool exactly as before (arguments, description, behaviour); anything but `0` or `1` stops startup:
 
 | Variable | Default | Effect |
 |---|---|---|
 | `GC_MCP_CHAT_READS` | `1` | `latest_reply`, `read_more` and `read_session` take `mode` (`voice`\|`chat`, set by the model) and `max_chars` (200 to 8000); chat pages default to 3000 characters, voice or no mode keeps each tool's default page |
 | `GC_MCP_WAIT_DEFAULT_10S` | `1` | `wait_for_reply` without `max_seconds` waits 10 s; `0` = 15 s. The cap stays 20 s |
 | `GC_MCP_REPLY_WORDS` | `1` | `send_to_session` takes `reply_words` (5 to 500): one appended line asking the agent to answer in at most that many words; a request, nothing is cut |
+| `GC_MCP_ANYTHING_BACK` | `1` | `latest_reply` and `wait_for_reply` take `cursor`; with no `session` and no `handle` they answer over all open sends in the caller's scope (the owner's static Claude and ChatGPT clients share one; each registered client is its own). No open sends: the old answer |
 Not verified: how ChatGPT voice mode treats tool latency and the acknowledgement; whether the transcript's assistant turns arrive in the shape the tests model; the 1.5 s poll interval against a busy supervisor.
 
 ### Spoken-TOTP step-up (optional, OFF by default)

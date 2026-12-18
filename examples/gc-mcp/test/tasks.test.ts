@@ -110,6 +110,21 @@ describe("a client that declares the tasks extension", () => {
     } finally { await client.close(); }
   });
 
+  it("wait_for_reply without a handle (anything back, gcw-lads7) stays a normal result, never a task", async () => {
+    const a = agent();
+    const b = await start(a);
+    const tok = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    const legacy = await connect(b, tok, { tasks: false, modern: false });
+    await legacy.client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+    await legacy.client.close();
+    const { client, tasks } = await connect(b, tok);
+    try {
+      const out = await tasks.callTool({ name: "wait_for_reply", arguments: { max_seconds: 1 } });
+      expect(out.kind).toBe("result");
+      if (out.kind === "result") expect(out.result.structuredContent).toMatchObject({ aggregate: true, agents: [expect.objectContaining({ name: "helper", status: "working" })] });
+    } finally { await client.close(); }
+  });
+
   it("tasks/cancel stops tracking only: the agent is never interrupted and the handle reports the cancelled wait", async () => {
     const a = agent();
     const b = await start(a);
