@@ -163,10 +163,12 @@ export class GcTaskStore implements TaskStore {
   }
   private save(): void {
     if (!this.o.file) return;
-    const body = () => ({ tasks: [...this.tasks.values()] });
+    const size = (r: TaskRecord) => Buffer.byteLength(JSON.stringify(r)) + 1;   // + the separating comma
+    let total = 12;   // {"tasks":[]}
+    for (const r of this.tasks.values()) total += size(r);
     const settled = [...this.tasks.values()].filter((r) => r.status !== "working").sort((a, b) => a.updatedAt - b.updatedAt);
-    while (Buffer.byteLength(JSON.stringify(body())) > FILE_BUDGET_BYTES && settled.length) this.tasks.delete(settled.shift()!.taskId);
-    savePrivateJson(this.o.file, body());
+    while (total > FILE_BUDGET_BYTES && settled.length) { const r = settled.shift()!; total -= size(r); this.tasks.delete(r.taskId); }
+    savePrivateJson(this.o.file, { tasks: [...this.tasks.values()] });
   }
 }
 

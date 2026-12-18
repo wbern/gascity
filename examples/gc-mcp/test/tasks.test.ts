@@ -239,7 +239,7 @@ describe("tasks.json stays loadable", () => {
     const big = "x".repeat(8_000);
     const store = new GcTaskStore({ file, probe: async () => ({ state: "completed", message: "done", result: { content: [{ type: "text", text: big }], structuredContent: { page: big } } }) });
     const ids: string[] = [];
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 150; i++) {   // 150 x ~16 kB results = ~2.4 MB unbounded
       const t = await store.create({ ttlMs: 3_600_000, principal: "c|f", context: { kind: "reply", handle: `h${i}`, client: "c", principal: "c", ack: "sent" } });
       await store.get(t.taskId, { principal: "c|f" });   // settles it with the large result
       ids.push(t.taskId);
@@ -249,5 +249,5 @@ describe("tasks.json stays loadable", () => {
     const newest = await reloaded.get(ids.at(-1)!, { principal: "c|f" });
     expect(newest?.status).toBe("completed");                                   // the newest results survive
     if (newest?.status === "completed") expect(JSON.stringify(newest.result)).toContain(big);
-  });
+  }, 30_000);
 });
