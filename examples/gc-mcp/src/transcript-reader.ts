@@ -5,14 +5,15 @@ import {GcError,TRANSCRIPT_MAX_BYTES} from './gc-client.js';
 import {connectionIdentity} from './city-policy.js';
 import {redactText,redactDeep,redactDocument,type RedactedDocument} from './redact.js';
 import {clean,clip,guard,type ToolResult} from './text.js';
-import {target,replyId} from './voice.js';
+import {target,replyId,chatPageChars,pageShape,CHAT_READ_HINT} from './voice.js';
 import type {Deps,ToolDef} from './tools.js';
 import type {WriteCtx} from './writes.js';
 const TTL=300_000,MAX_SNAPSHOTS=16,MAX_CACHE_BYTES=16_000_000;
 const RO={readOnlyHint:true,destructiveHint:false,openWorldHint:false}as const;
 type Entry={native?:string;ref:string;role:string;at?:string;text:RedactedDocument};
 type Position={index:number;offset:number};
-type Snapshot={owner:string;session:string;name:string;observed:string;expires:number;bytes:number;budget:number;last:number;omitted:number;olderOmitted:number;newerOmitted:number;older:string;entries:Entry[];tokens:Map<string,Position>;positions:Map<string,string>};
+// chars: the chat page's cap on message text per page (chat reads); unset = the byte budget alone, as before.
+type Snapshot={owner:string;session:string;name:string;observed:string;expires:number;bytes:number;budget:number;chars?:number;last:number;omitted:number;olderOmitted:number;newerOmitted:number;older:string;entries:Entry[];tokens:Map<string,Position>;positions:Map<string,string>};
 const stores=new WeakMap<Deps,Map<string,Snapshot>>();
 function cache(d:Deps){let m=stores.get(d);if(!m){m=new Map();stores.set(d,m);}for(const[k,s]of m)if(s.expires<=d.now().getTime())m.delete(k);return m;}
 const unavailable=():ToolResult=>({text:'That transcript reference expired or is unavailable for this connection. Start a fresh read; no output was substituted.',structured:{found:false,reason:'cursor_unavailable',fresh_read_required:true}});
@@ -27,20 +28,23 @@ function render(d:Deps,id:string,s:Snapshot,start:Position):ToolResult{
   session:{id:s.session,name:s.name},connection:connectionIdentity(d.guideProfile),
   terminal:{run_on:'connector_host',argv:['gc','session','logs',s.session,'--tail','0']},
   history:{scope:'one_compaction_segment',omitted_in_segment:s.omitted,older_omitted_in_segment:s.olderOmitted,newer_omitted_in_segment:s.newerOmitted,older_history:s.older},
-  older_read:first?.native&&s.older!=='none_reported'?{tool:'read_session',arguments:{before:first.ref}}:undefined};
+  older_read:first?.native&&s.older!=='none_reported'?{tool:'read_session',arguments:{before:first.ref}}:undefined,
+  ...(s.chars?{mode:'chat',max_chars:s.chars}:{})};
  const entries:Record<string,unknown>[]=[];
  const body=(next:Position|null)=>({...base,messages:entries,snapshot_end:!next,next_cursor:next?placeholder:undefined,continue_read:next?{tool:'read_session',arguments:{cursor:placeholder}}:undefined});
+ // A page fits the byte budget and, for a chat page, the cap on message text characters.
+ const fits=(next:Position|null)=>wireBytes(body(next))<=s.budget&&(s.chars===undefined||entries.reduce((n,x)=>n+Number(x.next_offset)-Number(x.offset),0)<=s.chars);
  let i=start.index,offset=start.offset;
  while(i<s.entries.length){
   const e=s.entries[i];
   const part=(end:number)=>({entry_ref:e.ref,source_entry_id:e.native&&e.native.length<=160?redactText(e.native):undefined,role:e.role,at:e.at,text:e.text.slice(offset,end),offset,next_offset:end,message_end:end===e.text.length});
   entries.push(part(e.text.length));
   const next=i+1<s.entries.length?{index:i+1,offset:0}:null;
-  if(wireBytes(body(next))<=s.budget){i++;offset=0;continue;}
+  if(fits(next)){i++;offset=0;continue;}
   entries.pop();if(entries.length)break;
   // An oversized individual message is the only case split inside message text.
   let lo=offset,hi=e.text.length;
-  while(lo<hi){const mid=Math.ceil((lo+hi)/2);entries.push(part(safeEnd(e.text.value,mid)));const fits=wireBytes(body({index:i,offset:mid}))<=s.budget;entries.pop();if(fits)lo=mid;else hi=mid-1;}
+  while(lo<hi){const mid=Math.ceil((lo+hi)/2);entries.push(part(safeEnd(e.text.value,mid)));const ok=fits({index:i,offset:mid});entries.pop();if(ok)lo=mid;else hi=mid-1;}
   const end=safeEnd(e.text.value,lo);if(end<=offset)throw new GcError(413,'Transcript metadata exceeds the selected response budget.');
   entries.push(part(end));offset=end;break;
  }
@@ -50,13 +54,15 @@ function render(d:Deps,id:string,s:Snapshot,start:Position):ToolResult{
 }
 
 /** Bounded faithful message reads, independent of how much the host chooses to speak. */
-export function buildTranscriptTools(d:Deps,who?:WriteCtx):ToolDef[]{return [{
+export function buildTranscriptTools(d:Deps,who?:WriteCtx):ToolDef[]{const chatReads=d.chatReads!==false;return [{
  name:'read_session',title:'Read original conversation passages',
- description:'Use for detailed original messages, wording, links and IDs. Preserve text after secret redaction; not raw frames/thinking. last:1 selects latest, reply_id selects an earlier answer. Follow continue_read; retry cursor arguments after a lost response. older_read starts a fresh earlier snapshot. References expire after five minutes/restart. Terminal argv returns to this session.',
- inputShape:{session:z.string().min(1).max(128).optional(),reply_id:z.string().regex(/^[a-f0-9]{12}$/).optional(),last:z.number().int().min(1).max(50).optional(),page_bytes:z.union([z.literal(8192),z.literal(16384),z.literal(32768)]).optional(),cursor:z.string().uuid().optional(),before:z.string().uuid().optional()},annotations:RO,
+ description:'Use for detailed original messages, wording, links and IDs. Preserve text after secret redaction; not raw frames/thinking. last:1 selects latest, reply_id selects an earlier answer. Follow continue_read; retry cursor arguments after a lost response. older_read starts a fresh earlier snapshot. References expire after five minutes/restart. Terminal argv returns to this session.'+(chatReads?CHAT_READ_HINT:''),
+ inputShape:{session:z.string().min(1).max(128).optional(),reply_id:z.string().regex(/^[a-f0-9]{12}$/).optional(),last:z.number().int().min(1).max(50).optional(),page_bytes:z.union([z.literal(8192),z.literal(16384),z.literal(32768)]).optional(),cursor:z.string().uuid().optional(),before:z.string().uuid().optional(),...(chatReads?pageShape:{})},annotations:RO,
  handler:guard(async(a={})=>{
   const m=cache(d),owner=who?.principal??who?.client??'anonymous';
-  if((a.cursor&&(a.session!==undefined||a.last!==undefined||a.page_bytes!==undefined||a.reply_id!==undefined||a.before))||(a.before&&(a.session!==undefined||a.last!==undefined||a.page_bytes!==undefined||a.reply_id!==undefined)))return {text:'Use transcript continuation arguments unchanged.',structured:{found:false,reason:'conflicting_cursor'}};
+  // Page sizing is chosen once per snapshot: continuation and older reads keep it, so a new mode or max_chars there is a conflict too.
+  const sizing=chatReads&&(a.mode!==undefined||a.max_chars!==undefined);
+  if((a.cursor&&(a.session!==undefined||a.last!==undefined||a.page_bytes!==undefined||a.reply_id!==undefined||a.before||sizing))||(a.before&&(a.session!==undefined||a.last!==undefined||a.page_bytes!==undefined||a.reply_id!==undefined||sizing)))return {text:'Use transcript continuation arguments unchanged.',structured:{found:false,reason:'conflicting_cursor'}};
   let saved:[string,Snapshot]|undefined;
   if(a.cursor||a.before){saved=[...m].find(([,s])=>s.owner===owner&&(a.cursor?s.tokens.has(a.cursor):s.entries.some(e=>e.ref===a.before)));if(!saved)return unavailable();}
   const end=Date.now()+8000;
@@ -82,7 +88,7 @@ export function buildTranscriptTools(d:Deps,who?:WriteCtx):ToolDef[]{return [{
   const olderOmitted=selected.length?page.turns.indexOf(selected[0]):0;
   const newerOmitted=selected.length?page.turns.length-olderOmitted-selected.length:0;
   const bytes=Buffer.byteLength(JSON.stringify(entries));if(bytes>TRANSCRIPT_MAX_BYTES)throw new GcError(413,'Transcript snapshot is too large','too_large');
-  const s:Snapshot={owner,session:f.hit.id,name:clip(clean(f.hit.alias??f.hit.template??f.hit.id),60),observed:d.now().toISOString(),expires:d.now().getTime()+TTL,bytes,budget:saved?.[1].budget??a.page_bytes??16384,last,omitted:olderOmitted+newerOmitted,olderOmitted,newerOmitted,older:olderOmitted>0||page.pagination?.has_older_messages===true?'available':page.pagination?.has_older_messages===false?'none_reported':'unknown',entries,tokens:new Map(),positions:new Map()};
+  const s:Snapshot={owner,session:f.hit.id,name:clip(clean(f.hit.alias??f.hit.template??f.hit.id),60),observed:d.now().toISOString(),expires:d.now().getTime()+TTL,bytes,budget:saved?.[1].budget??a.page_bytes??16384,chars:saved?saved[1].chars:chatPageChars(d,a),last,omitted:olderOmitted+newerOmitted,olderOmitted,newerOmitted,older:olderOmitted>0||page.pagination?.has_older_messages===true?'available':page.pagination?.has_older_messages===false?'none_reported':'unknown',entries,tokens:new Map(),positions:new Map()};
   const id=crypto.randomUUID();m.set(id,s);
   while(m.size>MAX_SNAPSHOTS||[...m.values()].reduce((n,s)=>n+s.bytes,0)>MAX_CACHE_BYTES)m.delete(m.keys().next().value!);
   return render(d,id,s,{index:0,offset:0});

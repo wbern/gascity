@@ -30,6 +30,16 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/GC_MCP_STEPUP_TOTP must be 0 or 1/);
   });
+  it("gcw-xbixf switches: on when unset, 0 turns each off, and anything else refuses to start before the network", () => {
+    expect(startMain({}).err).toContain("gc-mcp: chat reads ON, wait default 10 s, reply_words ON");
+    expect(startMain({ GC_MCP_CHAT_READS: "0", GC_MCP_WAIT_DEFAULT_10S: "0", GC_MCP_REPLY_WORDS: "0" }).err).toContain("gc-mcp: chat reads off, wait default 15 s, reply_words off");
+    for (const name of ["GC_MCP_CHAT_READS", "GC_MCP_WAIT_DEFAULT_10S", "GC_MCP_REPLY_WORDS"]) {
+      const r = startMain({ [name]: "yes" });
+      expect(r.code, name).toBe(2);
+      expect(r.err).toContain(`${name} must be 0 or 1`);
+      expect(r.err).not.toMatch(/city:/);
+    }
+  });
   it("refuses step-up without writes", () => {
     const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600) });
     expect(r.code).toBe(2);

@@ -9,7 +9,7 @@ import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.j
 import { buildVoiceTools } from "./voice.js";
 import { buildBriefingTools } from "./briefing.js";
 import { readVerdict } from "./access.js";
-import { INTENTS, MAX_WRITE_TEXT, WRITE_SCOPE, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
+import { INTENTS, MAX_WRITE_TEXT, REPLY_WORDS_HINT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, WRITE_SCOPE, validReplyWords, withReplyWords, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
 import { MAX_OPTION_CHARS } from "./pending.js";
 import { buildStepUpTools, LOCKED_WRITE_HINT, unlockState } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
@@ -44,6 +44,10 @@ export interface Deps {
   stepup?: StepUp;              // GC_MCP_STEPUP_TOTP=1: writes need a spoken-TOTP unlock; adds unlock, lock_now and unlock_status for gc:write tokens
   shell?: ShellGate;            // GC_MCP_SHELL=1 (needs step-up): adds run_command for gc:write tokens
   tasks?: GcTaskStore;          // MCP tasks (2026-07-28 clients that declare the extension); adds task_status
+  // gcw-xbixf switches: each is ON unless false, and false leaves its tools exactly as they were (arguments, descriptions, behaviour).
+  chatReads?: boolean;          // GC_MCP_CHAT_READS: latest_reply, read_more and read_session take mode (voice|chat) and max_chars
+  waitDefault10s?: boolean;     // GC_MCP_WAIT_DEFAULT_10S: wait_for_reply waits 10 s when max_seconds is omitted (off: 15 s)
+  replyWords?: boolean;         // GC_MCP_REPLY_WORDS: send_to_session takes reply_words, one appended line asking for a short answer
 }
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
@@ -205,6 +209,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   // The handlers re-check everything, so a stale listing cannot send anything.
   if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return reads;
   const gate = d.writes;
+  const replyWords = d.replyWords !== false;
   const WRITE_ANN = { destructiveHint: true, openWorldHint: true, idempotentHint: false } as const;             // text an agent will act on
   const DOMAIN_ANN: Record<DomainOp, ToolDef["annotations"]> = {
     mail_send: WRITE_ANN, mail_reply: WRITE_ANN, bead_sling: WRITE_ANN,
@@ -215,9 +220,15 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     {
       name: "send_to_session", title: "Say something to an agent", isWrite: true,
       description: "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once: then use wait_for_reply for the answer. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
-      inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional() },
+      inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional(),
+        ...(replyWords ? { reply_words: z.number().int().min(REPLY_WORDS_MIN).max(REPLY_WORDS_MAX).optional().describe(REPLY_WORDS_HINT) } : {}) },
       annotations: WRITE_ANN,
-      handler: async (a) => gate.submit(who, a.session === undefined ? undefined : String(a.session), String(a.text), a.intent ?? "default"),
+      handler: async (a) => {
+        const n = replyWords ? a.reply_words : undefined;
+        if (n !== undefined && !validReplyWords(n)) return { text: `reply_words must be a whole number from ${REPLY_WORDS_MIN} to ${REPLY_WORDS_MAX}, so nothing was sent.`, structured: { sent: false, reason: "bad_reply_words" } };
+        const text = n === undefined ? String(a.text) : withReplyWords(String(a.text), n);
+        return gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default");
+      },
     },
     {
       name: "respond_to_session", title: "Answer an agent that is waiting for you", isWrite: true,
