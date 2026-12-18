@@ -1,4 +1,5 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
 import { buildTools, type Deps } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 import { INSTRUCTIONS } from "./instructions.js";
@@ -16,7 +17,7 @@ export function createMcpServer(deps: Deps, onCall?: (c: CallInfo) => void, who?
   for (const t of buildTools(deps, who)) {
     server.registerTool(
       t.name,
-      { title: t.title, description: t.description, inputSchema: t.inputShape, annotations: t.annotations },
+      { title: t.title, description: t.description, inputSchema: z.object(t.inputShape), annotations: t.annotations },
       async (args: unknown) => {
         const t0 = Date.now();
         try {

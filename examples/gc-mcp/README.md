@@ -3,7 +3,9 @@
 # gc-mcp — Gas City MCP server (voice control)
 
 Fork-owned. MCP server (Streamable HTTP, stateless) in front of the
-loopback Gas City supervisor API, protected by OAuth 2.1. Tools: `city_status`,
+loopback Gas City supervisor API, protected by OAuth 2.1. Built on MCP TypeScript SDK v2 and serving both handshakes from one
+endpoint: `initialize` (protocol 2025-11-25 and earlier; ChatGPT, Codex, older clients) and `server/discover` with the per-request
+`_meta` envelope (2026-07-28; claude.ai). The OAuth authorization server is the SDK's v1 code, now in `@modelcontextprotocol/server-legacy`. Tools: `city_status`,
 `list_sessions`, `peek_session`, `mail_inbox`, `ready_work`, `bead_show`,
 `whats_new`, `read_session` — all `readOnlyHint`, spoken-length answers plus structuredContent,
 every string passed through `src/redact.ts`.

@@ -10,12 +10,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Response } from "express";
-import { InvalidGrantError, InvalidTokenError, InvalidTargetError, OAuthError, TooManyRequestsError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+// The OAuth authorization server stays on the v1 handlers, which SDK v2 froze in @modelcontextprotocol/server-legacy/auth.
+// Its handlers recognise only its own error classes, so every error thrown here comes from the same package.
+import { InvalidGrantError, InvalidTokenError, InvalidTargetError, OAuthError, TooManyRequestsError } from "@modelcontextprotocol/server-legacy/auth";
+import type { OAuthServerProvider, AuthorizationParams, OAuthRegisteredClientsStore, AuthInfo } from "@modelcontextprotocol/server-legacy/auth";
+import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/server";
 import { CLAUDE_CALLBACKS, MAX_REDIRECTS_PER_CLIENT, isSafeRedirect, sanitizeClientName } from "./dcr.js";
-import type { OAuthServerProvider, AuthorizationParams } from "@modelcontextprotocol/sdk/server/auth/provider.js";
-import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
-import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
-import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 
 export const SCOPE = "gc:read";
 export const WRITE_SCOPE = "gc:write";   // Phase 4: only grantable when the server runs with writes enabled

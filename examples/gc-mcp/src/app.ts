@@ -2,14 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import express from "express";
 import type http from "node:http";
-import { createOAuthMetadata, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
-import { authorizationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/authorize.js";
-import { tokenHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/token.js";
-import { revocationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/revoke.js";
-import { clientRegistrationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/register.js";
-import { metadataHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/metadata.js";
-import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+// OAuth (authorization server and the bearer layer) is the v1 code that SDK v2 froze in server-legacy/auth (one default differs: see
+// asMeta); the MCP protocol itself is served by SDK v2 (both handshakes, see the MCP route below).
+import {
+  authorizationHandler, clientRegistrationHandler, createOAuthMetadata, getOAuthProtectedResourceMetadataUrl, metadataHandler,
+  requireBearerAuth, revocationHandler, tokenHandler, type AuthInfo,
+} from "@modelcontextprotocol/server-legacy/auth";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpServer } from "./server.js";
 import { OwnerApprovalProvider, RateLimiter, SCOPE, type ChatgptClientSpec } from "./oauth.js";
 import { SendMarkers, WriteGate, type WriteConfig } from "./writes.js";
@@ -19,6 +19,11 @@ import { ShellGate } from "./shell-tools.js";
 import { AuditLog, clientTag } from "./audit.js";
 import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
+
+// requireBearerAuth sets req.auth; SDK v1 declared that on Express's Request, server-legacy does not.
+declare module "express-serve-static-core" {
+  interface Request { auth?: AuthInfo }
+}
 
 export interface AppOpts {
   deps: Deps;
@@ -149,8 +154,12 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   // (The SDK's all-in-one router assumes the host root, so it cannot serve https://host/gc3 as an issuer.)
   // Metadata follows RFC 8414 / RFC 9728 path insertion; nothing is served at the host root in path mode.
   const ep = (name: string) => `${origin}${oauthPath(name)}`;
+  // server-legacy's builder claims RFC 9207 iss support by default, but the code reaches the client from the consent POST, which
+  // carries no iss; a client that trusts the claim would refuse every login. The claim stays off until the consent redirect sends iss.
+  const { authorization_response_iss_parameter_supported: _issClaim, ...sdkMeta } =
+    createOAuthMetadata({ provider, issuerUrl: new URL(issuerStr), baseUrl: new URL(issuerStr), scopesSupported: provider.supportedScopes() });
   const asMeta = {
-    ...createOAuthMetadata({ provider, issuerUrl: new URL(issuerStr), baseUrl: new URL(issuerStr), scopesSupported: provider.supportedScopes() }),
+    ...sdkMeta,
     issuer: issuerStr,
     authorization_endpoint: ep("authorize"),
     token_endpoint: ep("token"),
@@ -240,24 +249,23 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     next();
   };
 
+  // One stateless MCP entry for both protocol eras: 2026-07-28 traffic (server/discover and the per-request _meta envelope) takes
+  // the modern path, 2025-era traffic (initialize) the SDK's stateless fallback. Either way a fresh server is built for every POST,
+  // for the caller the bearer layer authenticated (toNodeHandler forwards req.auth as authInfo).
+  const logMcpError = (e: Error) => console.error("mcp error:", e.message);
+  const mcpHandler = toNodeHandler(createMcpHandler(({ authInfo }) => {
+    const client = authInfo?.clientId ?? "?";
+    return createMcpServer(deps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
+      // fam (the token family) is passed only with step-up on: it binds the unlock, and the write gate's replay and journal keys follow it.
+      { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: authInfo?.scopes ?? [], ...(stepup && typeof authInfo?.extra?.fam === "string" ? { fam: authInfo.extra.fam } : {}) });
+  }, { onerror: logMcpError }), { onerror: logMcpError });
+
   app.all(mcpPath, (req, res, next) => {
     if (req.method !== "POST") { res.status(405).set("allow", "POST").send("method not allowed"); return; }
     next();
   }, askScopes, bearer, express.json({ limit: "64kb" }), async (req, res) => {
-    const client = req.auth?.clientId ?? "?";
-    if (!callLimiter.hit(client)) { res.status(429).json({ error: "rate_limited" }); return; }
-    const mcp = createMcpServer(deps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
-      // fam (the token family) is passed only with step-up on: it binds the unlock, and the write gate's replay and journal keys follow it.
-      { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: req.auth?.scopes ?? [], ...(stepup && typeof req.auth?.extra?.fam === "string" ? { fam: req.auth.extra.fam } : {}) });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on("close", () => { void transport.close(); void mcp.close(); });
-    try {
-      await mcp.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    } catch (e) {
-      if (!res.headersSent) res.status(500).json({ error: "internal" });
-      console.error("mcp error:", (e as Error).message);
-    }
+    if (!callLimiter.hit(req.auth?.clientId ?? "?")) { res.status(429).json({ error: "rate_limited" }); return; }
+    await mcpHandler(req, res, req.body);
   });
   return { app, provider, audit };
 }

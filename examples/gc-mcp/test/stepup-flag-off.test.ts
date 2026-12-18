@@ -1,15 +1,17 @@
 // GC_MCP_STEPUP_TOTP unset must leave the server exactly as it was. The digests below were recorded from 41e57253e8 (the
 // commit this feature branches from) BEFORE any step-up code existed: tools/list for each kind of token, the consent page and
 // the protected-resource metadata. Any byte that changes in what a client sees fails here. Re-recorded once for a deliberate
-// tool-description change for gcw-pswkf: wait_for_reply (final answer vs interim progress), briefing (format: text|voice) and read_more (recent_replies); and again for gcw-0un4k: the write tools send_to_session and respond_to_session (answering a question with select) and the new stop_turn; then respond_to_session again for dismiss.
+// tool-description change for gcw-pswkf: wait_for_reply (final answer vs interim progress), briefing (format: text|voice) and read_more (recent_replies); and again for gcw-0un4k: the write tools send_to_session and respond_to_session (answering a question with select) and the new stop_turn; then respond_to_session again for dismiss. Re-recorded for gcw-1ocss (MCP SDK v2): only the SDK's framing moved, every tool
+// dropping execution {taskSupport: "forbidden"} (the spec default) and inputSchema.$schema moving from draft-07 to 2020-12 (the spec
+// default dialect); re-framed the v1 way the lists are byte-identical to the previous digests (evidence in the PR).
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
 const BASELINE = {
-  writesOffRead: "1216fe96ff68383515ec915d43cf06e4ca236f507621b6cf49e24aeff36429f4",
-  writesOnRead: "1216fe96ff68383515ec915d43cf06e4ca236f507621b6cf49e24aeff36429f4",
-  writesOnWrite: "6dd6d4b4e91dd5ad04a4f4f5698015f604b8d252731c4b4b4895df05863835bd",
-  writesOnWriteChatgpt: "6dd6d4b4e91dd5ad04a4f4f5698015f604b8d252731c4b4b4895df05863835bd",
+  writesOffRead: "def7f37aec1710079e393f7b43b22620d16250b5502af5d5a783fa8b572a2ced",
+  writesOnRead: "def7f37aec1710079e393f7b43b22620d16250b5502af5d5a783fa8b572a2ced",
+  writesOnWrite: "c2c3d90aea5caaa099496bc42194145ed8178ad4666101c88df3489f6c2f5c3c",
+  writesOnWriteChatgpt: "c2c3d90aea5caaa099496bc42194145ed8178ad4666101c88df3489f6c2f5c3c",
 };
 
 let s: Booted | undefined;

@@ -5,8 +5,7 @@ import net from "node:net";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { auth, Client, StreamableHTTPClientTransport, type OAuthClientProvider, type OAuthTokens } from "@modelcontextprotocol/client";
 import { createApp, listen, type AppOpts } from "../src/app.js";
 import { GcClient } from "../src/gc-client.js";
 import { hashPassphrase } from "../src/oauth.js";
@@ -203,6 +202,33 @@ describe("root issuer with the MCP endpoint at exactly /mcp (final shape: one ho
     expect(a.issuer).toBe(`${s.base}/`);
     expect(a.authorization_endpoint).toBe(`${s.base}/authorize`);   // so a client that falls back to {issuer}/authorize lands on the real endpoint
     expect(a.token_endpoint).toBe(`${s.base}/token`);
+  });
+  it("does not claim RFC 9207 iss support, because the consent redirect carries no iss", async () => {
+    // server-legacy's metadata builder defaults the claim to true; a strict client would then refuse every login (see the next test).
+    const s = await boot();
+    const as = (await (await fetch(`${s.base}/.well-known/oauth-authorization-server`)).json()) as any;
+    expect(as).not.toHaveProperty("authorization_response_iss_parameter_supported");
+    const { c } = await s.flow();
+    expect(new URL(c.headers.get("location")!).searchParams.has("iss")).toBe(false);
+  });
+  it("the SDK's reference OAuth client discovers, logs in through the owner's consent and calls a tool", async () => {
+    const s = await boot();
+    const store: { tokens?: OAuthTokens; verifier?: string; authUrl?: URL } = {};
+    const provider: OAuthClientProvider = {
+      get redirectUrl() { return CB; },
+      get clientMetadata() { return { redirect_uris: [CB], client_name: "reference", token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }; },
+      clientInformation: () => ({ client_id: CID }), tokens: () => store.tokens, saveTokens: (t) => { store.tokens = t; },
+      redirectToAuthorization: (u) => { store.authUrl = u; }, saveCodeVerifier: (v) => { store.verifier = v; }, codeVerifier: () => store.verifier!,
+    };
+    expect(await auth(provider, { serverUrl: s.res })).toBe("REDIRECT");
+    const html = await (await fetch(store.authUrl!)).text();
+    const callback = new URL((await s.consent(s.ridOf(html), PASS)).headers.get("location")!);
+    expect(await auth(provider, { serverUrl: s.res, authorizationCode: callback.searchParams.get("code")!, iss: callback.searchParams.get("iss") ?? undefined })).toBe("AUTHORIZED");
+    const client = new Client({ name: "reference", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(s.res), { authProvider: provider }));
+    const r = await client.callTool({ name: "city_status", arguments: {} });
+    expect((r.content as { text: string }[])[0].text).toMatch(/23 of 40 agents running/);
+    await client.close();
   });
   it("audience is exactly the /mcp URL: the host root and look-alikes are refused", async () => {
     const s = await boot();
