@@ -57,8 +57,8 @@ it('passes cancellation to the transport rather than leaving a cursor read runni
 
 import {buildVoiceTools,replyId} from '../src/voice.js';
 import {SendMarkers} from '../src/reply-state.js';
-function voiceFixture(invalidate=false){
- let now=100,reads=0;const queries:URL[]=[];
+function voiceFixture(invalidate=false,activity?:string){
+ let now=100,reads=0;const turnSignal={activity};const queries:URL[]=[];
  const old=[turn('a',1),turn('b',2),turn('c',3)],fresh=[turn('d',101,"I'll check"),turn('e',102,'Result candidate')];
  const gc=new GcClient({baseUrl:'http://127.0.0.1:1',city:'gc2',fetchImpl:(async(url:any)=>{
   const u=new URL(url);queries.push(u);let value:any;
@@ -66,15 +66,15 @@ function voiceFixture(invalidate=false){
   else if(u.pathname.endsWith('/transcript')){
    if(invalidate&&u.searchParams.has('after'))return new Response(JSON.stringify({detail:'cursor invalidated'}),{status:409});
    value={id:'fixed',format:'conversation',turns:reads++===0?old:u.searchParams.has('after')?[old[2],...fresh]:[...old,...fresh]};
-  }else value={id:'fixed',last_active:String(now),activity:'working'};
+  }else value={id:'fixed',last_active:String(now),...turnSignal};
   return new Response(JSON.stringify(value));
  })as typeof fetch});
  const markers=new SendMarkers({now:()=>now});const handle=markers.create('client-a','fixed',100);
  const d={gc,markers,mailAgent:'human',now:()=>new Date(now),clock:{now:()=>now,sleep:async(ms:number)=>{now+=ms;}}};
  const tool=(client:string,name='wait_for_reply')=>buildVoiceTools(d,{client:'same display',principal:client,scopes:['gc:read']}).find(t=>t.name===name)!;
- return {tool,handle,queries};
+ return {tool,handle,queries,turnSignal};
 }
-it('preserves first-candidate retry, explicit successor and cross-tool reply identity through optimized polling',async()=>{
+it('without a turn signal: preserves first-candidate retry, explicit successor and cross-tool reply identity through optimized polling',async()=>{
  const f=voiceFixture(),wait=f.tool('client-a');
  const first=await wait.handler({handle:f.handle,max_seconds:3});
  expect(first.structured).toMatchObject({page:"I'll check",complete:false,fetches:2});
@@ -86,6 +86,19 @@ it('preserves first-candidate retry, explicit successor and cross-tool reply ide
  expect(more.structured.reply_id).toBe(replyId(at(101),"I'll check"));expect(more.structured.page).toBe("I'll check");
  const count=f.queries.length;const other=await f.tool('client-b').handler({handle:f.handle,max_seconds:3});
  expect(other.structured.reason).toBe('unknown_handle');expect(f.queries).toHaveLength(count);
+});
+it('with a turn signal: interim progress while working, then the final answer pinned for retries and readable by read_more (gcw-pswkf A)',async()=>{
+ const f=voiceFixture(false,'working'),wait=f.tool('client-a');
+ const progress=await wait.handler({handle:f.handle,max_seconds:3});
+ expect(progress.structured).toMatchObject({interim:true,turn_complete:false,reply_available:false,page:'Result candidate'});
+ expect(progress.structured.continue_wait).toEqual({tool:'wait_for_reply',arguments:{handle:f.handle,max_seconds:3}});
+ f.turnSignal.activity='idle';
+ const final=await wait.handler({handle:f.handle,max_seconds:3});
+ expect(final.structured).toMatchObject({page:'Result candidate',turn_complete:true,interim:false,turn_state:'ended'});
+ f.turnSignal.activity='working';
+ const retry=await wait.handler({handle:f.handle,max_seconds:3});expect(retry.structured.reply_id).toBe(final.structured.reply_id);
+ const more=await f.tool('client-a','read_more').handler({session:'fixed',reply_id:final.structured.reply_id,offset:0});
+ expect(more.structured.page).toBe('Result candidate');
 });
 it('reports cursor loss without a fallback read or completion claim',async()=>{
  const f=voiceFixture(true);const r=await f.tool('client-a').handler({handle:f.handle,max_seconds:3});

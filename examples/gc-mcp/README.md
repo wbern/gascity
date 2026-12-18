@@ -190,11 +190,19 @@ A single deadline starts before session lookup and is carried through every
 lookup page, status read, transcript read and sleep. Each transport read aborts
 at its remaining budget; `waited_ms` includes lookup. No background read races
 continue after a timeout.
-Handles pin their first available candidate fingerprint after the send boundary;
-a handle-only retry returns that candidate or `reply_candidate_unavailable`
-if it was removed, never silently substitutes a later segment's output.
-`after_reply_id` selects the first candidate after that fingerprint. Retries do
-not skip it just because newer candidates arrived. If compaction or editing
+The polled session record decides what a candidate is. While the agent's turn
+is still running, its text is interim progress (often the first block before
+tool calls): it is never returned as the answer and never pinned. At the
+deadline it comes back marked `interim: true, turn_complete: false` with the
+same `continue_wait` boundary. Once the turn has ended, the LAST message after
+the boundary is the answer, marked `turn_complete: true`. While the turn runs, one
+transcript read is held back so that the final answer can be read when the turn ends.
+Only a final answer is pinned to a handle. A handle-only retry returns it, or
+`reply_candidate_unavailable` if it was removed. It never silently substitutes a
+later segment's output. `after_reply_id` selects the final answer after that
+fingerprint. If the record gives no turn signal (`turn_state: "unknown"`), the
+earlier rule applies: the handle pins the first candidate and `after_reply_id`
+selects the next one. If compaction or editing
 removes the fingerprint, `reply_cursor_unavailable` reports unknown continuity;
 check the latest output before explicitly resetting the cursor. This is not a
 causal completion signal or a guarantee of history beyond the available segment.
