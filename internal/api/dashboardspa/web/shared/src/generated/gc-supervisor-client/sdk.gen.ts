@@ -1165,6 +1165,8 @@ export const postV0CityByCityNameSessionByIdReset = <ThrowOnError extends boolea
 
 /**
  * Respond to a pending interaction
+ *
+ * Answers the session's pending interaction with action (and text, where the action takes one). 409 no_pending: nothing is pending. 409 invalid_interaction: request_id names a prompt that is no longer the pending one. 409 action_unavailable: the pending prompt does not take the action; the detail names the actions (and a question's options) it does take. Each 409 sent nothing to the session.
  */
 export const respondSession = <ThrowOnError extends boolean = false>(options: Options<RespondSessionData, ThrowOnError>) => (options.client ?? client).post<RespondSessionResponses, RespondSessionErrors, ThrowOnError>({
     url: '/v0/city/{cityName}/session/{id}/respond',

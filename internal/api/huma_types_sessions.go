@@ -245,7 +245,7 @@ type SessionRespondInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Idempotency key for safe retries."`
 	Body           struct {
 		RequestID string            `json:"request_id,omitempty" doc:"Pending interaction request ID (optional)."`
-		Action    string            `json:"action" minLength:"1" doc:"Response action (e.g. allow, deny)."`
+		Action    string            `json:"action" minLength:"1" doc:"Response action. Which actions a pending interaction takes is its runtime's: a tmux permission prompt takes approve, approve_always, approve_accept_edits or deny; a tmux question takes select (text naming one of its options) or dismiss (cancels the question unanswered, as Esc does in the terminal). An action the pending interaction does not take is 409 action_unavailable, nothing sent."`
 		Text      string            `json:"text,omitempty" doc:"Optional response text."`
 		Metadata  map[string]string `json:"metadata,omitempty" doc:"Optional response metadata."`
 	}

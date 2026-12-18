@@ -2129,7 +2129,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Respond to a pending interaction */
+        /**
+         * Respond to a pending interaction
+         * @description Answers the session's pending interaction with action (and text, where the action takes one). 409 no_pending: nothing is pending. 409 invalid_interaction: request_id names a prompt that is no longer the pending one. 409 action_unavailable: the pending prompt does not take the action; the detail names the actions (and a question's options) it does take. Each 409 sent nothing to the session.
+         */
         post: operations["respond-session"];
         delete?: never;
         options?: never;
@@ -5951,7 +5954,7 @@ export interface components {
             template: string;
         };
         SessionRespondInputBody: {
-            /** @description Response action (e.g. allow, deny). */
+            /** @description Response action. Which actions a pending interaction takes is its runtime's: a tmux permission prompt takes approve, approve_always, approve_accept_edits or deny; a tmux question takes select (text naming one of its options) or dismiss (cancels the question unanswered, as Esc does in the terminal). An action the pending interaction does not take is 409 action_unavailable, nothing sent. */
             action: string;
             /** @description Optional response metadata. */
             metadata?: {

@@ -110,7 +110,7 @@ func (e *wakeWillNotStartError) Unwrap() error { return errWakeWillNotStart }
 // (DES-O0API §7.2).
 var syncVerbSentinels = legacyop.Sentinels{
 	Unsupported: []error{session.ErrTurnInterruptUnsupported, session.ErrInteractionUnsupported, runtime.ErrTurnIdentityUnsupported},
-	Stale:       []error{session.ErrNoPendingInteraction, session.ErrInteractionMismatch, runtime.ErrTurnNotCurrent},
+	Stale:       []error{session.ErrNoPendingInteraction, session.ErrInteractionMismatch, session.ErrInteractionActionUnavailable, runtime.ErrTurnNotCurrent},
 	NotNeeded:   []error{session.ErrSessionClosed, session.ErrSessionInactive},
 	NotASession: []error{session.ErrNotSession, session.ErrNotSessionBead},
 	NoBoundary:  []error{runtime.ErrTurnNotEnded},

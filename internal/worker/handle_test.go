@@ -1688,13 +1688,18 @@ func TestRuntimeHandleReportsInteractionRefusalsInSessionVocabulary(t *testing.T
 		}
 	}
 	err = handle.Respond(ctx, InteractionResponse{Action: "bogus"})
-	if !errors.Is(err, sessionpkg.ErrInteractionMismatch) || !errors.Is(err, runtime.ErrInteractionResponseInvalid) {
-		t.Errorf("Respond = %v, want session.ErrInteractionMismatch wrapping runtime.ErrInteractionResponseInvalid", err)
+	if !errors.Is(err, sessionpkg.ErrInteractionActionUnavailable) || !errors.Is(err, runtime.ErrInteractionResponseInvalid) || errors.Is(err, sessionpkg.ErrInteractionMismatch) {
+		t.Errorf("Respond = %v, want session.ErrInteractionActionUnavailable (not a mismatch) wrapping runtime.ErrInteractionResponseInvalid", err)
 	}
 	sp.err = fmt.Errorf("%w: no option for %q", runtime.ErrInteractionActionUnavailable, "approve")
 	err = handle.Respond(ctx, InteractionResponse{Action: "approve"})
-	if !errors.Is(err, sessionpkg.ErrInteractionMismatch) || !errors.Is(err, runtime.ErrInteractionActionUnavailable) {
-		t.Errorf("Respond to a prompt without that action = %v, want session.ErrInteractionMismatch wrapping runtime.ErrInteractionActionUnavailable", err)
+	if !errors.Is(err, sessionpkg.ErrInteractionActionUnavailable) || !errors.Is(err, runtime.ErrInteractionActionUnavailable) || errors.Is(err, sessionpkg.ErrInteractionMismatch) {
+		t.Errorf("Respond to a prompt without that action = %v, want session.ErrInteractionActionUnavailable (not a mismatch) wrapping runtime.ErrInteractionActionUnavailable", err)
+	}
+	sp.err = fmt.Errorf("approval tmux-x is gone: %w", runtime.ErrInteractionGone)
+	err = handle.Respond(ctx, InteractionResponse{Action: "approve"})
+	if !errors.Is(err, sessionpkg.ErrInteractionMismatch) || errors.Is(err, sessionpkg.ErrInteractionActionUnavailable) {
+		t.Errorf("Respond to a prompt gone = %v, want session.ErrInteractionMismatch only", err)
 	}
 
 	other := errors.New("session unavailable")

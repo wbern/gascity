@@ -4485,7 +4485,7 @@ export type SessionResetStalledPayload = {
 
 export type SessionRespondInputBody = {
     /**
-     * Response action (e.g. allow, deny).
+     * Response action. Which actions a pending interaction takes is its runtime's: a tmux permission prompt takes approve, approve_always, approve_accept_edits or deny; a tmux question takes select (text naming one of its options) or dismiss (cancels the question unanswered, as Esc does in the terminal). An action the pending interaction does not take is 409 action_unavailable, nothing sent.
      */
     action: string;
     /**

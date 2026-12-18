@@ -57,6 +57,10 @@ func humaSessionManagerError(err error) error {
 		return apierr.SessionConflict.Msg("pending_interaction: " + err.Error())
 	case errors.Is(err, session.ErrNoPendingInteraction):
 		return apierr.SessionConflict.Msg("no_pending: " + err.Error())
+	case errors.Is(err, session.ErrInteractionActionUnavailable):
+		// The request named the pending prompt, which does not take its
+		// action; the detail names what it does take. Nothing was sent.
+		return apierr.SessionConflict.Msg(actionUnavailableCode + ": " + err.Error())
 	case errors.Is(err, session.ErrInteractionMismatch):
 		return apierr.SessionConflict.Msg("invalid_interaction: " + err.Error())
 	case errors.Is(err, session.ErrConversationRetained):

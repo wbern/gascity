@@ -134,6 +134,10 @@ type parsedQuestion struct {
 	// TerminalOnly, when set, says why an option's number key does not
 	// answer the page: it is answered in the terminal instead.
 	TerminalOnly string
+	// Cancelable reports a page whose footer offers "Esc to cancel": a
+	// question page, which Escape cancels (QuestionDismissAction). The
+	// review page offers no such key; its Cancel option is selected.
+	Cancelable bool
 }
 
 // parseQuestionDialog returns the open AskUserQuestion dialog the pane lines
@@ -155,7 +159,8 @@ func parseQuestionPage(lines []string) *parsedQuestion {
 		return nil
 	}
 
-	q := &parsedQuestion{}
+	// The footer ends in "Esc to cancel" (askUserQuestionFooterRe).
+	q := &parsedQuestion{Cancelable: true}
 	if strings.Contains(joinTrimmedRows(block[footer:]), askUserQuestionPreviewHint) {
 		q.TerminalOnly = questionWithPreviews
 	}
@@ -366,6 +371,13 @@ func (q *parsedQuestion) leftFor(next *parsedQuestion) bool {
 // number.
 const QuestionSelectAction = "select"
 
+// QuestionDismissAction is the InteractionResponse action that cancels a
+// question dialog without answering it: Respond presses Escape, the key its
+// question page's footer offers ("Esc to cancel"), once, as a human at the
+// terminal would. It takes no Text. The review page, whose menu offers no
+// such key, is canceled by selecting its Cancel option instead.
+const QuestionDismissAction = "dismiss"
+
 // questionMetaChoices are the rows a question page offers that answer
 // nothing: they open a free-text field or a chat in the terminal, so
 // Respond does not pick them and Pending does not offer them.
@@ -392,10 +404,31 @@ func (q *parsedQuestion) answerChoices() []string {
 
 // answerHint says how the page is answered, for a refusal to type at it.
 func (q *parsedQuestion) answerHint(session string) string {
-	if q.TerminalOnly != "" {
-		return fmt.Sprintf("answer it in the terminal (gc session attach %s), not by a message: it is %s", session, q.TerminalOnly)
+	dismiss := ""
+	if q.Cancelable {
+		dismiss = fmt.Sprintf(", dismiss it with respond (action %q)", QuestionDismissAction)
 	}
-	return fmt.Sprintf("answer it with respond (action %q naming an option) or in the terminal (gc session attach %s), not by a message", QuestionSelectAction, session)
+	if q.TerminalOnly != "" {
+		return fmt.Sprintf("answer it in the terminal (gc session attach %s)%s, not by a message: it is %s", session, dismiss, q.TerminalOnly)
+	}
+	return fmt.Sprintf("answer it with respond (action %q naming an option) or in the terminal (gc session attach %s)%s, not by a message", QuestionSelectAction, session, dismiss)
+}
+
+// acceptedActions describes the actions Respond takes on q, for a refusal
+// of another one: select naming one of its options, unless the page is
+// TerminalOnly, and dismiss, when the page is Cancelable.
+func (q *parsedQuestion) acceptedActions() string {
+	var actions []string
+	if q.TerminalOnly == "" {
+		actions = append(actions, fmt.Sprintf("%q naming one of its options [%s]", QuestionSelectAction, strings.Join(q.answerChoices(), " | ")))
+	}
+	if q.Cancelable {
+		actions = append(actions, fmt.Sprintf("%q to cancel it", QuestionDismissAction))
+	}
+	if len(actions) == 0 {
+		return "no action; answer it in the terminal"
+	}
+	return "action " + strings.Join(actions, " or ")
 }
 
 // questionOptionKey returns the key that picks the option response names on
@@ -403,17 +436,18 @@ func (q *parsedQuestion) answerHint(session string) string {
 // (case and surrounding space ignored) or, when it is no option's label, by
 // number. A TerminalOnly page, another action, a text naming no offered
 // option or more than one, and an option no single key selects are refused
-// with runtime.ErrInteractionActionUnavailable.
+// with runtime.ErrInteractionActionUnavailable, whose text names the
+// actions the page takes (acceptedActions).
 func questionOptionKey(q *parsedQuestion, response runtime.InteractionResponse) (string, error) {
+	if response.Action != QuestionSelectAction {
+		return "", fmt.Errorf("%w: a question dialog (%s) takes %s, not %q",
+			runtime.ErrInteractionActionUnavailable, q.promptText(), q.acceptedActions(), response.Action)
+	}
 	if q.TerminalOnly != "" {
-		return "", fmt.Errorf("%w: the question dialog (%s) is %s; answer it in the terminal",
-			runtime.ErrInteractionActionUnavailable, q.promptText(), q.TerminalOnly)
+		return "", fmt.Errorf("%w: the question dialog (%s) is %s; answer it in the terminal, or cancel it with action %q",
+			runtime.ErrInteractionActionUnavailable, q.promptText(), q.TerminalOnly, QuestionDismissAction)
 	}
 	offered := strings.Join(q.answerChoices(), " | ")
-	if response.Action != QuestionSelectAction {
-		return "", fmt.Errorf("%w: a question dialog (%s) is answered with action %q naming one of its options [%s], not %q",
-			runtime.ErrInteractionActionUnavailable, q.promptText(), QuestionSelectAction, offered, response.Action)
-	}
 	want := strings.TrimSpace(response.Text)
 	// A label names its option even where it reads as another option's
 	// number (a label "1" on option 2).

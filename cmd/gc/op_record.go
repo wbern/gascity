@@ -165,7 +165,7 @@ var cliOpLookupEnv = os.LookupEnv
 // closes with its refused:* reason.
 var sessionVerbSentinels = legacyop.Sentinels{
 	Unsupported: []error{session.ErrTurnInterruptUnsupported, session.ErrInteractionUnsupported},
-	Stale:       []error{session.ErrNoPendingInteraction, session.ErrInteractionMismatch},
+	Stale:       []error{session.ErrNoPendingInteraction, session.ErrInteractionMismatch, session.ErrInteractionActionUnavailable},
 	NotNeeded:   []error{session.ErrSessionClosed, session.ErrSessionInactive},
 	NotASession: []error{session.ErrNotSession, session.ErrNotSessionBead},
 	ProviderUnavailable: []error{

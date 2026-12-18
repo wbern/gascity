@@ -14,6 +14,13 @@ import (
 // and the async request.failed result of an interrupt_now submit.
 const turnInterruptUnsupportedCode = "turn_interrupt_unsupported"
 
+// actionUnavailableCode is the 409 detail prefix for
+// session.ErrInteractionActionUnavailable on every wire path: /respond named
+// the pending prompt, but the prompt does not take the response's action.
+// The detail names the actions (and, for a question, the options) the prompt
+// does take. A request_id naming another prompt stays invalid_interaction.
+const actionUnavailableCode = "action_unavailable"
+
 // sessionSubmitFailureCode is the request.failed error code for an async
 // submit that failed with err.
 func sessionSubmitFailureCode(err error) string {
@@ -43,6 +50,8 @@ func writeSessionManagerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "pending_interaction", err.Error())
 	case errors.Is(err, session.ErrNoPendingInteraction):
 		writeError(w, http.StatusConflict, "no_pending", err.Error())
+	case errors.Is(err, session.ErrInteractionActionUnavailable):
+		writeError(w, http.StatusConflict, actionUnavailableCode, err.Error())
 	case errors.Is(err, session.ErrInteractionMismatch):
 		writeError(w, http.StatusConflict, "invalid_interaction", err.Error())
 	case errors.Is(err, session.ErrConversationRetained):

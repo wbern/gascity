@@ -591,16 +591,19 @@ func (h *RuntimeHandle) Respond(ctx context.Context, req InteractionResponse) er
 // runtimeInteractionError reports the runtime's interaction refusals in the
 // session vocabulary, as session.Manager does, so a caller maps them the same
 // way for a runtime-only handle: a nudge refused while an interaction is
-// pending is session.ErrPendingInteraction, and a response the provider
-// rejects, or one naming an action the pending prompt does not offer, is
-// session.ErrInteractionMismatch. The runtime error stays wrapped.
+// pending is session.ErrPendingInteraction, a response naming an action the
+// pending prompt does not take (or one unknown to it) is
+// session.ErrInteractionActionUnavailable, and one naming a request no
+// longer pending is session.ErrInteractionMismatch. The runtime error stays
+// wrapped.
 func runtimeInteractionError(err error) error {
 	switch {
 	case errors.Is(err, runtime.ErrNudgeRefusedPendingInteraction):
 		return fmt.Errorf("%w: %w", sessionpkg.ErrPendingInteraction, err)
 	case errors.Is(err, runtime.ErrInteractionResponseInvalid),
-		errors.Is(err, runtime.ErrInteractionActionUnavailable),
-		errors.Is(err, runtime.ErrInteractionGone):
+		errors.Is(err, runtime.ErrInteractionActionUnavailable):
+		return fmt.Errorf("%w: %w", sessionpkg.ErrInteractionActionUnavailable, err)
+	case errors.Is(err, runtime.ErrInteractionGone):
 		return fmt.Errorf("%w: %w", sessionpkg.ErrInteractionMismatch, err)
 	}
 	return err

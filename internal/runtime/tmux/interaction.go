@@ -579,8 +579,14 @@ func approvalOptionKey(approval *parsedApproval, action string) (string, error) 
 		match = func(label string) bool {
 			return label == "no" || strings.HasPrefix(label, "no,") || strings.HasPrefix(label, "no ")
 		}
+	case QuestionDismissAction:
+		// A question's action: a permission prompt is answered, never
+		// dismissed (an interrupt cancels it, see cancelClaudeApproval).
+		return "", fmt.Errorf("%w: action %q cancels a question dialog; a permission prompt takes action %s",
+			runtime.ErrInteractionActionUnavailable, action, approvalActionsText)
 	default:
-		return "", fmt.Errorf("%w: unknown action %q", runtime.ErrInteractionResponseInvalid, action)
+		return "", fmt.Errorf("%w: unknown action %q; a permission prompt takes action %s",
+			runtime.ErrInteractionResponseInvalid, action, approvalActionsText)
 	}
 	if err := approvalDenyOnly(approval, action); err != nil {
 		return "", err
@@ -606,6 +612,10 @@ func approvalOptionKey(approval *parsedApproval, action string) (string, error) 
 	}
 	return strconv.Itoa(found[0].Number), nil
 }
+
+// approvalActionsText names the actions approvalOptionKey takes, for a
+// refusal of another one.
+const approvalActionsText = `"approve", "approve_always", "approve_accept_edits" or "deny"`
 
 // isApproveAlwaysLabel reports whether the normalized label names the option
 // that approves the request and stops asking about requests like it: "Yes, and
@@ -972,7 +982,10 @@ var (
 )
 
 // Respond sends the appropriate keystroke to the tmux pane to approve or deny
-// a pending tool approval, then verifies the prompt was consumed.
+// a pending tool approval, then verifies the prompt was consumed. A question
+// dialog is answered with QuestionSelectAction or canceled with
+// QuestionDismissAction (respondQuestion); a permission prompt refuses
+// QuestionDismissAction with runtime.ErrInteractionActionUnavailable.
 //
 // The prompt is the agent's: every capture and the answer key go to its pane
 // (agentPaneTarget), resolved once for this response.
@@ -1077,9 +1090,12 @@ func (t *Tmux) respond(ctx context.Context, name string, response runtime.Intera
 // QuestionSelectAction picks the option response.Text names
 // (questionOptionKey) with that option's number key, typed once, and the
 // answer is verified by the page leaving the pane (leftFor): the dialog's
-// next page, its review page, or none. A response naming another request is
-// refused with runtime.ErrInteractionGone, and one the page does not offer,
-// or any response to a page the key does not answer (TerminalOnly), with
+// next page, its review page, or none. Action QuestionDismissAction cancels
+// the page with one Escape instead (dismissQuestion), verified the same way,
+// on any page whose footer offers it, TerminalOnly ones included. A select
+// or dismiss naming another request is refused with
+// runtime.ErrInteractionGone, and a response the page does not offer, or a
+// select on a page the key does not answer (TerminalOnly), with
 // runtime.ErrInteractionActionUnavailable, all before any key. Once the key
 // is typed, only a read proving the session or its pane gone
 // (paneProvenGone) counts as the page leaving; a read that fails otherwise,
@@ -1089,16 +1105,49 @@ func (t *Tmux) respondQuestion(ctx context.Context, name, target string, q *pars
 	answered := q.requestID()
 	// An action no question takes is refused as such, whatever request it
 	// names.
-	if response.Action == QuestionSelectAction && response.RequestID != "" && response.RequestID != answered {
+	takes := response.Action == QuestionSelectAction || response.Action == QuestionDismissAction
+	if takes && response.RequestID != "" && response.RequestID != answered {
 		return fmt.Errorf("question changed: expected %s, got %s: %w", response.RequestID, answered, runtime.ErrInteractionGone)
+	}
+	if response.Action == QuestionDismissAction {
+		return t.dismissQuestion(ctx, name, target, q)
 	}
 	key, err := questionOptionKey(q, response)
 	if err != nil {
 		return fmt.Errorf("session %q: %w", name, err)
 	}
-	t.cancelCopyModeIfParked(inputCtx(ctx), target)
 	// key is one digit from 1 to 9, typed as given (see respond).
-	if _, err := t.runCtx(inputCtx(ctx), "send-keys", "-t", target, "-l", key); err != nil {
+	if err := t.sendQuestionKey(ctx, target, "-l", key); err != nil {
+		return err
+	}
+	return t.verifyQuestionLeft(name, target, q, "option "+key+" was typed once")
+}
+
+// dismissQuestion cancels the question page q that target shows with one
+// Escape, the key its footer offers ("Esc to cancel"), and verifies the page
+// left the pane as respondQuestion verifies an answer: Escape is pressed
+// once and never again. A page whose footer offers no Escape (the review
+// page, !Cancelable) is refused with runtime.ErrInteractionActionUnavailable
+// before any key.
+func (t *Tmux) dismissQuestion(ctx context.Context, name, target string, q *parsedQuestion) error {
+	if !q.Cancelable {
+		return fmt.Errorf("session %q: %w: the question dialog's page (%s) offers no Esc to cancel; cancel it with action %q naming its Cancel option, or in the terminal",
+			name, runtime.ErrInteractionActionUnavailable, q.promptText(), QuestionSelectAction)
+	}
+	if err := t.sendQuestionKey(ctx, target, "Escape"); err != nil {
+		return err
+	}
+	return t.verifyQuestionLeft(name, target, q, "Escape was pressed once")
+}
+
+// sendQuestionKey sends keys (send-keys arguments after the target) to a
+// question page on target, after leaving a parked copy-mode, mapping a
+// session or server that is gone onto the runtime's sentinels: either typed
+// nothing.
+func (t *Tmux) sendQuestionKey(ctx context.Context, target string, keys ...string) error {
+	t.cancelCopyModeIfParked(inputCtx(ctx), target)
+	args := append([]string{"send-keys", "-t", target}, keys...)
+	if _, err := t.runCtx(inputCtx(ctx), args...); err != nil {
 		switch {
 		case errors.Is(err, ErrSessionNotFound):
 			return fmt.Errorf("send-keys failed: %w: %w", runtime.ErrSessionNotFound, err)
@@ -1107,6 +1156,17 @@ func (t *Tmux) respondQuestion(ctx context.Context, name, target string, q *pars
 		}
 		return fmt.Errorf("send-keys failed: %w", err)
 	}
+	return nil
+}
+
+// verifyQuestionLeft polls target until respondVerifyTimeout for question
+// page q to leave the pane (leftFor) after sent, which says the key that was
+// sent. Only a read proving the session or its pane gone (paneProvenGone)
+// counts as the page leaving; a read that fails otherwise, or a page still
+// showing at the deadline, is an error, since the key may have changed the
+// page. Nothing is sent again.
+func (t *Tmux) verifyQuestionLeft(name, target string, q *parsedQuestion, sent string) error {
+	page := q.requestID()
 	deadline := time.Now().Add(respondVerifyTimeout)
 	for time.Now().Before(deadline) {
 		time.Sleep(respondVerifyInterval)
@@ -1116,15 +1176,15 @@ func (t *Tmux) respondQuestion(ctx context.Context, name, target string, q *pars
 				// The session ended, and the page with it.
 				return nil
 			}
-			return fmt.Errorf("verifying the answer to question page %s: option %s was typed once, and reading the pane failed: %w",
-				answered, key, err)
+			return fmt.Errorf("verifying the response to question page %s: %s, and reading the pane failed: %w",
+				page, sent, err)
 		}
 		if q.leftFor(dialog.question) {
 			return nil
 		}
 	}
-	return fmt.Errorf("question page %s still showed %s after option %s was typed once (see it in the terminal: gc session attach %s)",
-		answered, respondVerifyTimeout, key, name)
+	return fmt.Errorf("question page %s still showed %s after %s (see it in the terminal: gc session attach %s)",
+		page, respondVerifyTimeout, sent, name)
 }
 
 // paneProvenGone reports whether err, from reading a pane, proves its session

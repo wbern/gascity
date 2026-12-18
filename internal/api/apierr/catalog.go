@@ -69,7 +69,7 @@ var (
 	ConflictWrongState       = Register(ProblemType{Code: "conflict-wrong-state", Status: http.StatusConflict, Title: "Wrong State Conflict"})
 	// SessionConflict is the one code for the session 409s. Many carry a
 	// differentiating detail prefix the CLI already branches on
-	// (ambiguous:/pending_interaction:/no_pending:/invalid_interaction:/
+	// (ambiguous:/pending_interaction:/no_pending:/invalid_interaction:/action_unavailable:/
 	// illegal_transition:), mirroring sling-source-workflow-conflict; the rest
 	// share a generic "conflict:" (or no) prefix. A later slice may split the
 	// create-time name/alias-uniqueness conflicts into their own code, since a
