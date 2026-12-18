@@ -176,7 +176,7 @@ export interface WriteConfig {
   domainWrites?: boolean;     // default TRUE (GC_MCP_DOMAIN_WRITES): false hides and refuses mail_send, mail_reply, mail_mark_read, bead_create, bead_sling
   confirm?: (ctx: ConfirmCtx) => Promise<Confirmation>;
 }
-export interface WriteCtx { client: string; principal?: string; fam?: string; scopes: string[] }
+export interface WriteCtx { client: string; principal?: string; fam?: string; scopes: string[]; grant?: string }   // grant: client id + token family, always set over HTTP (MCP tasks belong to it)
 export interface WriteResult { text: string; structured: Record<string, unknown> }
 
 export class WriteGate {

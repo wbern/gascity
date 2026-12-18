@@ -96,6 +96,13 @@ for 90 days = forgotten, 8 kB request cap, names sanitised. The consent page sho
 `REVOKE_ALL` also removes every registered client. `GC_MCP_DCR_OPEN_REDIRECTS=1` (UNSAFE, off) lets any https redirect register; registered clients are then read-only. The static Claude and
 ChatGPT clients remain as a fallback.
 
+MCP tasks (2026-07-28 clients that declare `io.modelcontextprotocol/tasks` in a request's `_meta`, such as claude.ai): `send_to_session`
+answers at once with a task after an accepted send, and `wait_for_reply` with a handle answers with a task when one short look does not
+already hold the final answer. `tasks/get` follows the reply with wait_for_reply's own logic and completes with the turn's final message;
+`tasks/cancel` stops following it and never interrupts the agent; `tasks/update` is refused (no task asks for input). Every gate and step-up
+decide before a task exists, and every other client gets exactly the old answers. Tasks belong to the OAuth grant, last 25 hours and are
+kept in `<state dir>/tasks.json` (private, like reply state). `task_status` reports them to any client after it stops tracking one.
+
 Env uses `GC_MCP_*` names on purpose: agent sessions export `GC_CITY` as a path.
 Security model, residual risks, hostname decision and phone setup: `docs/runbook.md`. Samples: `docs/oauth-demo.txt`, `docs/discovery-e2e.txt` (path-prefixed OAuth discovery through a real nginx),
 `docs/recorded-run.txt` (scrubbed).

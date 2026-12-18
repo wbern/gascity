@@ -1,0 +1,232 @@
+// MCP Tasks (gcw-1j6ex): a client that declares io.modelcontextprotocol/tasks in its per-request _meta (claude.ai on 2026-07-28) gets a
+// task from send_to_session and from a wait_for_reply that would block, then follows it with tasks/get until the agent's turn ends.
+// Every other client gets exactly the old answers. Through the real app: OAuth, the write gate and step-up all still apply.
+import { describe, it, expect, afterEach } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { TasksClientExtension } from "@modelcontextprotocol/client/ext/tasks";
+import { GcClient } from "../src/gc-client.js";
+import { boot, CB, CLAUDE, type Booted } from "./fixtures/e2e.js";
+
+const MODERN = "2026-07-28";
+const FINAL = "The migration is done; all 615 tests pass.";
+const INTERIM = "Looking at the failing test first...";
+const SECRET = Buffer.from("0123456789abcdefghij");
+
+const booted: Booted[] = [];
+const dirs: string[] = [];
+afterEach(() => { booted.splice(0).forEach((b) => b.close()); dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })); });
+
+/** A supervisor with one session whose turn runs until end() is called; the final message lands then. */
+function agent() {
+  const s = { ended: false, endedAt: 0, posts: [] as { path: string; body: unknown }[] };
+  const turns = () => [
+    { role: "assistant", text: "an older answer", timestamp: new Date(Date.now() - 600_000).toISOString() },
+    ...(s.posts.length ? [{ role: "assistant", text: INTERIM, timestamp: new Date(Date.now() - 100).toISOString() }] : []),
+    ...(s.ended ? [{ role: "assistant", text: FINAL, timestamp: new Date(s.endedAt).toISOString() }] : []),
+  ];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    const p = new URL(url).pathname;
+    if (init?.method === "POST") { s.posts.push({ path: p, body: init.body ? JSON.parse(String(init.body)) : undefined }); return Response.json({ request_id: `req-${s.posts.length}`, status: "accepted", id: "s1" }, { status: 202 }); }
+    if (p.endsWith("/sessions")) return Response.json({ total: 1, items: [{ id: "s1", alias: "helper", template: "helper", state: "active", running: true }] });
+    if (p.endsWith("/transcript")) return Response.json({ id: "s1", format: "conversation", turns: turns() });
+    if (/\/session\/s1$/.test(p)) return Response.json({ id: "s1", alias: "helper", state: "active", running: true, ...(s.ended ? { turn: { state: "ended" }, activity: "idle", last_active: new Date(s.endedAt).toISOString() } : { turn: { state: "running" }, activity: "working", last_active: new Date().toISOString() }) });
+    return Response.json({});
+  }) as unknown as typeof fetch;
+  const end = () => { s.ended = true; s.endedAt = Date.now() + 1; };
+  return { s, end, deps: () => ({ gc: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl }), mailAgent: "human", now: () => new Date() }) };
+}
+
+async function start(a: ReturnType<typeof agent>, over: Record<string, unknown> = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-tasks-"))) {
+  dirs.push(dir);
+  const b = await boot({ writes: { enabled: true }, deps: a.deps() as any, replyStateFile: path.join(dir, "reply-state.json"), sendJournalFile: path.join(dir, "send-journal.json"), tasksFile: path.join(dir, "tasks.json"), callsPerMinute: 1000, ...over } as any, dir);
+  booted.push(b);
+  return b;
+}
+
+async function connect(b: Booted, token: string, o: { tasks?: boolean; modern?: boolean } = { tasks: true, modern: true }) {
+  const tasks = new TasksClientExtension();
+  const client = new Client({ name: "claude-like", version: "1" }, {
+    ...(o.modern === false ? {} : { versionNegotiation: { mode: { pin: MODERN } } }),
+    ...(o.tasks ? { extensions: [tasks] } : {}),
+  });
+  await client.connect(new StreamableHTTPClientTransport(new URL(b.res), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  return { client, tasks };
+}
+
+const textOf = (r: { content?: unknown }) => ((r.content as { type: string; text: string }[]) ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+
+describe("a client that declares the tasks extension", () => {
+  it("send_to_session sends once, answers at once with a task, and tasks/get completes with the final answer when the turn ends", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    try {
+      const t0 = Date.now();
+      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      expect(Date.now() - t0).toBeLessThan(2_000);                       // accept, then work: no blocking wait in the first answer
+      expect(out.kind).toBe("task");
+      if (out.kind !== "task") return;
+      expect(out.task.pollIntervalMs).toBeGreaterThan(0);
+      expect(out.task.pollIntervalMs).toBeLessThanOrEqual(30_000);
+      expect(out.task.ttlMs).toBeGreaterThanOrEqual(3_600_000);
+      expect(a.s.posts).toHaveLength(1);                                 // the message went out exactly once
+      const working = await tasks.get(out.task.taskId);
+      expect(working.status).toBe("working");
+      expect(working.statusMessage).toMatch(/still working|reply from helper yet/i);   // wait_for_reply's own words
+      a.end();
+      const done = await tasks.get(out.task.taskId);
+      expect(done.status).toBe("completed");
+      if (done.status !== "completed") return;
+      expect(textOf(done.result)).toContain(FINAL);
+      expect(done.result.structuredContent).toMatchObject({ turn_complete: true, page: FINAL });
+      expect(a.s.posts).toHaveLength(1);                                 // following the task never sends again
+    } finally { await client.close(); }
+  });
+
+  it("wait_for_reply that would block answers with a task instead; one that already has the final answer answers directly", async () => {
+    const a = agent();
+    const b = await start(a);
+    const tok = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    const legacy = await connect(b, tok, { tasks: false, modern: false });
+    const ack = await legacy.client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+    const handle = (ack.structuredContent as { handle: string }).handle;
+    await legacy.client.close();
+    const { client, tasks } = await connect(b, tok);
+    try {
+      const t0 = Date.now();
+      const out = await tasks.callTool({ name: "wait_for_reply", arguments: { handle, max_seconds: 15 } });
+      expect(Date.now() - t0).toBeLessThan(5_000);
+      expect(out.kind).toBe("task");
+      if (out.kind !== "task") return;
+      a.end();
+      const done = await tasks.get(out.task.taskId);
+      expect(done.status).toBe("completed");
+      const direct = await tasks.callTool({ name: "wait_for_reply", arguments: { handle, max_seconds: 15 } });
+      expect(direct.kind).toBe("result");
+      if (direct.kind === "result") expect(direct.result.structuredContent).toMatchObject({ turn_complete: true, page: FINAL });
+    } finally { await client.close(); }
+  });
+
+  it("tasks/cancel stops tracking only: the agent is never interrupted and the handle reports the cancelled wait", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    try {
+      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      if (out.kind !== "task") throw new Error("expected a task");
+      await tasks.cancel(out.task.taskId);
+      expect((await tasks.get(out.task.taskId)).status).toBe("cancelled");
+      a.end();
+      expect((await tasks.get(out.task.taskId)).status).toBe("cancelled");   // terminal: a later reply does not revive it
+      expect(a.s.posts).toHaveLength(1);                                     // no interrupt, no second send
+    } finally { await client.close(); }
+  });
+
+  it("tasks/update is refused: gc-mcp never asks for input through a task", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    try {
+      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      if (out.kind !== "task") throw new Error("expected a task");
+      await expect(tasks.update(out.task.taskId, { x: { action: "accept" } } as any)).rejects.toMatchObject({ code: -32602 });
+    } finally { await client.close(); }
+  });
+});
+
+describe("tasks belong to the OAuth grant and survive a restart", () => {
+  it("another grant cannot see the task; after a restart a refreshed token of the same grant completes it", async () => {
+    const a = agent();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-tasks-"));
+    const first = await start(a, {}, dir);
+    const login = await first.login(CLAUDE, CB, "gc:read gc:write");
+    const one = await connect(first, login.token.access_token);
+    const out = await one.tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+    if (out.kind !== "task") throw new Error("expected a task");
+    const other = await connect(first, (await first.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    await expect(other.tasks.get(out.task.taskId)).rejects.toMatchObject({ code: -32602 });
+    await one.client.close(); await other.client.close();
+    first.stop();   // the process ends; its directory (OAuth refresh state, reply state, tasks) stays
+
+    const second = await start(a, {}, dir);
+    const refreshed = await second.refresh(CLAUDE, login.token.refresh_token);
+    const again = await connect(second, refreshed.access_token);
+    try {
+      expect((await again.tasks.get(out.task.taskId)).status).toBe("working");
+      a.end();
+      const done = await again.tasks.get(out.task.taskId);
+      expect(done.status).toBe("completed");
+      expect(fs.statSync(path.join(dir, "tasks.json")).mode & 0o077).toBe(0);   // private file, like reply-state and the send journal
+    } finally { await again.client.close(); }
+  });
+});
+
+describe("clients that do not declare the extension get exactly the old answers", () => {
+  it("2026-07-28 without the extension and 2025-11-25 both get the ordinary send acknowledgement, never a task", async () => {
+    const a = agent();
+    const b = await start(a);
+    const tok = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    for (const modern of [true, false]) {
+      const { client } = await connect(b, tok, { tasks: false, modern });
+      try {
+        const r = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: `hello ${modern}` } });
+        expect(r).not.toHaveProperty("taskId");
+        expect(r.structuredContent).toMatchObject({ sent: true });
+        expect((r.structuredContent as { handle: string }).handle).toMatch(/^h/);
+      } finally { await client.close(); }
+    }
+  });
+});
+
+describe("the write gate and step-up still decide before any task exists", () => {
+  it("a read-only token cannot reach send_to_session at all", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read")).token.access_token);
+    try {
+      await expect(tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "x" } })).rejects.toMatchObject({ code: -32602 });
+      expect(a.s.posts).toEqual([]);
+    } finally { await client.close(); }
+  });
+
+  it("with step-up on and no unlock, the refusal comes back as an ordinary result and no task is created", async () => {
+    const a = agent();
+    const b = await start(a, { stepup: { secret: SECRET } });
+    const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    try {
+      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "x" } });
+      expect(out.kind).toBe("result");
+      if (out.kind === "result") expect(textOf(out.result)).toMatch(/unlock|locked/i);
+      expect(a.s.posts).toEqual([]);
+      const listed = await client.callTool({ name: "task_status", arguments: {} });
+      expect((listed.structuredContent as { tasks: unknown[] }).tasks).toEqual([]);
+    } finally { await client.close(); }
+  });
+});
+
+describe("task_status: a task's state without the tasks extension (after a client stops tracking it)", () => {
+  it("lists this grant's tasks and reports one by id, completing it the same way tasks/get does", async () => {
+    const a = agent();
+    const b = await start(a);
+    const tok = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    const { client, tasks } = await connect(b, tok);
+    const plain = await connect(b, tok, { tasks: false, modern: false });
+    try {
+      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      if (out.kind !== "task") throw new Error("expected a task");
+      const list = await plain.client.callTool({ name: "task_status", arguments: {} });
+      expect((list.structuredContent as { tasks: { task_id: string; status: string }[] }).tasks).toEqual([expect.objectContaining({ task_id: out.task.taskId, status: "working" })]);
+      a.end();
+      const one = await plain.client.callTool({ name: "task_status", arguments: { task_id: out.task.taskId } });
+      expect(one.structuredContent).toMatchObject({ task_id: out.task.taskId, status: "completed" });
+      expect(textOf(one)).toContain(FINAL);
+      const foreign = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
+      const hidden = await foreign.client.callTool({ name: "task_status", arguments: { task_id: out.task.taskId } });
+      expect(hidden.structuredContent).toMatchObject({ found: false });
+      await foreign.client.close();
+    } finally { await client.close(); await plain.client.close(); }
+  });
+});

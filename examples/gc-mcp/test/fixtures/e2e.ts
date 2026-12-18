@@ -78,8 +78,9 @@ export async function boot(over: Partial<AppOpts> = {}, dir = fs.mkdtempSync(pat
   const tools = async (tok: string) => (await rpc(tok, "tools/list")).result.tools as any[];
   const call = async (tok: string, name: string, args: unknown) => (await rpc(tok, "tools/call", { name, arguments: args })).result as { content: { text: string }[]; structuredContent: any; isError?: boolean };
   const audit = (): any[] => { try { return fs.readFileSync(path.join(dir, "audit.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-  const close = () => { srv.close(); fs.rmSync(dir, { recursive: true, force: true }); };
-  return { base, dir, sup, login, refresh, tools, call, rpc, audit, provider, res, close };
+  const stop = () => { srv.close(); };   // stop serving, keep the directory (a restart test boots again on it)
+  const close = () => { stop(); fs.rmSync(dir, { recursive: true, force: true }); };
+  return { base, dir, sup, login, refresh, tools, call, rpc, audit, provider, res, stop, close };
 }
 
 /** Stable digest of a tools/list answer: every name, title, description, schema and annotation, in order. */

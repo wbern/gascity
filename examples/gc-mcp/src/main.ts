@@ -162,6 +162,7 @@ const { app } = createApp({
   dcr,
   stateFile: path.join(stateDir, "oauth-state.json"),
   replyStateFile: path.join(stateDir, "reply-state.json"),
+  tasksFile: path.join(stateDir, "tasks.json"),
   sendJournalFile: path.join(stateDir, "send-journal.json"),
   controlDir: stateDir,
   auditFile: path.join(stateDir, "audit.jsonl"),

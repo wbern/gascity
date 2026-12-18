@@ -11,6 +11,8 @@ import {
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpServer } from "./server.js";
+import { buildTools } from "./tools.js";
+import { GcTaskStore, grantOf, outcomeOf, taskRuntime, type ReplyTask } from "./tasks.js";
 import { OwnerApprovalProvider, RateLimiter, SCOPE, type ChatgptClientSpec } from "./oauth.js";
 import { SendMarkers, WriteGate, type WriteConfig } from "./writes.js";
 import { StepUp, type StepUpSettings } from "./stepup.js";
@@ -40,6 +42,7 @@ export interface AppOpts {
   stateFile?: string;
   sendJournalFile?: string;    // durable session submit/respond guard
   replyStateFile?: string;     // private handle/candidate metadata only; omit for memory-only embedding/tests
+  tasksFile?: string;          // private MCP task records (gcw-1j6ex); omit for memory-only embedding/tests
   controlDir?: string;         // holds the DISABLED and REVOKE_ALL flag files
   auditFile?: string | null;
   callsPerMinute?: number;     // per OAuth client
@@ -78,6 +81,12 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const deps = writesOn
     ? { ...o.deps, readDeny, markers, briefings, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
     : { ...o.deps, readDeny, markers, briefings };
+  // MCP tasks follow a reply through wait_for_reply's own logic, one short look per tasks/get, as the client that sent it.
+  const replyTool = (t: ReplyTask) => buildTools(deps, { client: t.client, principal: t.principal, scopes: [SCOPE] }).find((x) => x.name === "wait_for_reply")!;
+  const tasks = new GcTaskStore({ file: o.tasksFile, now,
+    probe: async (t) => outcomeOf(await replyTool(t).handler({ handle: t.handle, max_seconds: 1 })),
+    onCancel: async (t) => { await replyTool(t).handler({ handle: t.handle, cancel_wait: true }); } });
+  const toolDeps = { ...deps, tasks };
   const provider = new OwnerApprovalProvider({
     writesEnabled: writesOn,
     domainWrites: writesOn && o.writes?.domainWrites !== false,
@@ -253,11 +262,12 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   // the modern path, 2025-era traffic (initialize) the SDK's stateless fallback. Either way a fresh server is built for every POST,
   // for the caller the bearer layer authenticated (toNodeHandler forwards req.auth as authInfo).
   const logMcpError = (e: Error) => console.error("mcp error:", e.message);
-  const mcpHandler = toNodeHandler(createMcpHandler(({ authInfo }) => {
+  const mcpHandler = toNodeHandler(createMcpHandler(({ era, authInfo }) => {
     const client = authInfo?.clientId ?? "?";
-    return createMcpServer(deps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
+    return createMcpServer(toolDeps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
       // fam (the token family) is passed only with step-up on: it binds the unlock, and the write gate's replay and journal keys follow it.
-      { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: authInfo?.scopes ?? [], ...(stepup && typeof authInfo?.extra?.fam === "string" ? { fam: authInfo.extra.fam } : {}) });
+      { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: authInfo?.scopes ?? [], grant: grantOf(authInfo), ...(stepup && typeof authInfo?.extra?.fam === "string" ? { fam: authInfo.extra.fam } : {}) },
+      era === "modern" ? taskRuntime(tasks) : undefined);
   }, { onerror: logMcpError }), { onerror: logMcpError });
 
   app.all(mcpPath, (req, res, next) => {
