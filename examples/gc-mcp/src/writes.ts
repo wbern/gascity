@@ -16,7 +16,7 @@ import { clientTag, type AuditEvent } from "./audit.js";
 import { SendMarkers } from "./reply-state.js";
 import { SendJournal } from "./send-journal.js";
 import { ReplyStateError } from "./private-json.js";
-import { QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQuestion, optionNamed, readPending, spokenOptions, type Pending } from "./pending.js";
+import { QUESTION_DISMISS, QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQuestion, optionNamed, readPending, spokenOptions, type Pending } from "./pending.js";
 export { SendMarkers } from "./reply-state.js";
 export { WRITE_SCOPE };
 export const MAX_WRITE_TEXT = 4000;
@@ -35,11 +35,12 @@ const REFUSAL_CHARS = 900;                // a refusal that says what to do is n
 /** Why a write was refused before anything reached the agent. */
 type Refusal = "waiting_for_answer" | "action_not_accepted" | "nothing_pending" | "bad_action" | "stop_unsupported";
 /** The supervisor's 409 codes that prove nothing was delivered, and how each is reported. */
-const REFUSAL_REASONS: Partial<Record<string, Refusal>> = { pending_interaction: "waiting_for_answer", invalid_interaction: "action_not_accepted", no_pending: "nothing_pending" };
+const REFUSAL_REASONS: Partial<Record<string, Refusal>> = { pending_interaction: "waiting_for_answer", invalid_interaction: "action_not_accepted", action_unavailable: "action_not_accepted", no_pending: "nothing_pending" };
+const NO_DISMISS = "This Gas City cannot dismiss questions yet; use stop_turn or answer an option.";
 
 /** A write refused before anything reached the agent: reported as not sent, with what to do next. */
 class NotSent extends Error {
-  constructor(readonly reason: Refusal, readonly pending?: Pending, readonly status?: number, readonly detail?: string) { super(reason); }
+  constructor(readonly reason: Refusal, readonly pending?: Pending, readonly status?: number, readonly detail?: string, readonly action?: string) { super(reason); }
   say(who: string): string {
     const p = this.pending, gcSaid = this.detail ? ` Gas City said: ${this.detail}.` : "";
     const text = (() => {
@@ -48,6 +49,7 @@ class NotSent extends Error {
           return p ? `${who} is waiting for your answer first: ${p.prompt || p.kind}. ${howToAnswer(p)} Then send your message again. Your message was not sent.`
             : `${who} is waiting for an answer first, so your message was not sent.${gcSaid}`;
         case "action_not_accepted":
+          if (this.action === QUESTION_DISMISS) return `${NO_DISMISS}${p && isQuestion(p) && p.options.length ? ` Options: ${spokenOptions(p.options)}.` : ""} Nothing was sent.${gcSaid}`;
           return isQuestion(p) && p.options.length
             ? `That question only takes one of: ${spokenOptions(p.options)}. Answer with respond_to_session, action select and one of them; a free-text answer only works in the terminal. Nothing was sent.${gcSaid}`
             : `${who} did not accept that answer, so nothing was sent.${gcSaid}${p ? ` ${howToAnswer(p)}` : ""}`;
@@ -245,6 +247,8 @@ export class WriteGate {
    */
   private async answerBody(id: string, action: string, text: string | undefined, requestId: string | undefined, optionAsAction: boolean): Promise<Record<string, unknown>> {
     const pending = await readPending(this.gc, id).catch(() => undefined);
+    // dismiss goes to core unchanged: a supervisor without it refuses, and that refusal is reported with the fallback.
+    if (action === QUESTION_DISMISS) return { action, ...(requestId ?? pending?.request_id ? { request_id: requestId ?? pending?.request_id } : {}) };
     if (isQuestion(pending)) {
       const choice = action === QUESTION_SELECT
         ? optionNamed(pending.options, text) ?? (pending.options.length ? undefined : text)
@@ -257,14 +261,14 @@ export class WriteGate {
   }
 
   /** A supervisor refusal that proves nothing was delivered (409 pending_interaction, invalid_interaction, no_pending; 501 for stop). */
-  private async refusalOf(e: unknown, kind: string, id: string): Promise<NotSent | undefined> {
+  private async refusalOf(e: unknown, kind: string, id: string, action?: string): Promise<NotSent | undefined> {
     if (e instanceof NotSent) return e;
     if (!(e instanceof GcError)) return undefined;
     const code = /^([a-z_]+):/.exec(e.message)?.[1];
     const reason = e.status === 409 ? (code && Object.hasOwn(REFUSAL_REASONS, code) ? REFUSAL_REASONS[code] : undefined) : e.status === 501 && kind === "stop" ? "stop_unsupported" : undefined;
     if (!reason) return undefined;
     const pending = reason === "waiting_for_answer" || reason === "action_not_accepted" ? await readPending(this.gc, id).catch(() => undefined) : undefined;
-    return new NotSent(reason, pending, e.status, redactText(e.message));
+    return new NotSent(reason, pending, e.status, redactText(e.message), action);
   }
 
   /** What the confirmation hook sees: metadata only, never the text. principal and fam are added only when known. */
@@ -509,7 +513,7 @@ export class WriteGate {
       } catch (e) {
         if (e instanceof ReplyStateError) throw e; // A post-POST save failure must leave the pre-POST pending guard intact.
         // Refused before delivery: definitely not sent. Not cached or journaled, so the same message after answering is a new send.
-        const refused = await this.refusalOf(e, kind, String(hit.id));
+        const refused = await this.refusalOf(e, kind, String(hit.id), extra?.action);
         if (refused) {
           this.journal?.drop(this.grant(ctx), rkey);
           log(refused.reason, false, hit.id);

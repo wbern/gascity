@@ -11,7 +11,7 @@ const SECRET = Buffer.from("0123456789abcdefghij");
 const T0 = 1_800_000_000_000;
 const MIN = 60_000;
 const STEPUP_TOOLS = ["unlock", "lock_now", "unlock_status"];
-const WRITES_ON_WRITE_BASELINE = "0100390c5f8364a27d63e2ccebcfb93b2ad02e6b8ddccd1c356b8c4a6c2eb51c";   // test/stepup-flag-off.test.ts
+const WRITES_ON_WRITE_BASELINE = "6dd6d4b4e91dd5ad04a4f4f5698015f604b8d252731c4b4b4895df05863835bd";   // test/stepup-flag-off.test.ts
 
 let s: Booted | undefined;
 afterEach(() => { s?.close(); s = undefined; });
