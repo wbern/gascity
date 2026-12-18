@@ -14,6 +14,7 @@ import { MAX_OPTION_CHARS } from "./pending.js";
 import { buildStepUpTools, LOCKED_WRITE_HINT, unlockState } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
 import { buildShellTool, type ShellGate } from "./shell-tools.js";
+import { buildTaskTools, type GcTaskStore } from "./tasks.js";
 
 export interface ToolDef {
   name: string;
@@ -42,6 +43,7 @@ export interface Deps {
   clock?: Clock;                // tests inject a fake clock; production uses Date.now and setTimeout
   stepup?: StepUp;              // GC_MCP_STEPUP_TOTP=1: writes need a spoken-TOTP unlock; adds unlock, lock_now and unlock_status for gc:write tokens
   shell?: ShellGate;            // GC_MCP_SHELL=1 (needs step-up): adds run_command for gc:write tokens
+  tasks?: GcTaskStore;          // MCP tasks (2026-07-28 clients that declare the extension); adds task_status
 }
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
@@ -197,6 +199,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       }),
     },
     ...buildVoiceTools(d, who),
+    ...buildTaskTools(d.tasks, who),
   ];
   // Write tools: listed only for a token that holds gc:write, only while writes are enabled and not switched off (WRITES_DISABLED).
   // The handlers re-check everything, so a stale listing cannot send anything.

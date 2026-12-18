@@ -4,14 +4,15 @@
 // tool-description change for gcw-pswkf: wait_for_reply (final answer vs interim progress), briefing (format: text|voice) and read_more (recent_replies); and again for gcw-0un4k: the write tools send_to_session and respond_to_session (answering a question with select) and the new stop_turn; then respond_to_session again for dismiss. Re-recorded for gcw-1ocss (MCP SDK v2): only the SDK's framing moved, every tool
 // dropping execution {taskSupport: "forbidden"} (the spec default) and inputSchema.$schema moving from draft-07 to 2020-12 (the spec
 // default dialect); re-framed the v1 way the lists are byte-identical to the previous digests (evidence in the PR).
+// Re-recorded for gcw-1j6ex (MCP tasks): one added read tool, task_status; with it removed the lists hash to the previous digests.
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
 const BASELINE = {
-  writesOffRead: "def7f37aec1710079e393f7b43b22620d16250b5502af5d5a783fa8b572a2ced",
-  writesOnRead: "def7f37aec1710079e393f7b43b22620d16250b5502af5d5a783fa8b572a2ced",
-  writesOnWrite: "c2c3d90aea5caaa099496bc42194145ed8178ad4666101c88df3489f6c2f5c3c",
-  writesOnWriteChatgpt: "c2c3d90aea5caaa099496bc42194145ed8178ad4666101c88df3489f6c2f5c3c",
+  writesOffRead: "dc367f7cb3067335560b90659e30dd31aa51d57351cb509675b4fc80e3eb2d64",
+  writesOnRead: "dc367f7cb3067335560b90659e30dd31aa51d57351cb509675b4fc80e3eb2d64",
+  writesOnWrite: "c260f879af148e75d098a3ba7f486c555999833258829729d2f5a3b70d867519",
+  writesOnWriteChatgpt: "c260f879af148e75d098a3ba7f486c555999833258829729d2f5a3b70d867519",
 };
 
 let s: Booted | undefined;
