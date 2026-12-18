@@ -1941,7 +1941,7 @@ func TestOrphanSweepPreservesProtectedInProgressEphemeralMoleculeWisp(t *testing
 			if err != nil {
 				t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, orphanSweepFailureContext(out, gcLog))
 			}
-			if got, want := strings.TrimSpace(string(out)), "orphan-sweep: reset 1 orphaned beads"; got != want {
+			if got, want := orphanSweepWithoutResetLines(out), "orphan-sweep: reset 1 orphaned beads"; got != want {
 				t.Fatalf("orphan-sweep output = %q, want %q\n%s", got, want, orphanSweepFailureContext(out, gcLog))
 			}
 
@@ -1966,7 +1966,7 @@ func TestOrphanSweepPreservesProtectedInProgressEphemeralMoleculeWisp(t *testing
 			if strings.Contains(log, "UNEXPECTED:") {
 				t.Fatalf("unexpected fake gc invocation\n%s", orphanSweepFailureContext(out, gcLog))
 			}
-			if strings.Contains(log, "config show") {
+			if countExactLine(lines, "config show") != 0 {
 				t.Fatalf("primary regression must not use config show fallback\n%s", orphanSweepFailureContext(out, gcLog))
 			}
 			if got := countExactLine(lines, "session list --json"); got < 2 {
@@ -2035,7 +2035,7 @@ func TestOrphanSweepPreservesLivePoolOwnerInOversizedSessionSnapshot(t *testing.
 	if err != nil {
 		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, orphanSweepFailureContext(out, gcLog))
 	}
-	if got, want := strings.TrimSpace(string(out)), "orphan-sweep: reset 1 orphaned beads"; got != want {
+	if got, want := orphanSweepWithoutResetLines(out), "orphan-sweep: reset 1 orphaned beads"; got != want {
 		t.Fatalf("orphan-sweep output = %q, want %q\n%s", got, want, orphanSweepFailureContext(out, gcLog))
 	}
 	logData, err := os.ReadFile(gcLog)
@@ -2087,6 +2087,10 @@ if [ "$*" = "bd list --rig project-alpha --status=in_progress --json --limit=0" 
 fi
 if [ "$*" = "config explain" ]; then
   printf 'Agent: %s\n  source: pack\n' "$ORPHAN_SWEEP_CONFIGURED_IDENTITY"
+  exit 0
+fi
+if [ "$*" = "config show --json" ]; then
+  printf '{"schema_version":"1","config":{"NamedSessions":[]}}\n'
   exit 0
 fi
 if [ "$*" = "session list --json" ]; then

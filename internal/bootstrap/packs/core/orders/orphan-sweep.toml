@@ -19,6 +19,12 @@
 # timeout; where timeout(1) exists, an ask still running at the deadline is
 # abandoned); claimants it did not get to or did not hear back from are kept,
 # named, and retried on a later run.
+# A claim under a configured named session's public identity (its alias, read
+# from gc config show) is never reset. A session list that fails, is empty, or
+# looks truncated resets nothing that depends on it: HQ holds the whole pass, a
+# rig holds its own claims, including the rows the federated read returns for
+# it. Run the script with --dry-run (or GC_ORPHAN_SWEEP_DRY_RUN=1) to see what a
+# pass would reset without releasing anything.
 #
 # The timeout is explicit and shorter than the interval because the cooldown
 # counts from a run's start, so a timeout at or above the interval (the 300s
