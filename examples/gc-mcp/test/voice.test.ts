@@ -265,6 +265,9 @@ describe("wait observation boundaries",()=>{
  });
 });
 
+// A send now opens a handle, so a no-argument wait after it answers over all open sends (gcw-lads7, test/anything-back.test.ts). These tests pin the
+// earlier no-argument path (the default session since this client's last send), which GC_MCP_ANYTHING_BACK=0 keeps.
+const LEGACY_NO_ARG: Partial<Deps> = { anythingBack: false };
 describe("wait_for_reply: bounded, since the send, never unbounded", () => {
   it("cancels only the selected handle, persists stop intent, and makes no supervisor call to cancel", async () => {
     const w = world(); const { gate, d } = w.mk();
@@ -423,7 +426,7 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
 
   it("returns the first candidate reply after our own send (not an older one)", async () => {
     const w = world({ transcripts: { "gc2-wisp-www": [asst(T0 - 60_000, "An OLD reply from before the send.")] }, onSleep: (t) => { if (t >= T0 + 3000) w.transcripts["gc2-wisp-www"] = [asst(T0 - 60_000, "An OLD reply from before the send."), asst(T0 + 2500, "Done. All 160 tests pass and I pushed the branch.")]; } });
-    const { gate, d } = w.mk();
+    const { gate, d } = w.mk({}, LEGACY_NO_ARG);
     await gate.submit(W, undefined, "run the tests");
     const r = await w.tool(d, W, "wait_for_reply").handler({});
     expect(r.structured).toMatchObject({ complete: false, completion: "not_proven", reply_available: true });
@@ -434,7 +437,7 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     expect(r.text.length).toBeLessThanOrEqual(SPOKEN_MAX);
   });
   it("a reply that arrived BEFORE the wait call is still found, because the send left a marker (not 'from now')", async () => {
-    const w = world(); const { gate, d } = w.mk();
+    const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
     await gate.submit(W, undefined, "run the tests");            // sent at T0
     w.clock.t += 8_000;                                          // the voice client took 8 s to call wait_for_reply
     w.transcripts["gc2-wisp-www"] = [asst(T0 + 2_000, "Finished while you were asking: all green.")];
@@ -446,7 +449,7 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     expect(other.structured).toMatchObject({ complete: false });
   });
   it("with no reply it returns 'still working' within the bound (default 10 s; 15 s with the switch off) and polls a bounded number of times", async () => {
-    const w = world(); const { gate, d } = w.mk();
+    const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
     await gate.submit(W, undefined, "do something long");
     const before = w.calls.length;
     const r = await w.tool(d, W, "wait_for_reply").handler({});
@@ -474,7 +477,7 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
   it("a reply still growing at the deadline is returned as partial: still working, so far", async () => {
     let n = 0;
     const w = world({ detail: { "gc2-wisp-www": { activity: "working" } }, onSleep: (t) => { n++; w.transcripts["gc2-wisp-www"] = [asst(t - 100, "Working on it " + "step ".repeat(n))]; } });
-    const { gate, d } = w.mk();
+    const { gate, d } = w.mk({}, LEGACY_NO_ARG);
     await gate.submit(W, undefined, "go");
     const r = await w.tool(d, W, "wait_for_reply").handler({ max_seconds: 6 });
     expect(r.structured).toMatchObject({ complete: false });

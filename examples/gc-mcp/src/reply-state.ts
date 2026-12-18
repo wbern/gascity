@@ -15,6 +15,8 @@ const record = z.object({
 }).strict();
 const snapshot = z.object({ version: z.literal(1), handles: z.array(record).max(500) }).strict();
 type Entry = z.infer<typeof record>;
+/** An open send handle as the cross-handle read sees it: no candidate pin, no cancellation state. */
+export interface OpenHandle { handle: string; client: string; session: string; since: number }
 export interface SendMarkerOptions { file?: string; now?: () => number; ttlMs?: number; maxHandles?: number }
 
 /** One server process owns this file. Expiry does not renew on reads or candidate pins. */
@@ -102,6 +104,16 @@ export class SendMarkers {
     this.prune();
     const entry = this.handles.get(handle);
     return entry?.client === client ? { session: entry.session, since: entry.since, firstReplyId: entry.firstReplyId, cancelledAt: entry.cancelledAt } : undefined;
+  }
+  /** The open (unexpired, not cancelled) handles of these clients, newest send first, at most `limit`. A read: nothing is pinned or renewed. */
+  openFor(clients: readonly string[], limit: number): OpenHandle[] {
+    this.prune();
+    const now = this.now(), who = new Set(clients);
+    return [...this.handles.values()]
+      .filter((e) => who.has(e.client) && e.cancelledAt === undefined && e.expiresAt > now)
+      .sort((a, b) => b.since - a.since)
+      .slice(0, Math.max(0, limit))
+      .map((e) => ({ handle: e.handle, client: e.client, session: e.session, since: e.since }));
   }
   pinFirstReply(client: string, handle: string, id: string): string | undefined {
     this.prune();

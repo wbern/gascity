@@ -7,6 +7,7 @@ import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
 import { buildVoiceTools } from "./voice.js";
+import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
 import { readVerdict } from "./access.js";
 import { INTENTS, MAX_WRITE_TEXT, REPLY_WORDS_HINT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, WRITE_SCOPE, validReplyWords, withReplyWords, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
@@ -48,6 +49,9 @@ export interface Deps {
   chatReads?: boolean;          // GC_MCP_CHAT_READS: latest_reply, read_more and read_session take mode (voice|chat) and max_chars
   waitDefault10s?: boolean;     // GC_MCP_WAIT_DEFAULT_10S: wait_for_reply waits 10 s when max_seconds is omitted (off: 15 s)
   replyWords?: boolean;         // GC_MCP_REPLY_WORDS: send_to_session takes reply_words, one appended line asking for a short answer
+  // gcw-lads7: "anything back?" across the caller's open send handles (src/anything-back.ts). ON unless false; false = both tools exactly as before.
+  anythingBack?: boolean;       // GC_MCP_ANYTHING_BACK: latest_reply and wait_for_reply take cursor and, with no session or handle, answer over all open sends
+  scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
 }
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
@@ -202,7 +206,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         return { text, structured: { total: r.total, counted: items.length, truncated: r.truncated, partial: r.partial, partial_errors: r.partial_errors, next_cursor: r.next_cursor, by_type: by } };
       }),
     },
-    ...buildVoiceTools(d, who),
+    ...withAnythingBack(buildVoiceTools(d, who), d, who),
     ...buildTaskTools(d.tasks, who),
   ];
   // Write tools: listed only for a token that holds gc:write, only while writes are enabled and not switched off (WRITES_DISABLED).

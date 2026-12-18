@@ -88,6 +88,14 @@ Chat-sized reads: `latest_reply`, `read_more` and `read_session` take `mode` (`v
 chat pages default to 3000 characters and every page keeps the untrusted framing; voice or no mode keeps each tool's default page (spoken length; `read_session` its byte budget). `send_to_session` takes `reply_words`
 (5 to 500): one appended line asking the agent to answer in at most that many words, a request only. Each is ON unless switched off with `0`, which restores the tool
 exactly: `GC_MCP_CHAT_READS`, `GC_MCP_WAIT_DEFAULT_10S` (`0` = the 15 s default), `GC_MCP_REPLY_WORDS`.
+Anything back? `wait_for_reply` and `latest_reply` with no `session` and no `handle` answer over every open send handle in the caller's scope: per agent a
+new final reply (turn ended) with a short untrusted preview and `reply_id`, still working, waiting for input, reporting an error, or nothing new, plus one
+spoken summary ("helper answered; builder is still working"). Only session records are polled; a transcript is read only for an agent whose turn is
+over and whose activity moved past the send. The answer carries `next_cursor` (opaque, client-held, at most 2048 characters): passing it back skips
+replies already reported, the same cursor again repeats the same answer, and the server stores nothing about it. With no open handles both tools
+answer exactly as before; `GC_MCP_ANYTHING_BACK=0` restores them. Who counts as "you": the owner's static clients (the Claude client id and, when
+enabled, the ChatGPT one) share one scope, so a send from either is news for both; every dynamically registered client is a scope of its own: it is an app approved once under an
+unverified name, so two registered apps (even with the same name) never see each other's sends, and the owner's apps never see theirs.
 A repeated identical send within 60 seconds from the same client returns the first acknowledgement instead of sending twice (voice clients retry); each real send has its own
 idempotency key. Any `gc:read` token reads any session's replies (the default session only fills in an omitted name).
 
