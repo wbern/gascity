@@ -57,8 +57,8 @@ const R = { client: "Claude (owner client)", scopes: ["gc:read"] };
 // ---------------------------------------------------------------- the client: a fixed allowlist of POST operations
 describe("GcClient: the only mutations are the fixed write operations", () => {
   const mk = () => { const s = supervisor(); return { s, c: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: s.fetchImpl }) }; };
-  it("the allowlist contains exactly the seven approved writes", () => {
-    expect(Object.keys(WRITE_OPS).sort()).toEqual(["bead_create", "bead_sling", "mail_mark_read", "mail_reply", "mail_send", "respond", "submit"]);
+  it("the allowlist contains exactly the eight approved writes", () => {
+    expect(Object.keys(WRITE_OPS).sort()).toEqual(["bead_create", "bead_sling", "mail_mark_read", "mail_reply", "mail_send", "respond", "stop", "submit"]);
     expect(WRITE_OPS.submit.operationId).toBe("submit-session");
     expect(WRITE_OPS.respond.operationId).toBe("respond-session");
   });
@@ -74,9 +74,9 @@ describe("GcClient: the only mutations are the fixed write operations", () => {
       expect(p.redirect).toBe("error");
     }
   });
-  it("cannot be pointed at any other operation or path: stop, kill, reset, close, config, beads, traversal", async () => {
+  it("cannot be pointed at any other operation or path: kill, reset, close, config, beads, traversal", async () => {
     const { s, c } = mk();
-    for (const op of ["stop", "kill", "reset", "close", "suspend", "wake", "pin", "rename", "messages", "ops", "permission-mode", "../kill", "submit/../kill"]) {
+    for (const op of ["kill", "reset", "close", "suspend", "wake", "pin", "rename", "messages", "ops", "permission-mode", "../kill", "submit/../kill"]) {
       await expect((c as any).write(op, "gc2-wisp-aaa", { message: "x" }, crypto.randomUUID())).rejects.toThrow();
     }
     for (const id of ["../kill", "x/stop", "a/../b", "x%2Fkill", "x?y=1", "x#y", "", " ", "a b", "x\nkill", ".hidden", "a".repeat(129)]) {
@@ -439,7 +439,7 @@ async function boot(over: Partial<AppOpts> = {}) {
   const audit = () => fs.readFileSync(path.join(dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   return { base, dir, sup, login, tools, call, rpc, audit, provider, res };
 }
-const WRITE_NAMES = ["respond_to_session", "send_to_session", "mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling"];
+const WRITE_NAMES = ["respond_to_session", "send_to_session", "stop_turn", "mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling"];
 // the MCP SDK answers an unknown tool with either a JSON-RPC error or a result flagged isError: both mean "not callable"
 const failed = (r: any) => !!(r.error || r.result?.isError);
 

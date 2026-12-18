@@ -28,12 +28,12 @@ export const GUIDE_SOURCES = {
   "mcp": {
     "repository": "wbern/gascity",
     "path": "examples/gc-mcp/README.md",
-    "sha256": "bf8eb7930f2dccd4821d1e8e9bf1697fc8b46d65e318297a320bdaa57fbf6fa2"
+    "sha256": "3724c23da5254f68e5f55e0e92c44ff281f0b8a7f8008b2d6abc3d37b19f0c5b"
   },
   "reply": {
     "repository": "wbern/gascity",
     "path": "examples/gc-mcp/src/voice.ts",
-    "sha256": "a9894d4a4535f66bf279d4d9ef69bb6babe63d123e51e4105495d6031fb2c510"
+    "sha256": "61a6ffe128b02bc6b9120c0d25547cd4f3bcf242d5d4c3f144d6bdd49e89fb78"
   },
   "agents": {
     "repository": "wbern/gascity",

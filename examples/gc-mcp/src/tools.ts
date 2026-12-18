@@ -10,6 +10,7 @@ import { buildVoiceTools } from "./voice.js";
 import { buildBriefingTools } from "./briefing.js";
 import { readVerdict } from "./access.js";
 import { INTENTS, MAX_WRITE_TEXT, WRITE_SCOPE, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
+import { MAX_OPTION_CHARS } from "./pending.js";
 import { buildStepUpTools, LOCKED_WRITE_HINT, unlockState } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
 import { buildShellTool, type ShellGate } from "./shell-tools.js";
@@ -210,17 +211,24 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const writeTools: ToolDef[] = [
     {
       name: "send_to_session", title: "Say something to an agent", isWrite: true,
-      description: "Use when the person says tell, ask or say something to an agent. Sends the words like typing into its terminal; say a name or leave it out for their own session. It returns at once: then use wait_for_reply to hear the answer. intent: default, follow_up (after its current step) or interrupt_now. Cannot stop, kill or change anything else.",
+      description: "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once: then use wait_for_reply for the answer. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
       inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional() },
       annotations: WRITE_ANN,
       handler: async (a) => gate.submit(who, a.session === undefined ? undefined : String(a.session), String(a.text), a.intent ?? "default"),
     },
     {
       name: "respond_to_session", title: "Answer an agent that is waiting for you", isWrite: true,
-      description: "Use when an agent is waiting on the person (a question or a permission request). Sends a short answer word such as allow or deny, with optional words and request id.",
-      inputShape: { session: z.string().min(1).max(128).optional(), action: z.string().min(1).max(32), text: z.string().max(MAX_WRITE_TEXT).optional(), request_id: z.string().max(128).optional() },
+      description: "Use when an agent is waiting on the person. A permission request takes action allow or deny. A question takes action select with text set to one of its options exactly as listed (or the option's number); a free-text answer only works in the terminal. Pass request_id from waiting_for_answer or session_state so a newer question is never answered by mistake.",
+      inputShape: { session: z.string().min(1).max(128).optional(), action: z.string().min(1).max(MAX_OPTION_CHARS), text: z.string().max(MAX_WRITE_TEXT).optional(), request_id: z.string().max(128).optional() },
       annotations: WRITE_ANN,
       handler: async (a) => gate.respond(who, a.session === undefined ? undefined : String(a.session), String(a.action), a.text === undefined ? undefined : String(a.text), a.request_id === undefined ? undefined : String(a.request_id)),
+    },
+    {
+      name: "stop_turn", title: "Stop what an agent is doing now", isWrite: true,
+      description: "Use when the person says stop, cancel or halt what an agent is doing right now. Stops its current turn like pressing Escape; the session keeps running with its conversation and no message is sent. To stop it and say something new, use send_to_session with interrupt_now instead. Cannot kill, reset or delete a session.",
+      inputShape: { session: z.string().min(1).max(128).optional() },
+      annotations: { destructiveHint: true, openWorldHint: false, idempotentHint: true },
+      handler: async (a) => gate.stop(who, a.session === undefined ? undefined : String(a.session)),
     },
   ];
   const domainMeta:Record<DomainOp,[string,string]>={

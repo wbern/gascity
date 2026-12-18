@@ -16,6 +16,7 @@ import { clientTag, type AuditEvent } from "./audit.js";
 import { SendMarkers } from "./reply-state.js";
 import { SendJournal } from "./send-journal.js";
 import { ReplyStateError } from "./private-json.js";
+import { QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQuestion, optionNamed, readPending, spokenOptions, type Pending } from "./pending.js";
 export { SendMarkers } from "./reply-state.js";
 export { WRITE_SCOPE };
 export const MAX_WRITE_TEXT = 4000;
@@ -29,6 +30,36 @@ const ACTION = /^[a-z][a-z0-9_-]{0,31}$/;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const REFUSAL_CHARS = 900;                // a refusal that says what to do is never cut to a fragment
+
+/** Why a write was refused before anything reached the agent. */
+type Refusal = "waiting_for_answer" | "action_not_accepted" | "nothing_pending" | "bad_action" | "stop_unsupported";
+/** The supervisor's 409 codes that prove nothing was delivered, and how each is reported. */
+const REFUSAL_REASONS: Partial<Record<string, Refusal>> = { pending_interaction: "waiting_for_answer", invalid_interaction: "action_not_accepted", no_pending: "nothing_pending" };
+
+/** A write refused before anything reached the agent: reported as not sent, with what to do next. */
+class NotSent extends Error {
+  constructor(readonly reason: Refusal, readonly pending?: Pending, readonly status?: number, readonly detail?: string) { super(reason); }
+  say(who: string): string {
+    const p = this.pending, gcSaid = this.detail ? ` Gas City said: ${this.detail}.` : "";
+    const text = (() => {
+      switch (this.reason) {
+        case "waiting_for_answer":
+          return p ? `${who} is waiting for your answer first: ${p.prompt || p.kind}. ${howToAnswer(p)} Then send your message again. Your message was not sent.`
+            : `${who} is waiting for an answer first, so your message was not sent.${gcSaid}`;
+        case "action_not_accepted":
+          return isQuestion(p) && p.options.length
+            ? `That question only takes one of: ${spokenOptions(p.options)}. Answer with respond_to_session, action select and one of them; a free-text answer only works in the terminal. Nothing was sent.${gcSaid}`
+            : `${who} did not accept that answer, so nothing was sent.${gcSaid}${p ? ` ${howToAnswer(p)}` : ""}`;
+        case "nothing_pending": return `${who} is not waiting for an answer any more, so nothing was sent.`;
+        case "bad_action": return p ? `${who} is asking for approval, not a question: answer allow or deny. Nothing was sent.`
+          : "The action must be allow or deny for a permission request, or select with one option as the text for a question. Nothing was sent.";
+        case "stop_unsupported": return `${who} cannot be stopped this way, so nothing was stopped.${gcSaid}`;
+      }
+    })();
+    return clip(text, REFUSAL_CHARS);
+  }
+}
 
 /** Glob with `*` only, anchored, case-insensitive. Patterns are validated, so nothing here can be a regex. */
 export function globMatch(pattern: string, value: string): boolean {
@@ -41,7 +72,7 @@ export function validatePatterns(list: string[], what: string): string[] {
 }
 
 /** principal (the OAuth client id) and fam (its token family) are present only when the caller has them. */
-export interface ConfirmCtx { client: string; principal?: string; fam?: string; session: string; kind: "submit" | "respond" | DomainOp; intent?: string; length: number }
+export interface ConfirmCtx { client: string; principal?: string; fam?: string; session: string; kind: "submit" | "respond" | "stop" | DomainOp; intent?: string; length: number }
 /** say: the exact words to answer a refusal with; code: the audited reason; onSent: called once the write was sent. */
 export interface Confirmation { allow: boolean; reason?: string; say?: string; code?: string; onSent?: () => void }
 /**
@@ -193,12 +224,47 @@ export class WriteGate {
   }
 
   respond(ctx: WriteCtx, session: string | undefined, action: string, text?: string, requestId?: string): Promise<WriteResult> {
-    return this.run(ctx, "respond", session, text ?? action, undefined, async (id, key) => {
-      const body: Record<string, unknown> = { action };
-      if (text) body.text = text;
-      if (requestId) body.request_id = requestId;
-      return (await this.gc.write("respond", id, body, key)) as Record<string, unknown>;
-    }, { action, text, requestId });
+    // An option said as the action ("Waive code review", "2") answers a question: select, with that option as the text.
+    const optionAsAction = text === undefined && !ACTION.test(action) && action.trim().length > 0 && action.length <= MAX_OPTION_CHARS && !CONTROL.test(action);
+    const [act, said] = optionAsAction ? [QUESTION_SELECT, action.trim()] : [action, text];
+    return this.run(ctx, "respond", session, said ?? act, undefined, async (id, key) =>
+      (await this.gc.write("respond", id, await this.answerBody(id, act, said, requestId, optionAsAction), key)) as Record<string, unknown>,
+    { action: act, text: said, requestId });
+  }
+
+  /** Stops the session's current turn (Escape for Claude); the session keeps running with its conversation. No message is sent. */
+  stop(ctx: WriteCtx, session: string | undefined): Promise<WriteResult> {
+    return this.run(ctx, "stop", session, "", undefined, async (id, key) => (await this.gc.write("stop", id, {}, key)) as Record<string, unknown>, { action: "stop" });
+  }
+
+  /**
+   * The respond body for what is pending now. A question takes only select and one of its options, so an option named by label, number, or
+   * in the text is sent as select with that option's label and the question's request id; anything else is refused here, before sending.
+   * An approval keeps allow/deny as given. When the pending read fails the request goes as given and the supervisor's answer is reported,
+   * except an option said as the action: that is only a valid answer to a question seen open, so without one it is refused as a bad action.
+   */
+  private async answerBody(id: string, action: string, text: string | undefined, requestId: string | undefined, optionAsAction: boolean): Promise<Record<string, unknown>> {
+    const pending = await readPending(this.gc, id).catch(() => undefined);
+    if (isQuestion(pending)) {
+      const choice = action === QUESTION_SELECT
+        ? optionNamed(pending.options, text) ?? (pending.options.length ? undefined : text)
+        : optionNamed(pending.options, action) ?? optionNamed(pending.options, text);
+      if (!choice) throw new NotSent("action_not_accepted", pending);
+      return { action: QUESTION_SELECT, text: choice, request_id: requestId ?? pending.request_id };
+    }
+    if (optionAsAction || (pending && action === QUESTION_SELECT)) throw new NotSent("bad_action", pending);
+    return { action, ...(text ? { text } : {}), ...(requestId ? { request_id: requestId } : {}) };
+  }
+
+  /** A supervisor refusal that proves nothing was delivered (409 pending_interaction, invalid_interaction, no_pending; 501 for stop). */
+  private async refusalOf(e: unknown, kind: string, id: string): Promise<NotSent | undefined> {
+    if (e instanceof NotSent) return e;
+    if (!(e instanceof GcError)) return undefined;
+    const code = /^([a-z_]+):/.exec(e.message)?.[1];
+    const reason = e.status === 409 ? (code && Object.hasOwn(REFUSAL_REASONS, code) ? REFUSAL_REASONS[code] : undefined) : e.status === 501 && kind === "stop" ? "stop_unsupported" : undefined;
+    if (!reason) return undefined;
+    const pending = reason === "waiting_for_answer" || reason === "action_not_accepted" ? await readPending(this.gc, id).catch(() => undefined) : undefined;
+    return new NotSent(reason, pending, e.status, redactText(e.message));
   }
 
   /** What the confirmation hook sees: metadata only, never the text. principal and fam are added only when known. */
@@ -343,9 +409,9 @@ export class WriteGate {
     try{return await attempt;}finally{this.domainPending.delete(digest);}
   }
 
-  private async run(ctx: WriteCtx, kind: "submit" | "respond" | DomainOp, query: string | undefined, preview: string, intent: Intent | undefined,
+  private async run(ctx: WriteCtx, kind: "submit" | "respond" | "stop" | DomainOp, query: string | undefined, preview: string, intent: Intent | undefined,
     send: (id: string, key: string) => Promise<Record<string, unknown>>, extra?: { action: string; text?: string; requestId?: string }): Promise<WriteResult> {
-    if(kind!=='submit'&&kind!=='respond')return this.runDomain(ctx,kind,query??'city',preview,send);
+    if(kind!=='submit'&&kind!=='respond'&&kind!=='stop')return this.runDomain(ctx,kind,query??'city',preview,send);
     const text = kind === "submit" ? preview : (extra?.text ?? "");
     const length = text.length;
     const asked = (query ?? "").trim() || (this.cfg.defaultSession ?? "");
@@ -359,8 +425,8 @@ export class WriteGate {
       // The supervisor request cap applies to the message as sent (with any provenance label): refuse here, before the rate bucket, rather than fail after the attempt.
       if (Buffer.byteLength(JSON.stringify({ message: this.cfg.provenance ? this.label(ctx, text) : text, intent }), "utf8") > MAX_WRITE_BYTES)
         return refuse("bad_text", `The message is too large to send${this.cfg.provenance ? " once its origin label is added" : ""}; make it shorter.`);
-    } else {
-      if (!extra || !ACTION.test(extra.action)) return refuse("bad_action", "The action must be a short lowercase word such as allow or deny.");
+    } else if (kind === "respond") {
+      if (!extra || !ACTION.test(extra.action)) return refuse("bad_action", "The action must be allow or deny for a permission request, or select with one option as the text for a question.");
       if (text.length > MAX_WRITE_TEXT || CONTROL.test(text)) return refuse("bad_text", `The reply text must be at most ${MAX_WRITE_TEXT} characters of plain text.`);
       if (extra.requestId && !REQUEST_ID.test(extra.requestId)) return refuse("bad_request_id", "That request id is not valid.");
     }
@@ -433,7 +499,8 @@ export class WriteGate {
         const said = speakName(label);   // "crm/steve" is spoken "crm slash steve"
         const say = kind === "submit"
           ? (intent === "interrupt_now" ? `Interrupted ${said} and sent your message.` : `Sent to ${said}${intent === "follow_up" ? " as a follow-up" : ""}.`) + queued + " Completion is not yet verified."
-          : `Answered ${said} with "${clip(redactText(extra!.action), 32)}".`;
+          : kind === "stop" ? `Stopped what ${said} was doing. The session keeps running with its conversation.`
+          : `Answered ${said} with "${clip(redactText(extra!.action === QUESTION_SELECT && extra!.text ? extra!.text : extra!.action), 80)}".`;
         const out: WriteResult = { text: clip(say, 280), structured: { sent: true, session: hit.id, name: label, ...(kind === "submit" ? { intent } : { action: extra!.action }),
           handle, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven", marker: markerOf(sentAt), request_id: typeof r.request_id === "string" ? r.request_id : undefined, idempotency_key: key, status: typeof r.status === "string" ? r.status : "accepted" } };
         this.replays.set(rkey, { at: now, res: out });
@@ -441,6 +508,14 @@ export class WriteGate {
         return out;
       } catch (e) {
         if (e instanceof ReplyStateError) throw e; // A post-POST save failure must leave the pre-POST pending guard intact.
+        // Refused before delivery: definitely not sent. Not cached or journaled, so the same message after answering is a new send.
+        const refused = await this.refusalOf(e, kind, String(hit.id));
+        if (refused) {
+          this.journal?.drop(this.grant(ctx), rkey);
+          log(refused.reason, false, hit.id);
+          return { text: refused.say(speakName(label)), structured: { sent: false, reason: refused.reason, session: hit.id, name: label,
+            ...(refused.status ? { status: refused.status } : {}), ...(refused.detail ? { detail: refused.detail } : {}), ...(refused.pending ? { pending: refused.pending, untrusted: true } : {}) } };
+        }
         this.journal?.finish(this.grant(ctx), rkey, "unknown");
         const status = e instanceof GcError ? e.status : 0;
         log(`error:${status || "no_response"}`, false, hit.id);

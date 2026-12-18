@@ -3,7 +3,7 @@ import { z } from "zod";
 import { loadPrivateJson, savePrivateJson, ReplyStateError } from "./private-json.js";
 const attempt=z.object({
  digest:z.string().regex(/^[a-f0-9]{64}$/),requestDigest:z.string().regex(/^[a-f0-9]{64}$/),client:z.string().min(1).max(256),
- operation:z.enum(['submit','respond']),session:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+ operation:z.enum(['submit','respond','stop']),session:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
  key:z.string().uuid(),handle:z.string().regex(/^h[0-9a-f-]{36}$/),since:z.number().int().nonnegative(),expiresAt:z.number().int().positive(),
  outcome:z.enum(['pending','accepted','unknown']),requestId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/).optional(),
 }).strict();
@@ -39,6 +39,12 @@ export class SendJournal{
   // Never evict an unexpired intent to make room for a new write.
   if(this.entries.size>=200)throw new ReplyStateError('Reply state send journal is full; nothing was submitted');
   const next=new Map(this.entries);next.set(e.digest,attempt.parse({...e,outcome:'pending'}));this.save(next);
+ }
+ /** The supervisor refused before delivering anything: forget the intent, so the same write sent again later is a new send, not a replay. */
+ drop(client:string,digest:string){
+  this.healthy();const e=this.entries.get(digest);
+  if(!e||e.client!==client)throw new ReplyStateError('Reply state send intent is unavailable');
+  const next=new Map(this.entries);next.delete(digest);this.save(next);
  }
  finish(client:string,digest:string,outcome:'accepted'|'unknown',requestId?:string){
   this.healthy();const e=this.entries.get(digest);
