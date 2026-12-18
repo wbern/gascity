@@ -13,7 +13,8 @@
     "totp:enroll": "npm run build && node dist/totp-enroll.js",
     "gen:guide": "node scripts/gen-guide-sources.mjs",
     "gen:role-contracts": "node scripts/gen-role-contracts.mjs",
-    "bench:reading": "npm run build && node scripts/reading-benchmark.mjs"
+    "bench:reading": "npm run build && node scripts/reading-benchmark.mjs",
+    "conformance": "node scripts/conformance.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/node": "^2.1.3",
