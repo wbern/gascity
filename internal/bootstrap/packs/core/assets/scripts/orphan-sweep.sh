@@ -20,8 +20,37 @@
 # Does NOT do worktree salvage — cities that staff a work-health patrol role
 # (e.g. the gastown pack's witness) handle that separately.
 #
+# Fails closed on liveness: a session list that fails, parses to zero rows,
+# disagrees with its own summary, or is less than half the size of another
+# read of the same city-wide list in this pass is unusable. An unusable HQ
+# read resets nothing this pass; an unusable rig read holds every claim staged
+# from that rig, including the rows the federated read returns for it.
+#
+# Usage: orphan-sweep.sh [--dry-run]. --dry-run (or GC_ORPHAN_SWEEP_DRY_RUN=1)
+# judges every claim as a normal pass does but releases nothing, records no
+# reset cause and sends no mail; it prints one "would reset" line per claim
+# instead. Every reset (or would-reset) line names the bead, the assignee and
+# the sizes of the agent, named-session alias and live-identity sets used.
+#
 # Runs as an exec order (no LLM, no agent, no wisp).
 set -euo pipefail
+
+DRY_RUN=""
+case "${GC_ORPHAN_SWEEP_DRY_RUN:-}" in
+    1 | true | yes) DRY_RUN=1 ;;
+esac
+for __arg in "$@"; do
+    case "$__arg" in
+        --dry-run) DRY_RUN=1 ;;
+        *)
+            echo "orphan-sweep: unknown argument '$__arg' (usage: orphan-sweep.sh [--dry-run])" >&2
+            exit 2
+            ;;
+    esac
+done
+if [ -n "$DRY_RUN" ]; then
+    echo "orphan-sweep: dry-run: no claim will be released, annotated or mailed about this pass" >&2
+fi
 
 # Trace bd invocations to $GC_BD_TRACE when set (no-op otherwise).
 case "${BASH_SOURCE[0]}" in
@@ -47,9 +76,12 @@ ESCALATION_TARGET="${GC_ESCALATION_TARGET:-human}"
 # the wisp plane, so the HQ scope also stages the federated read
 # (read_federated_claims): class-binding rows on a split city, and wisp-plane
 # rows everywhere. `gc session list` is city-wide and every row is judged
-# against all liveness reads this pass made, so a rig skipped for a failed
-# rig-context liveness read can still contribute rows through the federated
-# read, judged with the city's liveness bracket.
+# against all liveness reads this pass made. A rig whose liveness read was
+# unusable is held whole: its scope rows are not judged, and neither are the
+# federated read's rows for that rig (matched by the rig's bead prefix; every
+# federated-only row is held when a held rig's prefix is unknown). Before
+# gci-6kyu4o such a rig's claims re-entered through the federated read and
+# were released on the strength of the remaining reads.
 # Every exit after collection writes the outcome, so a declared failed read is
 # not lost when no claim is left to judge.
 TMP=$(mktemp) || exit 0
@@ -60,36 +92,107 @@ SESSION_TMP=$(mktemp) || {
 trap 'rm -f "$TMP" "$SESSION_TMP"' EXIT
 
 RIG_NAMES=""
+# "<rig>\t<bead prefix>" per swept rig; the prefix ties a federated row to the
+# rig whose liveness read it depends on.
+RIG_PREFIXES=""
 RIG_LIST=$(gc rig list --json 2>/dev/null) || RIG_LIST=""
 if [ -n "$RIG_LIST" ]; then
     RIG_NAMES=$(echo "$RIG_LIST" | jq -r '.rigs[] | select(.hq == false and (.suspended // false) == false) | .name' 2>/dev/null) || RIG_NAMES=""
+    RIG_PREFIXES=$(echo "$RIG_LIST" | jq -r '.rigs[] | select(.hq == false and (.suspended // false) == false) | "\(.name)\t\(.prefix // "")"' 2>/dev/null) || RIG_PREFIXES=""
 fi
 
+# SESSION_LIST_ERROR says why the last append_session_list call failed.
+# SESSION_READS records "<rows>\t<scope>" for every read it accepted ("" scope
+# is HQ; the row count leads because read collapses an empty leading field), so the truncation check after the walk can compare the reads.
+SESSION_LIST_ERROR=""
+SESSION_READS=""
+# Rigs whose claims are held this pass, one per line.
+HELD_RIGS=""
+
+# session_list_rows prints the row count of one `gc session list --json`
+# document, or "invalid: <why>" when it is not a usable one.
+session_list_rows() {
+    jq -r -s '
+        if length != 1 then "invalid: \(length) JSON documents"
+        else .[0]
+        | if type != "object" then "invalid: not a JSON object"
+          elif (.ok // true) == false then "invalid: an error document (ok false)"
+          elif (.sessions | type) != "array" then "invalid: no sessions array"
+          elif (.summary | type) == "object" and (.summary.total | type) == "number"
+               and .summary.total != (.sessions | length)
+            then "invalid: summary.total \(.summary.total) but \(.sessions | length) rows (truncated)"
+          else .sessions | length | tostring end
+        end' "$1" 2>/dev/null
+}
+
 append_session_list() {
+    local scope_label="$1"
+    shift
     local session_fetch_tmp
     local row_count
-    session_fetch_tmp=$(mktemp) || return 1
-    if "$@" >"$session_fetch_tmp" 2>/dev/null; then
-        # An exit-0 response that parses to zero session rows carries no
-        # liveness evidence at all. A city always has at least the calling
-        # session live, so zero rows is never a legitimate steady state --
-        # treat it the same as a hard failure so the caller skips this
-        # scope's beads instead of staging them with no evidence to check
-        # against.
-        row_count=$(jq -r '.sessions // [] | length' "$session_fetch_tmp" 2>/dev/null) || row_count=""
-        case "$row_count" in
-            '' | *[!0-9]*) row_count=0 ;;
-        esac
-        if [ "$row_count" -eq 0 ]; then
-            rm -f "$session_fetch_tmp"
-            return 1
-        fi
-        cat "$session_fetch_tmp" >>"$SESSION_TMP"
+    local rc=0
+    SESSION_LIST_ERROR=""
+    session_fetch_tmp=$(mktemp) || {
+        SESSION_LIST_ERROR="mktemp failed"
+        return 1
+    }
+    "$@" >"$session_fetch_tmp" 2>/dev/null || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        SESSION_LIST_ERROR="'$*' exited $rc"
         rm -f "$session_fetch_tmp"
+        return 1
+    fi
+    row_count=$(session_list_rows "$session_fetch_tmp") || row_count=""
+    case "$row_count" in
+        '')
+            SESSION_LIST_ERROR="'$*' did not print a JSON session list"
+            ;;
+        invalid:*)
+            SESSION_LIST_ERROR="'$*' ${row_count#invalid: }"
+            ;;
+        *[!0-9]*)
+            SESSION_LIST_ERROR="'$*' printed an unreadable row count"
+            ;;
+        0)
+            # An exit-0 response that parses to zero session rows carries no
+            # liveness evidence at all. A city always has at least the
+            # calling session live, so zero rows is never a legitimate steady
+            # state -- treat it the same as a hard failure so the caller
+            # skips this scope's beads instead of staging them with no
+            # evidence to check against.
+            SESSION_LIST_ERROR="'$*' reported zero sessions"
+            ;;
+    esac
+    if [ -n "$SESSION_LIST_ERROR" ]; then
+        rm -f "$session_fetch_tmp"
+        return 1
+    fi
+    SESSION_READS="${SESSION_READS}${row_count}"$'\t'"${scope_label}"$'\n'
+    cat "$session_fetch_tmp" >>"$SESSION_TMP"
+    rm -f "$session_fetch_tmp"
+    return 0
+}
+
+# hold_rig marks a rig's claims as held this pass and says why.
+hold_rig() {
+    local rig="$1"
+    local why="$2"
+    if [ -n "$HELD_RIGS" ] && grep -Fxq -- "$rig" <<<"$HELD_RIGS"; then
         return 0
     fi
-    rm -f "$session_fetch_tmp"
-    return 1
+    HELD_RIGS="${HELD_RIGS}${rig}"$'\n'
+    echo "orphan-sweep: holding every claim of rig $rig this pass: $why" >&2
+    order_outcome_scope_skipped "rig:$rig" "claims held: $why"
+}
+
+# fail_closed_exit resets nothing this pass: the HQ liveness read every claim
+# is judged against is unusable.
+fail_closed_exit() {
+    local why="$1"
+    echo "orphan-sweep: resetting nothing this pass: $why" >&2
+    order_outcome_set skipped "no claim was judged: $why"
+    order_outcome_write
+    exit 0
 }
 
 # read_federated_claims writes every in-progress bead the federated reader
@@ -155,7 +258,7 @@ append_hq_scope() {
         rm -f "$bead_fetch_tmp"
         return 1
     }
-    append_session_list gc session list --json || {
+    append_session_list "" gc session list --json || {
         rm -f "$bead_fetch_tmp" "$federated_tmp"
         return 1
     }
@@ -164,7 +267,7 @@ append_hq_scope() {
     # returns, between the same two liveness reads. Its rows overlap the scope
     # reads' rows; a scope read's row for an id wins (Step 1c).
     read_federated_claims "$federated_tmp" || true
-    append_session_list gc session list --json || {
+    append_session_list "" gc session list --json || {
         rm -f "$bead_fetch_tmp" "$federated_tmp"
         return 1
     }
@@ -177,12 +280,12 @@ append_rig_scope() {
     local rig="$1"
     local bead_fetch_tmp
     bead_fetch_tmp=$(mktemp) || return 1
-    append_session_list gc --rig "$rig" session list --json || {
+    append_session_list "$rig" gc --rig "$rig" session list --json || {
         rm -f "$bead_fetch_tmp"
         return 1
     }
     gc bd list --rig "$rig" --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp" || true
-    append_session_list gc --rig "$rig" session list --json || {
+    append_session_list "$rig" gc --rig "$rig" session list --json || {
         rm -f "$bead_fetch_tmp"
         return 1
     }
@@ -195,14 +298,38 @@ append_rig_scope() {
 # newly spawned session can claim work after the first pass but before bd-list.
 # HQ liveness is required; per-rig failures only skip that rig's staged bead
 # rows so one stale or unreachable rig does not disable cleanup elsewhere.
-append_hq_scope || exit 0
+# A held rig's claims stay held through the federated read too (Step 1c).
+append_hq_scope || fail_closed_exit "the HQ session list is unusable (${SESSION_LIST_ERROR:-a temporary file could not be created})"
 
 while IFS= read -r rig; do
     [ -z "$rig" ] && continue
     if ! append_rig_scope "$rig"; then
         echo "orphan-sweep: skipping rig $rig after session-list failure" >&2
+        hold_rig "$rig" "its session list is unusable (${SESSION_LIST_ERROR:-a temporary file could not be created})"
     fi
 done <<<"$RIG_NAMES"
+
+# Step 1b': every read above is of the same city-wide session list, taken
+# seconds apart. One that came back with less than half the rows of the
+# largest is taken as truncated: on HQ nothing is reset, on a rig that rig's
+# claims are held.
+SESSION_READ_MAX=0
+while IFS=$'\t' read -r _read_rows _read_scope; do
+    [ -n "$_read_rows" ] || continue
+    if [ "$_read_rows" -gt "$SESSION_READ_MAX" ]; then
+        SESSION_READ_MAX="$_read_rows"
+    fi
+done <<<"$SESSION_READS"
+while IFS=$'\t' read -r _read_rows _read_scope; do
+    [ -n "$_read_rows" ] || continue
+    if [ $((_read_rows * 2)) -lt "$SESSION_READ_MAX" ]; then
+        _short="a session list read returned $_read_rows rows against $SESSION_READ_MAX in another read this pass (looks truncated)"
+        if [ -z "$_read_scope" ]; then
+            fail_closed_exit "the HQ session list is unusable ($_short)"
+        fi
+        hold_rig "$_read_scope" "$_short"
+    fi
+done <<<"$SESSION_READS"
 
 # Step 1c: a federated read that did not complete is declared: this pass
 # judged only the claims the gc bd scope reads returned, and on a split city
@@ -237,6 +364,59 @@ fi
 if [ -z "$AGENTS" ]; then
     order_outcome_write
     exit 0
+fi
+
+# Step 2a: configured named-session identities. A named session claims work
+# under its public identity (`[[named_session]] name = "architect"` with
+# dir = "rig" claims as "rig/architect"), which is not the template agent
+# name `gc config explain` prints ("rig/gas-city-architect"). Without this
+# set such a claim was protected only by the live-session pass, so one short
+# or lagging session list released live work (gci-6kyu4o). The set comes from
+# resolved config, not from any session list: `gc config show --json`
+# (.config.NamedSessions[]: Dir, Name, Template), else the [[named_session]]
+# blocks of the TOML `gc config show`. Neither carries an import binding, so a
+# binding-qualified claim ("rig/binding.name") is matched with the binding
+# dropped (named_session_alias_exists).
+NAMED_SESSION_ALIASES=""
+NAMED_SESSION_ALIASES_UNREAD=""
+named_sessions_from_toml() {
+    awk '
+        function val(line) {
+            sub(/^[^=]*=[[:space:]]*"/, "", line)
+            sub(/".*$/, "", line)
+            return line
+        }
+        function flush() {
+            if (inb) {
+                id = (name != "" ? name : tmpl)
+                if (id != "") print (dir != "" ? dir "/" id : id)
+            }
+            inb = 0; name = ""; tmpl = ""; dir = ""
+        }
+        /^[[:space:]]*\[\[named_session\]\][[:space:]]*$/ { flush(); inb = 1; next }
+        /^[[:space:]]*\[/ { flush(); next }
+        inb && /^[[:space:]]*name[[:space:]]*=/ { name = val($0) }
+        inb && /^[[:space:]]*template[[:space:]]*=/ { tmpl = val($0) }
+        inb && /^[[:space:]]*dir[[:space:]]*=/ { dir = val($0) }
+        END { flush() }
+    '
+}
+NAMED_SESSION_JSON=$(gc config show --json 2>/dev/null) || NAMED_SESSION_JSON=""
+if [ -n "$NAMED_SESSION_JSON" ] \
+    && jq -e 'type == "object" and (.config | type) == "object"' <<<"$NAMED_SESSION_JSON" >/dev/null 2>&1; then
+    NAMED_SESSION_ALIASES=$(jq -r '
+        (.config.NamedSessions // [])[]
+        | select(type == "object")
+        | (if (.Name // "") != "" then .Name else (.Template // "") end) as $id
+        | select($id != "")
+        | if (.Dir // "") != "" then "\(.Dir)/\($id)" else $id end' <<<"$NAMED_SESSION_JSON" 2>/dev/null) || NAMED_SESSION_ALIASES=""
+elif NAMED_SESSION_TOML=$(gc config show 2>/dev/null); then
+    NAMED_SESSION_ALIASES=$(named_sessions_from_toml <<<"$NAMED_SESSION_TOML") || NAMED_SESSION_ALIASES=""
+else
+    # Neither form answered: named-session claims rely on the live-session
+    # pass, as before gci-6kyu4o. Each reset line says so.
+    NAMED_SESSION_ALIASES=""
+    NAMED_SESSION_ALIASES_UNREAD=1
 fi
 
 # Step 2b: Parse identities of every session row that `gc session list --json`
@@ -285,14 +465,42 @@ LIVE_SESSION_IDS=$(jq -r -s '
       | .[]
       | select(. != null and . != "")
     ] | unique | .[]
-' "$SESSION_TMP" 2>/dev/null) || {
-    order_outcome_write
-    exit 0
+' "$SESSION_TMP" 2>/dev/null) || fail_closed_exit "the live session identities could not be parsed from this pass's session lists"
+
+# line_count prints the number of non-empty lines in $1.
+line_count() {
+    local n
+    n=$(printf '%s\n' "$1" | grep -c .) || n=0
+    printf '%s' "$n"
 }
+# The sizes of the sets every verdict this pass is judged against, for the
+# per-claim reset lines.
+SWEEP_SET_SIZES="agents=$(line_count "$AGENTS") named_session_aliases=$(line_count "$NAMED_SESSION_ALIASES")${NAMED_SESSION_ALIASES_UNREAD:+ (gc config show unreadable)} live_identities=$(line_count "$LIVE_SESSION_IDS")"
 
 agent_exists() {
     local candidate="$1"
     [ -n "$candidate" ] && grep -Fxq -- "$candidate" <<<"$AGENTS"
+}
+
+# named_session_alias_exists reports whether a claimant is a configured
+# named-session identity (Step 2a). Config output carries no import binding,
+# so "rig/binding.name" and "binding.name" also match "rig/name" and "name".
+named_session_alias_exists() {
+    local candidate="$1"
+    local dir=""
+    local leaf="$candidate"
+    [ -n "$candidate" ] && [ -n "$NAMED_SESSION_ALIASES" ] || return 1
+    grep -Fxq -- "$candidate" <<<"$NAMED_SESSION_ALIASES" && return 0
+    case "$candidate" in
+        */*)
+            dir="${candidate%/*}/"
+            leaf="${candidate##*/}"
+            ;;
+    esac
+    case "$leaf" in
+        ?*.?*) grep -Fxq -- "${dir}${leaf##*.}" <<<"$NAMED_SESSION_ALIASES" ;;
+        *) return 1 ;;
+    esac
 }
 
 live_session_match() {
@@ -566,6 +774,9 @@ is_known_agent() {
     if [ "$name" = "human" ]; then return 0; fi
     # Direct match against a configured agent template name.
     if agent_exists "$name"; then return 0; fi
+    # A configured named-session identity (its alias), from config, so the
+    # claim does not depend on this pass's session lists (gci-6kyu4o).
+    if named_session_alias_exists "$name"; then return 0; fi
     # Pool instance: strip trailing -<digits> and check template name.
     local base="${name%-[0-9]*}"
     if [ "$base" != "$name" ] && agent_exists "$base"; then return 0; fi
@@ -786,11 +997,35 @@ token_scope() {
 # "x\n<bead>\thq\t<agent>" would name another claim under another holder.
 # Such a row gets the scope token "untrusted" and that text replaced by
 # spaces: it is never asked about or released, only protected and named.
-CLAIM_ROWS=$(echo "$IN_PROGRESS" | jq -r '.[]
+#
+# A claim staged from a held rig (Step 1b') gets the token "held:<rig>": its
+# scope rows, and the federated read's rows whose id carries that rig's bead
+# prefix ("held:*" for every federated-only row when a held rig's prefix is
+# unknown). It is never asked about or released this pass.
+HELD_RIGS_JSON="[]"
+HELD_PREFIXES_JSON="[]"
+HOLD_ALL_FEDERATED=false
+if [ -n "$HELD_RIGS" ]; then
+    HELD_RIGS_JSON=$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<<"$HELD_RIGS")
+    HELD_PREFIXES_JSON=$(jq -R -s -c --argjson held "$HELD_RIGS_JSON" '
+        split("\n") | map(select(length > 0) | split("\t") | {rig: .[0], prefix: (.[1] // "")})
+        | map(select(.rig as $r | any($held[]; . == $r)))' <<<"$RIG_PREFIXES")
+    if jq -e --argjson known "$HELD_PREFIXES_JSON" 'any(.[]; . as $r | ([$known[] | select(.rig == $r and .prefix != "")] | length) == 0)' <<<"$HELD_RIGS_JSON" >/dev/null 2>&1; then
+        HOLD_ALL_FEDERATED=true
+    fi
+fi
+CLAIM_ROWS=$(echo "$IN_PROGRESS" | jq -r --argjson held_rigs "$HELD_RIGS_JSON" --argjson held "$HELD_PREFIXES_JSON" --argjson hold_all "$HOLD_ALL_FEDERATED" '.[]
     | select(type == "object" and (._gc_scope | type) == "string")
     | select(.assignee != null and .assignee != "")
     | ([.id, .assignee] | map(tostring | test("[\\t\\n\\r]")) | any) as $untrusted
-    | "\(.id | tostring | gsub("[\\t\\n\\r]"; " "))\t\(if $untrusted then "untrusted" elif ._gc_scope == "" then "hq" else "rig:" + ._gc_scope end)\t\(.assignee | tostring | gsub("[\\t\\n\\r]"; " "))"' 2>/dev/null) || CLAIM_ROWS=""
+    | (.id | tostring) as $id
+    | ._gc_scope as $scope
+    | (if $scope != "" and any($held_rigs[]; . == $scope) then $scope
+       elif ._gc_federated == true then
+         (first($held[] | .prefix as $p | select($p != "" and ($id | startswith($p + "-"))) | .rig)
+          // (if $hold_all then "*" else null end))
+       else null end) as $held_by
+    | "\($id | gsub("[\\t\\n\\r]"; " "))\t\(if $untrusted then "untrusted" elif $held_by != null then "held:" + $held_by elif ._gc_scope == "" then "hq" else "rig:" + ._gc_scope end)\t\(.assignee | tostring | gsub("[\\t\\n\\r]"; " "))"' 2>/dev/null) || CLAIM_ROWS=""
 UNRECOGNIZED_ROWS=""
 if [ -n "$CLAIM_ROWS" ]; then
     UNRECOGNIZED_ROWS=$(while IFS=$'\t' read -r _bead _scope _assignee; do
@@ -808,7 +1043,7 @@ if [ -n "$UNRECOGNIZED_ROWS" ]; then
     while IFS= read -r _identity; do
         [ -n "$_identity" ] && UNRECOGNIZED+=("$_identity")
     done < <(while IFS=$'\t' read -r _bead _scope _assignee; do
-        [ "$_scope" = untrusted ] && continue
+        case "$_scope" in (untrusted | held:*) continue ;; esac
         printf '%s\n' "$_assignee"
     done <<<"$UNRECOGNIZED_ROWS" | jq -R -s -r 'split("\n") | map(select(length > 0)) | unique | .[]' 2>/dev/null)
 fi
@@ -826,6 +1061,7 @@ for ((_i = 0; _i < ${#UNRECOGNIZED[@]}; _i++)); do
 done
 
 ORPHANED=0
+WOULD_RESET=0
 UNVERIFIABLE=0
 # Count of undeliverable summaries. Load-bearing for the exit code below.
 FAILED=0
@@ -837,7 +1073,19 @@ while IFS=$'\t' read -r bead_id scope_tok assignee; do
         record_protected_claim "$assignee" "$bead_id"
         continue
     fi
+    case "$scope_tok" in
+        held:*)
+            _held_rig="${scope_tok#held:}"
+            [ "$_held_rig" = "*" ] && _held_rig="a rig whose bead prefix is unknown"
+            UNVERIFIABLE=$((UNVERIFIABLE + 1))
+            echo "orphan-sweep: kept $bead_id (assignee $assignee): the session list of $_held_rig was unusable this pass" >&2
+            order_outcome_scope_skipped "$bead_id" "kept: holder $assignee was not judged; the session list of $_held_rig was unusable this pass"
+            continue
+            ;;
+    esac
     scope=$(token_scope "$scope_tok")
+    scope_desc="HQ"
+    [ -z "$scope" ] || scope_desc="rig $scope"
     claim_gate_verdict "$assignee"
     if [ "$GATE_VERDICT" != "local" ]; then
         record_protected_claim "$assignee" "$bead_id"
@@ -863,8 +1111,14 @@ while IFS=$'\t' read -r bead_id scope_tok assignee; do
             continue
         fi
     fi
+    if [ -n "$DRY_RUN" ]; then
+        WOULD_RESET=$((WOULD_RESET + 1))
+        echo "orphan-sweep: dry-run: would reset $bead_id from assignee $assignee ($scope_desc; $SWEEP_SET_SIZES)"
+        continue
+    fi
     if reset_orphan_if_current "$bead_id" "$assignee" "$scope"; then
         ORPHANED=$((ORPHANED + 1))
+        echo "orphan-sweep: reset $bead_id from assignee $assignee ($scope_desc; $SWEEP_SET_SIZES)"
     else
         reset_status=$?
         if [ "$reset_status" != "2" ]; then
@@ -911,8 +1165,12 @@ if [ "$UNVERIFIABLE" -gt 0 ]; then
     order_outcome_set partial "${ORDER_OUTCOME_REASON:+$ORDER_OUTCOME_REASON; }left $UNVERIFIABLE local claim(s) in place because the holder could not be verified dead or the claim could not be re-read or released; each bead scope names the claim and why"
 fi
 
-if [ "$ORPHANED" -gt 0 ] || [ "$UNVERIFIABLE" -gt 0 ] || [ "$PROTECTED" -gt 0 ]; then
-    SUMMARY="orphan-sweep: reset $ORPHANED orphaned beads"
+if [ "$ORPHANED" -gt 0 ] || [ "$WOULD_RESET" -gt 0 ] || [ "$UNVERIFIABLE" -gt 0 ] || [ "$PROTECTED" -gt 0 ]; then
+    if [ -n "$DRY_RUN" ]; then
+        SUMMARY="orphan-sweep: dry-run: would reset $WOULD_RESET orphaned beads"
+    else
+        SUMMARY="orphan-sweep: reset $ORPHANED orphaned beads"
+    fi
     if [ "$UNVERIFIABLE" -gt 0 ]; then
         SUMMARY="$SUMMARY, skipped $UNVERIFIABLE unverifiable"
     fi
