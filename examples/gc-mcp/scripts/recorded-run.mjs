@@ -1,7 +1,6 @@
 // Drives every read tool through a real MCP client against a running gc-mcp.
 // Usage: node scripts/recorded-run.mjs http://127.0.0.1:47811/mcp
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 const c = new Client({ name: "recorded-run", version: "1" });
 await c.connect(new StreamableHTTPClientTransport(new URL(process.argv[2])));
 const calls = [

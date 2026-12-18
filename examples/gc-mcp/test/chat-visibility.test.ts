@@ -2,8 +2,7 @@
 // structuredContent alone, so "use the send handle" pointed at nothing, read_session returned "N passages" with no passages, and read_more
 // could only reach the newest reply. These tests hold the wire to what a text-only client can actually read.
 import { describe, it, expect } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { GcClient } from "../src/gc-client.js";
 import { createMcpServer } from "../src/server.js";
 import { buildTools, type Deps } from "../src/tools.js";

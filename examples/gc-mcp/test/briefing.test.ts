@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { GcClient, GcError } from "../src/gc-client.js";
 import { createMcpServer } from "../src/server.js";
 import { buildTools, type Deps } from "../src/tools.js";
