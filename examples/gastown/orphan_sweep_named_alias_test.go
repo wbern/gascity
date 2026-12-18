@@ -5,7 +5,6 @@ package gastown_test
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -178,8 +177,10 @@ func runNamedAliasSweep(t *testing.T, rig []orphanSweepGateRow, extraEnv map[str
 	for k, v := range extraEnv {
 		env[k] = v
 	}
-	cmd := exec.Command(coreScriptPath("orphan-sweep.sh"), args...)
-	cmd.Env = mergeTestEnv(env)
+	// scriptCmd is the package's one counted subprocess helper; the sweep's
+	// flags ride on its argv.
+	cmd := scriptCmd("", coreScriptPath("orphan-sweep.sh"), env)
+	cmd.Args = append(cmd.Args, args...)
 	out, err := cmd.CombinedOutput()
 	logData, readErr := os.ReadFile(gcLog)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
