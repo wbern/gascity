@@ -1062,8 +1062,17 @@ func firstReplaceKey(keys []string) string {
 // controller (CONTRACT v5.9 D8 7(e)). When the city's lane host executes
 // message, it proposes a lane notice instead (proposeExtmsgNotice).
 func (s *Server) sendBackgroundMessageToSession(ctx context.Context, store beads.SessionStore, id, message string) error {
+	return s.sendBackgroundNotice(ctx, store, id, extmsgNoticePrincipal, "", message)
+}
+
+// sendBackgroundNotice is sendBackgroundMessageToSession for any notice
+// producer: under lane authority for message it proposes a lane notice from
+// principal with causation (proposeLaneNotice); otherwise it nudges the
+// session through the worker boundary, leaving a stopped session's start to
+// the controller.
+func (s *Server) sendBackgroundNotice(ctx context.Context, store beads.SessionStore, id, principal, causation, message string) error {
 	if s.laneExecutes(opjournal.KindMessage) {
-		return s.proposeExtmsgNotice(id, message)
+		return s.proposeLaneNotice(id, principal, causation, message)
 	}
 	handle, err := s.workerHandleForSession(store, id)
 	if err != nil {

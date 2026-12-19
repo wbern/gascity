@@ -63,7 +63,17 @@ type MailSendInput struct {
 		To      string `json:"to" doc:"Recipient name." minLength:"1"`
 		Subject string `json:"subject" doc:"Message subject." minLength:"1"`
 		Body    string `json:"body,omitempty" doc:"Message body."`
+		Notify  bool   `json:"notify,omitempty" doc:"Request a recipient turn after the mail lands, waking a managed session that is not running, like gc mail send --notify. The recipient is told it has mail from the sender, at its next safe boundary; reading or archiving the message withdraws a notice not yet delivered. Ignored for the human recipient. Without it the recipient sees the mail when it next checks its inbox."`
 	}
+}
+
+// MailSendResult is the response body for POST /v0/city/{cityName}/mail: the
+// sent message and, when the request asked for notify, its outcome. A failed
+// notify does not fail the send, since the message is already stored.
+type MailSendResult struct {
+	mail.Message
+	Notified    bool   `json:"notified,omitempty" doc:"True when notify was requested and the recipient's notice was delivered, queued or proposed."`
+	NotifyError string `json:"notify_error,omitempty" doc:"Why a requested notify did not reach the recipient; empty when it did or was not requested. The mail itself was sent."`
 }
 
 // MailReadInput is the Huma input for POST /v0/city/{cityName}/mail/{id}/read.

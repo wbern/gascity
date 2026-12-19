@@ -7,7 +7,7 @@ import {WriteGate} from '../src/writes.js';
 import {buildTools} from '../src/tools.js';
 const spec=JSON.parse(fs.readFileSync(new URL('../../../internal/api/openapi.json',import.meta.url),'utf8'));
 const cases=[['mail_send','mail_send','city',{to:'crm/steve',subject:'Hi',body:'Hello'},'/mail'],['mail_reply','mail_reply','m1',{body:'Yes'},'/mail/m1/reply'],['mail_mark_read','mail_mark_read','m1',{},'/mail/m1/read'],['bead_create','bead_create','city',{title:'A task',rig:'gas-city-wbern'},'/beads'],['bead_sling','bead_sling','city',{target:'worker',bead:'b1',rig:'gas-city-wbern'},'/sling']] as const;
-function setup(cfg:any={}){const posts:any[]=[],audit:any[]=[];const gc=new GcClient({baseUrl:'http://127.0.0.1:1',city:'c',fetchImpl:(async(u:string,o:RequestInit)=>{expect(o.method).toBe('POST');posts.push({path:new URL(u).pathname,body:JSON.parse(String(o.body)),headers:o.headers});return new Response(JSON.stringify({id:'created-1',status:'accepted'}));})as typeof fetch});const gate=new WriteGate(gc,{enabled:true,...cfg},e=>audit.push(e));const deps={gc,writes:gate,mailAgent:'human',now:()=>new Date()};const who={client:'owner',scopes:['gc:read','gc:write']};return{posts,audit,gc,gate,deps,who};}
+function setup(cfg:any={},reply:any={id:'created-1',status:'accepted'}){const posts:any[]=[],audit:any[]=[];const gc=new GcClient({baseUrl:'http://127.0.0.1:1',city:'c',fetchImpl:(async(u:string,o:RequestInit)=>{expect(o.method).toBe('POST');posts.push({path:new URL(u).pathname,body:JSON.parse(String(o.body)),headers:o.headers});return new Response(JSON.stringify(reply));})as typeof fetch});const gate=new WriteGate(gc,{enabled:true,...cfg},e=>audit.push(e));const deps={gc,writes:gate,mailAgent:'human',now:()=>new Date()};const who={client:'owner',scopes:['gc:read','gc:write']};return{posts,audit,gc,gate,deps,who};}
 describe('approved domain writes',()=>{
  it('binds every new mutation to its OpenAPI operation and sends only the approved path/body',async()=>{
   for(const[name,op,id,body,route]of cases){const s=setup();const t=buildTools(s.deps,s.who).find(t=>t.name===name)!;expect(t.isWrite).toBe(true);const r=await t.handler({id,...body});expect(r.structured.sent,name).toBe(true);expect(s.posts).toHaveLength(1);expect(s.posts[0].path).toBe('/v0/city/c'+route);expect(s.posts[0].headers['x-gc-request']).toBeTruthy();if(op==='mail_send'||op==='mail_reply')expect(s.posts[0].body.from).toBe('human');const def=(WRITE_OPS as any)[op];const template='/v0/city/{cityName}'+def.path;expect(spec.paths[template].post.operationId).toBe(def.operationId);expect(s.audit.at(-1)).toMatchObject({kind:'write',ok:true});}
@@ -44,5 +44,26 @@ describe('approved domain writes',()=>{
   const s=setup({perMinute:1});const t=buildTools(s.deps,s.who).find(t=>t.name==='mail_send')!;const a={to:'crm/steve',subject:'Hello',body:'Hi'};
   const r=await Promise.all([t.handler(a),t.handler(a)]);expect(r.every(x=>x.structured.sent)).toBe(true);expect(s.posts).toHaveLength(1);
   const next=await t.handler({...a,subject:'Different'});expect(next.structured.reason).toBe('rate_limited');expect(s.posts).toHaveLength(1);
+ });
+});
+describe('mail_send urgent',()=>{
+ const tool=(s:ReturnType<typeof setup>)=>buildTools(s.deps,s.who).find(t=>t.name==='mail_send')!;
+ it('maps urgent to the API notify field and never posts urgent itself',async()=>{
+  const s=setup({},{id:'m1',to:'crm/steve',notified:true});const r=await tool(s).handler({to:'crm/steve',subject:'Now',urgent:true});
+  expect(r.structured.sent).toBe(true);expect(s.posts[0].body.notify).toBe(true);expect('urgent' in s.posts[0].body).toBe(false);
+  expect(r.structured.response).toMatchObject({id:'m1',notified:true});expect(r.text).toMatch(/notified/i);
+ });
+ it('sends plain mail without notify unless urgent is true',async()=>{
+  for(const extra of [{},{urgent:false}]){const s=setup();await tool(s).handler({to:'crm/steve',subject:'Later',...extra});
+   expect('notify' in s.posts[0].body).toBe(false);expect('urgent' in s.posts[0].body).toBe(false);}
+ });
+ it('reports a notify that failed after the mail was sent',async()=>{
+  const s=setup({},{id:'m2',notify_error:'the recipient has no session to notify'});
+  const r=await tool(s).handler({to:'crm/steve',subject:'Now',urgent:true});
+  expect(r.structured.sent).toBe(true);expect(r.structured.response).toMatchObject({id:'m2',notify_error:'the recipient has no session to notify'});expect((r.structured.response as any).notified).toBeUndefined();
+  expect(r.text).toMatch(/sent/i);expect(r.text).toMatch(/could not notify/i);
+ });
+ it('offers urgent in the tool input and says when to use it',()=>{
+  const s=setup();const t=tool(s) as any;expect(Object.keys(t.inputShape??{})).toContain('urgent');expect(String(t.description)).toMatch(/urgent/i);
  });
 });

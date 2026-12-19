@@ -1906,6 +1906,14 @@ func (s *Server) proposeInitialMessage(id, message string) error {
 // notice from gc:extmsg, delivered at the session's boundary, waking it if
 // needed, under a minted key (the notice path carries no message id).
 func (s *Server) proposeExtmsgNotice(id, message string) error {
+	return s.proposeLaneNotice(id, extmsgNoticePrincipal, "", message)
+}
+
+// proposeLaneNotice is a background notice under lane authority: a lane
+// notice from principal, delivered at the session's boundary, waking it if
+// needed, under a minted key, with causation naming what caused it ("" when
+// nothing addressable did).
+func (s *Server) proposeLaneNotice(id, principal, causation, message string) error {
 	st, err := s.conversationOpStore()
 	if err != nil {
 		return err
@@ -1920,7 +1928,8 @@ func (s *Server) proposeExtmsgNotice(id, message string) error {
 		Executor:     opjournal.ExecutorLane,
 		ClientKey:    key,
 		MintedKey:    true,
-		Producer:     opjournal.Producer{Principal: extmsgNoticePrincipal, Actor: opjournal.ActorBackground},
+		Producer:     opjournal.Producer{Principal: principal, Actor: opjournal.ActorBackground},
+		Causation:    causation,
 		Payload:      message,
 		Policy:       opjournal.Policy{Message: opjournal.MessagePolicy{Role: opjournal.RoleNotice, When: opjournal.WhenBoundary, Wake: opjournal.WakeIfNeeded}},
 	})

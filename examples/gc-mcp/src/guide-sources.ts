@@ -28,7 +28,7 @@ export const GUIDE_SOURCES = {
   "mcp": {
     "repository": "wbern/gascity",
     "path": "examples/gc-mcp/README.md",
-    "sha256": "703c46f52b38d49b9a7abd0251a7d787be4c00703daf0b30bbddf602151292ff"
+    "sha256": "eecdd582ee09a0cb499f9a0b3a2d9a17868444c5180f7a2a1a9ce5ed8636f7f9"
   },
   "reply": {
     "repository": "wbern/gascity",
@@ -38,6 +38,6 @@ export const GUIDE_SOURCES = {
   "agents": {
     "repository": "wbern/gascity",
     "path": "internal/api/openapi.json",
-    "sha256": "7f3a27a29c15489fe27bb933f071bb1b44c7f5fdef800bc9bf02b7fee0a89732"
+    "sha256": "2e5f4dc3836c106c56013141bd3c0bb344770da132f66c722c368d8445cde0b8"
   }
 } as const;

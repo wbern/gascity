@@ -4489,11 +4489,33 @@ export interface components {
             body?: string;
             /** @description Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from). */
             from?: string;
+            /** @description Request a recipient turn after the mail lands, waking a managed session that is not running, like gc mail send --notify. The recipient is told it has mail from the sender, at its next safe boundary; reading or archiving the message withdraws a notice not yet delivered. Ignored for the human recipient. Without it the recipient sees the mail when it next checks its inbox. */
+            notify?: boolean;
             /** @description Rig name. */
             rig?: string;
             /** @description Message subject. */
             subject: string;
             /** @description Recipient name. */
+            to: string;
+        };
+        MailSendResult: {
+            body: string;
+            cc?: string[] | null;
+            /** Format: date-time */
+            created_at: string;
+            from: string;
+            id: string;
+            /** @description True when notify was requested and the recipient's notice was delivered, queued or proposed. */
+            notified?: boolean;
+            /** @description Why a requested notify did not reach the recipient; empty when it did or was not requested. The mail itself was sent. */
+            notify_error?: string;
+            /** Format: int64 */
+            priority?: number;
+            read: boolean;
+            reply_to?: string;
+            rig?: string;
+            subject: string;
+            thread_id?: string;
             to: string;
         };
         MaintenanceRunBody: {
@@ -20880,7 +20902,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Message"];
+                    "application/json": components["schemas"]["MailSendResult"];
                 };
             };
             /** @description Bad Request */

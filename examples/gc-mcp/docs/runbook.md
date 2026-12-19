@@ -313,6 +313,7 @@ Four switches, each ON when unset; `0` restores that tool exactly as before (arg
 | `GC_MCP_WAIT_DEFAULT_10S` | `1` | `wait_for_reply` without `max_seconds` waits 10 s; `0` = 15 s. The cap stays 20 s |
 | `GC_MCP_REPLY_WORDS` | `1` | `send_to_session` takes `reply_words` (5 to 500): one appended line asking the agent to answer in at most that many words; a request, nothing is cut |
 | `GC_MCP_ANYTHING_BACK` | `1` | `latest_reply` and `wait_for_reply` take `cursor`; with no `session` and no `handle` they answer over all open sends in the caller's scope (the owner's static Claude and ChatGPT clients share one; each registered client is its own). No open sends: the old answer |
+| `GC_MCP_URGENT_MAIL` | `1` | `mail_send` takes `urgent`, posted as the API's `notify`: the recipient is asked to take a turn now, waking a managed session if needed (`gc mail send --notify`). `0` = `mail_send` exactly as before |
 Not verified: how ChatGPT voice mode treats tool latency and the acknowledgement; whether the transcript's assistant turns arrive in the shape the tests model; the 1.5 s poll interval against a busy supervisor.
 
 ### Spoken-TOTP step-up (optional, OFF by default)

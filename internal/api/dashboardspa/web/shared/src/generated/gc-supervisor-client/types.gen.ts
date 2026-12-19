@@ -2461,6 +2461,10 @@ export type MailSendInputBody = {
      */
     from?: string;
     /**
+     * Request a recipient turn after the mail lands, waking a managed session that is not running, like gc mail send --notify. The recipient is told it has mail from the sender, at its next safe boundary; reading or archiving the message withdraws a notice not yet delivered. Ignored for the human recipient. Without it the recipient sees the mail when it next checks its inbox.
+     */
+    notify?: boolean;
+    /**
      * Rig name.
      */
     rig?: string;
@@ -2471,6 +2475,29 @@ export type MailSendInputBody = {
     /**
      * Recipient name.
      */
+    to: string;
+};
+
+export type MailSendResult = {
+    body: string;
+    cc?: Array<string> | null;
+    created_at: string;
+    from: string;
+    id: string;
+    /**
+     * True when notify was requested and the recipient's notice was delivered, queued or proposed.
+     */
+    notified?: boolean;
+    /**
+     * Why a requested notify did not reach the recipient; empty when it did or was not requested. The mail itself was sent.
+     */
+    notify_error?: string;
+    priority?: number;
+    read: boolean;
+    reply_to?: string;
+    rig?: string;
+    subject: string;
+    thread_id?: string;
     to: string;
 };
 
@@ -17580,7 +17607,7 @@ export type SendMailResponses = {
     /**
      * Created
      */
-    201: Message;
+    201: MailSendResult;
 };
 
 export type SendMailResponse = SendMailResponses[keyof SendMailResponses];
