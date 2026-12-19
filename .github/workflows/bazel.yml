@@ -345,6 +345,19 @@ jobs:
           # `gc init` no longer clones gascity-packs (#7005), and no
           # integration_packages target needs the network.
           lanes="$unit,$acceptance,$packages,$smoke"
+          # Mode local (a fork repository's own CI, or an rbe=off dispatch)
+          # executes every test on one hosted runner with no cache: 4 vCPU
+          # and 16 GB for a fork. //... there ran past the lane's 90-minute
+          # timeout (gci-nrxp37, wbern/gascity#332 run 2: 16:09-17:39 and
+          # cancelled), so //cmd/gc:gc_test, the long pole, gets its own lane
+          # and runner. The pattern file keeps //...'s manual-tag skipping and
+          # carries the negative pattern (the test step appends flags after
+          # the cmd, so a `--` target separator would swallow them).
+          if [ "$MODE" = local ]; then
+            unit='{"lane":"unit","cmd":"test --config=ci --keep_going --target_pattern_file=.github/bazel/unit-local.targets'"$fresh"'"}'
+            unitgc='{"lane":"unit-gc","cmd":"test --config=ci --keep_going //cmd/gc:gc_test'"$fresh"'"}'
+            lanes="$unit,$unitgc,$acceptance,$packages,$smoke"
+          fi
           # Dispatches and the nightly schedule only (rbe-ci-cost-latency-
           # study.md recommendation 5): evidence-only until G3, so paying its
           # wall time on every push to main bought nothing; bazel-nightly.yml
@@ -1279,6 +1292,7 @@ jobs:
           go run ./scripts/bazel-bep-summary.go --context "$context/$MODE" --allow-missing \
             --json-out "$dir/summary.json" \
             unit="$dir/bazel-bep-unit-$ATTEMPT/bazel-bep.json" \
+            unit-gc="$dir/bazel-bep-unit-gc-$ATTEMPT/bazel-bep.json" \
             acceptance="$dir/bazel-bep-acceptance-$ATTEMPT/bazel-bep.json" \
             integration-packages="$dir/bazel-bep-integration-packages-$ATTEMPT/bazel-bep.json" \
             integration-smoke="$dir/bazel-bep-integration-smoke-$ATTEMPT/bazel-bep.json" \
@@ -1296,6 +1310,7 @@ jobs:
           dir="$RUNNER_TEMP/bazel-bep"
           go run ./scripts/shard-budget.go \
             "$dir/bazel-bep-unit-${{ github.run_attempt }}/bazel-bep.json" \
+            "$dir/bazel-bep-unit-gc-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-acceptance-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-integration-packages-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-integration-smoke-${{ github.run_attempt }}/bazel-bep.json" \
