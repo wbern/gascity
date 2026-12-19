@@ -13435,7 +13435,16 @@
             "description": "Producing provider identifier (claude, codex, gemini, opencode, etc.).",
             "type": "string"
           },
+          "provider_session_id": {
+            "description": "The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.",
+            "type": "string"
+          },
           "template": {
+            "type": "string"
+          },
+          "transcript_last_entry_at": {
+            "description": "When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.",
+            "format": "date-time",
             "type": "string"
           },
           "turns": {
@@ -13511,7 +13520,16 @@
             "description": "Producing provider identifier (claude, codex, gemini, opencode, etc.). Consumers use this to dispatch per-provider frame parsing.",
             "type": "string"
           },
+          "provider_session_id": {
+            "description": "The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.",
+            "type": "string"
+          },
           "template": {
+            "type": "string"
+          },
+          "transcript_last_entry_at": {
+            "description": "When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.",
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -13552,6 +13570,10 @@
             "description": "Producing provider identifier (claude, codex, gemini, opencode, etc.).",
             "type": "string"
           },
+          "provider_session_id": {
+            "description": "The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.",
+            "type": "string"
+          },
           "schema_version": {
             "const": "session.structured.v1",
             "description": "Structured session transcript schema version.",
@@ -13565,6 +13587,11 @@
             "type": "array"
           },
           "template": {
+            "type": "string"
+          },
+          "transcript_last_entry_at": {
+            "description": "When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.",
+            "format": "date-time",
             "type": "string"
           }
         },

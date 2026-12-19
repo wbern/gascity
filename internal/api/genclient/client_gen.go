@@ -6996,7 +6996,13 @@ type SessionTranscriptConversationResponse struct {
 
 	// Provider Producing provider identifier (claude, codex, gemini, opencode, etc.).
 	Provider string `json:"provider"`
-	Template string `json:"template"`
+
+	// ProviderSessionId The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+	ProviderSessionId *string `json:"provider_session_id,omitempty"`
+	Template          string  `json:"template"`
+
+	// TranscriptLastEntryAt When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+	TranscriptLastEntryAt *time.Time `json:"transcript_last_entry_at,omitempty"`
 
 	// Turns Conversation/text transcript turns.
 	Turns *[]OutputTurn `json:"turns,omitempty"`
@@ -7022,7 +7028,13 @@ type SessionTranscriptRawResponse struct {
 
 	// Provider Producing provider identifier (claude, codex, gemini, opencode, etc.). Consumers use this to dispatch per-provider frame parsing.
 	Provider string `json:"provider"`
-	Template string `json:"template"`
+
+	// ProviderSessionId The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+	ProviderSessionId *string `json:"provider_session_id,omitempty"`
+	Template          string  `json:"template"`
+
+	// TranscriptLastEntryAt When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+	TranscriptLastEntryAt *time.Time `json:"transcript_last_entry_at,omitempty"`
 }
 
 // SessionTranscriptRawResponseFormat Raw provider-native transcript format.
@@ -7042,12 +7054,18 @@ type SessionTranscriptStructuredResponse struct {
 	// Provider Producing provider identifier (claude, codex, gemini, opencode, etc.).
 	Provider string `json:"provider"`
 
+	// ProviderSessionId The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+	ProviderSessionId *string `json:"provider_session_id,omitempty"`
+
 	// SchemaVersion Structured session transcript schema version.
 	SchemaVersion string `json:"schema_version"`
 
 	// StructuredMessages Provider-normalized structured messages.
 	StructuredMessages []SessionStructuredMessage `json:"structured_messages"`
 	Template           string                     `json:"template"`
+
+	// TranscriptLastEntryAt When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+	TranscriptLastEntryAt *time.Time `json:"transcript_last_entry_at,omitempty"`
 }
 
 // SessionTurn defines model for SessionTurn.

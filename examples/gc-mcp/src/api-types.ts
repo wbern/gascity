@@ -7070,7 +7070,14 @@ export interface components {
             pagination?: components["schemas"]["PaginationInfo"];
             /** @description Producing provider identifier (claude, codex, gemini, opencode, etc.). */
             provider: string;
+            /** @description The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key. */
+            provider_session_id?: string;
             template: string;
+            /**
+             * Format: date-time
+             * @description When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+             */
+            transcript_last_entry_at?: string;
             /** @description Conversation/text transcript turns. */
             turns?: components["schemas"]["OutputTurn"][] | null;
         };
@@ -7091,7 +7098,14 @@ export interface components {
             pagination?: components["schemas"]["PaginationInfo"];
             /** @description Producing provider identifier (claude, codex, gemini, opencode, etc.). Consumers use this to dispatch per-provider frame parsing. */
             provider: string;
+            /** @description The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key. */
+            provider_session_id?: string;
             template: string;
+            /**
+             * Format: date-time
+             * @description When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+             */
+            transcript_last_entry_at?: string;
         };
         /**
          * Structured session transcript response
@@ -7114,6 +7128,8 @@ export interface components {
             pagination?: components["schemas"]["PaginationInfo"];
             /** @description Producing provider identifier (claude, codex, gemini, opencode, etc.). */
             provider: string;
+            /** @description The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key. */
+            provider_session_id?: string;
             /**
              * @description Structured session transcript schema version.
              * @constant
@@ -7122,6 +7138,11 @@ export interface components {
             /** @description Provider-normalized structured messages. */
             structured_messages: components["schemas"]["SessionStructuredMessage"][];
             template: string;
+            /**
+             * Format: date-time
+             * @description When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+             */
+            transcript_last_entry_at?: string;
         };
         SessionTurn: {
             /**
