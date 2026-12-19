@@ -266,16 +266,17 @@ var multiLaneCommands = map[string]string{
 	"integration-packages": "test --config=ci --config=integration-packages --keep_going //test:integration_packages",
 	"integration-smoke":    "test --config=ci --config=integration --keep_going //test/integration:integration_smoke_test",
 	"split-strict":         "test --config=ci --keep_going //cmd/gc:gc_split_strict_test //internal/api:api_split_strict_test",
-	"unit-gc":              "test --config=ci --keep_going //cmd/gc:gc_test",
+	"unit-gc":              "test --config=ci --keep_going //cmd/gc/...",
 }
 
 // multiLaneUnitLocalTargets: mode local's unit lane reads its patterns from
-// this file (//... minus //cmd/gc:gc_test, which runs in lane unit-gc).
+// this file (//... minus //cmd/gc/..., which runs in lane unit-gc).
 const multiLaneUnitLocalTargets = ".github/bazel/unit-local.targets"
 
 // multiLaneCommandFor is a lane's cmd in a mode. Mode local (one hosted
-// runner, no cache) splits //cmd/gc:gc_test out of unit into unit-gc
-// (gci-nrxp37: //... ran past the 90-minute lane timeout there).
+// runner, no cache) splits //cmd/gc/... out of unit into unit-gc
+// (gci-nrxp37, gci-sn3kwr: //... ran past the 90-minute lane timeout there;
+// the gc_sim_* variants wrap :gc_test, so the whole package moves together).
 func multiLaneCommandFor(name, mode string) string {
 	if mode == "local" && name == "unit" {
 		return "test --config=ci --keep_going --target_pattern_file=" + multiLaneUnitLocalTargets
@@ -455,7 +456,7 @@ func wantMultiLanesPaths(event, mode, splitPaths string) []string {
 	// (fork-ro: no network) included: gc init no longer clones gascity-packs
 	// (#7005), and no integration_packages target needs the network.
 	lanes := []string{"unit", "acceptance", "integration-packages", "integration-smoke"}
-	// Mode local runs //cmd/gc:gc_test in its own lane (gci-nrxp37).
+	// Mode local runs //cmd/gc/... in its own lane (gci-nrxp37, gci-sn3kwr).
 	if mode == "local" {
 		lanes = []string{"unit", "unit-gc", "acceptance", "integration-packages", "integration-smoke"}
 	}
@@ -2046,14 +2047,14 @@ func TestBazelSplitStrictLaneGates(t *testing.T) {
 }
 
 // TestBazelUnitLocalTargetsSplitGCTest: mode local's unit pattern file is
-// exactly //... minus //cmd/gc:gc_test, so unit and unit-gc together test
+// exactly //... minus //cmd/gc/..., so unit and unit-gc together test
 // what unit alone tests in every other mode, and nothing twice.
 func TestBazelUnitLocalTargetsSplitGCTest(t *testing.T) {
 	got := strings.Fields(readFile(t, repoRoot(t), multiLaneUnitLocalTargets))
-	if want := []string{"//...", "-//cmd/gc:gc_test"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"//...", "-//cmd/gc/..."}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%s patterns %v, want %v", multiLaneUnitLocalTargets, got, want)
 	}
-	if !strings.HasSuffix(multiLaneCommands["unit-gc"], " //cmd/gc:gc_test") {
-		t.Errorf("unit-gc cmd %q must test exactly //cmd/gc:gc_test", multiLaneCommands["unit-gc"])
+	if !strings.HasSuffix(multiLaneCommands["unit-gc"], " //cmd/gc/...") {
+		t.Errorf("unit-gc cmd %q must test exactly //cmd/gc/...", multiLaneCommands["unit-gc"])
 	}
 }
