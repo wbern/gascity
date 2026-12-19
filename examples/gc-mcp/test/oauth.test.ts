@@ -108,7 +108,7 @@ describe("authorization-code + PKCE flow", () => {
     const tok = (await (await s.token(s.getCode(c), verifier)).json()) as { access_token: string };
     const client = new Client({ name: "t", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${s.base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tok.access_token}` } } }));
-    expect((await client.listTools()).tools).toHaveLength(18);   // Includes faithful transcript reader and task_status; no write tool without gc:write
+    expect((await client.listTools()).tools).toHaveLength(21);   // Includes faithful transcript reader, task_status and the catalog tools; no write tool without gc:write
     const orientation=await client.callTool({name:'city_guide',arguments:{topic:'overview'}});
     expect(orientation.structuredContent).toMatchObject({origin:'curated_operating_guide',topic:'overview'});
     expect(Buffer.byteLength(JSON.stringify(orientation.structuredContent))).toBeLessThanOrEqual(4096);
@@ -260,7 +260,7 @@ describe("MCP endpoint under a path prefix (issuer stays at the host root)", () 
     const tok = await s.login();
     const client = new Client({ name: "t", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(s.res), { requestInit: { headers: { authorization: `Bearer ${tok.access_token}` } } }));
-    expect((await client.listTools()).tools).toHaveLength(18);   // Includes faithful transcript reader and task_status; no write tool without gc:write
+    expect((await client.listTools()).tools).toHaveLength(21);   // Includes faithful transcript reader, task_status and the catalog tools; no write tool without gc:write
     await client.close();
     expect((await fetch(`${s.base}/mcp`, { method: "POST", headers: { ...TEXT, authorization: `Bearer ${tok.access_token}` }, body: "{}" })).status).toBe(404);
   });
@@ -329,7 +329,7 @@ describe("issuer AND resource under one path prefix (final naming: https://host/
     const tok = await s.login();
     const client = new Client({ name: "t", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(s.res), { requestInit: { headers: { authorization: `Bearer ${tok.access_token}` } } }));
-    expect((await client.listTools()).tools).toHaveLength(18);   // Includes faithful transcript reader and task_status; no write tool without gc:write
+    expect((await client.listTools()).tools).toHaveLength(21);   // Includes faithful transcript reader, task_status and the catalog tools; no write tool without gc:write
     await client.close();
   });
 

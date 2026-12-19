@@ -7,7 +7,7 @@ loopback Gas City supervisor API, protected by OAuth 2.1. Built on MCP TypeScrip
 endpoint: `initialize` (protocol 2025-11-25 and earlier; ChatGPT, Codex, older clients) and `server/discover` with the per-request
 `_meta` envelope (2026-07-28; claude.ai). The OAuth authorization server is the SDK's v1 code, now in `@modelcontextprotocol/server-legacy`. Tools: `city_status`,
 `list_sessions`, `peek_session`, `mail_inbox`, `ready_work`, `bead_show`,
-`whats_new`, `read_session` — all `readOnlyHint`, spoken-length answers plus structuredContent,
+`whats_new`, `read_session`, `list_skills`, `read_skill`, `agent_info` — all `readOnlyHint`, spoken-length answers plus structuredContent,
 every string passed through `src/redact.ts`.
 Optional writes (OFF by default): `GC_MCP_WRITES_ENABLED=1` adds seven WRITE tools (session input, mail send/reply/mark-read, bead creation and routing), behind the separate
 scope `gc:write` (see "Write control" below). Without it the server is read-only exactly as before.
@@ -134,6 +134,22 @@ kept in `<state dir>/tasks.json` (private, like reply state). `task_status` repo
 Env uses `GC_MCP_*` names on purpose: agent sessions export `GC_CITY` as a path.
 Security model, residual risks, hostname decision and phone setup: `docs/runbook.md`. Samples: `docs/oauth-demo.txt`, `docs/discovery-e2e.txt` (path-prefixed OAuth discovery through a real nginx),
 `docs/recorded-run.txt` (scrubbed).
+
+### Skills catalog (`GC_MCP_CATALOG`, on by default)
+
+`list_skills(agent?)` answers "which skills exist?" and "which skills does builder get?": a spoken count naming a few, and in structuredContent
+every row as the city resolves it (`name`, `description`, `origin`, `scope` of `city`, `rig:<rig>` or `agent:<qualified name>`, `agents` that
+receive it) with the catalog's `total`, `partial` and `partial_errors`. `read_skill(name, scope?, file?)` reads a skill's SKILL.md, or another
+file of its directory, as untrusted text: redacted, labelled, with `files`, `truncated` (the file is longer than 64 KiB and only its start is
+read) and `files_truncated`. Voice (the default) gives spoken pages of the cleaned text; `mode: "chat"` and `max_chars` give pages of the text as
+written after secret redaction, markdown kept, that join back to it exactly. Each page carries `continue_read` (the next `offset` plus a
+`content_id`, so a file that changed between pages is said, never spliced). A name in several scopes is answered with the list of its scopes; a
+missing skill or file, a file that is not text and a path outside the skill each get their own sentence. `agent_info(name)` answers "tell me about
+builder": description, provider and model, state, the work it holds (by title), its skills and `prompt_template`. Agent names resolve like session
+names (exact, then a unique part). The read lists apply to agents as to sessions (matched against the qualified name): a protected agent is refused,
+its private skills are refused, and in `list_skills` its name and private skills are left out and counted (`hidden_agents`, `hidden_skills`), never
+silently. `GC_MCP_CATALOG=0` lists none of the three, so tools/list is exactly as before. `gc_api_read` does not admit the skills routes: these
+three tools are their interface.
 
 ### Transparent reads (audit Batch 2)
 

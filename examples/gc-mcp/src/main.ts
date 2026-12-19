@@ -152,6 +152,10 @@ let voiceReplyBudget: boolean, sendWait: boolean, voiceLine: boolean;
 try { voiceReplyBudget = flag("GC_MCP_VOICE_REPLY_BUDGET", true); sendWait = flag("GC_MCP_SEND_WAIT", true); voiceLine = flag("GC_MCP_VOICE_LINE", true); }
 catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: voice reply budget ${voiceReplyBudget ? "ON" : "off"}, send wait ${sendWait ? "ON" : "off"}, voice line ${voiceLine ? "ON" : "off"}`);
+// gcw-62llz, ON unless set to 0 (0 = tools/list exactly as before): list_skills, read_skill and agent_info.
+let catalog: boolean;
+try { catalog = flag("GC_MCP_CATALOG", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: catalog ${catalog ? "ON" : "off"}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -178,6 +182,7 @@ const { app } = createApp({
     voiceReplyBudget,
     sendWait,
     voiceLine,
+    catalog,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,

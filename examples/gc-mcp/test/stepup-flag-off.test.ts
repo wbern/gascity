@@ -9,14 +9,20 @@
 // Re-recorded for gcw-lads7: a described cursor argument on latest_reply and wait_for_reply, and latest_reply's "Say a name. Left out: news from all open sends (...), else their own session."; with GC_MCP_ANYTHING_BACK=0 the lists hash to the previous digests (test below).
 // Re-recorded for gcw-5vp0x: described notify and dedup arguments on mail_send, a described notify argument on mail_reply, and one sentence on each tool pointing to them; with GC_MCP_MAIL_NOTIFY=0 the lists hash to the previous digests (test below).
 // Re-recorded for gcw-ijh0a: described wait and voice arguments on send_to_session (wait_for_reply's voice reply budget changes no listing); with GC_MCP_VOICE_REPLY_BUDGET=0, GC_MCP_SEND_WAIT=0 and GC_MCP_VOICE_LINE=0 the lists hash to the previous digests (test below).
+// Re-recorded for gcw-62llz (skills catalog): three added read tools, list_skills, read_skill and agent_info; with GC_MCP_CATALOG=0 the lists hash to the previous digests (test below).
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
 const BASELINE = {
-  writesOffRead: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
-  writesOnRead: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
-  writesOnWrite: "03ef246b8bb928ac60e185e84cfb2b19f410ce6b76ac22eb4aad867078b2ed37",
-  writesOnWriteChatgpt: "03ef246b8bb928ac60e185e84cfb2b19f410ce6b76ac22eb4aad867078b2ed37",
+  writesOffRead: "3d635d67cfb878baa44d4db3542d6161570e62e13cda059ad6e6876ff37ff1df",
+  writesOnRead: "3d635d67cfb878baa44d4db3542d6161570e62e13cda059ad6e6876ff37ff1df",
+  writesOnWrite: "fd3367b1214cbbc5c9bc2aa09edac95df8cacfc2967b8e58c91e7ac8819aea6f",
+  writesOnWriteChatgpt: "fd3367b1214cbbc5c9bc2aa09edac95df8cacfc2967b8e58c91e7ac8819aea6f",
+};
+// The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, byte for byte.
+const BEFORE_GCW_62LLZ = {
+  read: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
+  write: "03ef246b8bb928ac60e185e84cfb2b19f410ce6b76ac22eb4aad867078b2ed37",
 };
 // The lists before gcw-ijh0a: what its three switches set to 0 must still serve, byte for byte.
 const BEFORE_GCW_IJH0A = {
@@ -63,7 +69,7 @@ describe("step-up OFF (GC_MCP_STEPUP_TOTP unset): byte-for-byte what 41e57253e8 
     }
   });
   it("gcw-xbixf switches all off (chat reads, 10 s wait default, reply_words), and gcw-lads7's anything back: read and write tokens see the lists from before gcw-xbixf", async () => {
-    const off = { chatReads: false, waitDefault10s: false, replyWords: false, anythingBack: false, mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false };
+    const off = { chatReads: false, waitDefault10s: false, replyWords: false, anythingBack: false, mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false, catalog: false };
     s = await boot({ deps: off });
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_XBIXF.read);
     s.close();
@@ -73,25 +79,25 @@ describe("step-up OFF (GC_MCP_STEPUP_TOTP unset): byte-for-byte what 41e57253e8 
     expect(digestTools(await s.tools((await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_XBIXF.write);
   });
   it("gcw-lads7 switch off (anything back): read and write tokens see the lists from before gcw-lads7", async () => {
-    s = await boot({ deps: { anythingBack: false, mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false } });
+    s = await boot({ deps: { anythingBack: false, mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false, catalog: false } });
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_LADS7.read);
     s.close();
-    s = await boot({ writes: { enabled: true }, deps: { anythingBack: false, mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false } });
+    s = await boot({ writes: { enabled: true }, deps: { anythingBack: false, mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false, catalog: false } });
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read")).token.access_token))).toBe(BEFORE_GCW_LADS7.read);
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_LADS7.write);
     expect(digestTools(await s.tools((await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_LADS7.write);
   });
   it("gcw-5vp0x switch off (mail notify): read and write tokens see the lists from before gcw-5vp0x", async () => {
-    s = await boot({ deps: { mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false } });
+    s = await boot({ deps: { mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false, catalog: false } });
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_5VP0X.read);
     s.close();
-    s = await boot({ writes: { enabled: true }, deps: { mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false } });
+    s = await boot({ writes: { enabled: true }, deps: { mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false, catalog: false } });
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read")).token.access_token))).toBe(BEFORE_GCW_5VP0X.read);
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_5VP0X.write);
     expect(digestTools(await s.tools((await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_5VP0X.write);
   });
   it("gcw-ijh0a switches off (voice reply budget, send wait, voice line): read and write tokens see the lists from before gcw-ijh0a", async () => {
-    const off = { voiceReplyBudget: false, sendWait: false, voiceLine: false };
+    const off = { voiceReplyBudget: false, sendWait: false, voiceLine: false, catalog: false };
     s = await boot({ deps: off });
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_IJH0A.read);
     s.close();
@@ -99,6 +105,23 @@ describe("step-up OFF (GC_MCP_STEPUP_TOTP unset): byte-for-byte what 41e57253e8 
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read")).token.access_token))).toBe(BEFORE_GCW_IJH0A.read);
     expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_IJH0A.write);
     expect(digestTools(await s.tools((await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_IJH0A.write);
+  });
+  it("gcw-62llz switch off (catalog): read and write tokens see the lists from before gcw-62llz, and no catalog tool", async () => {
+    const off = { catalog: false };
+    s = await boot({ deps: off });
+    const t = await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    expect(digestTools(t)).toBe(BEFORE_GCW_62LLZ.read);
+    for (const n of ["list_skills", "read_skill", "agent_info"]) expect(t.map((x: any) => x.name)).not.toContain(n);
+    s.close();
+    s = await boot({ writes: { enabled: true }, deps: off });
+    expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read")).token.access_token))).toBe(BEFORE_GCW_62LLZ.read);
+    expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_62LLZ.write);
+    expect(digestTools(await s.tools((await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token))).toBe(BEFORE_GCW_62LLZ.write);
+  });
+  it("gcw-62llz switch on (the default): read tokens see the three catalog tools", async () => {
+    s = await boot();
+    const t = await s.tools((await s.login(CLAUDE, CB, "gc:read")).token.access_token);
+    for (const n of ["list_skills", "read_skill", "agent_info"]) expect(t.map((x: any) => x.name)).toContain(n);
   });
   it("writes on: a write is sent at once with no unlock, and audits exactly as before", async () => {
     s = await boot({ writes: { enabled: true } });

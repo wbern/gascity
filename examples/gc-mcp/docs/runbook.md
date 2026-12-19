@@ -317,6 +317,7 @@ Four switches, each ON when unset; `0` restores that tool exactly as before (arg
 | `GC_MCP_VOICE_REPLY_BUDGET` | `1` | `wait_for_reply` returns a `reply_words` send's final reply whole when it fits `clamp(reply_words*8, 280, 1200)` characters, saying to speak it as-is; longer replies, sends without `reply_words` and interim progress keep the spoken page |
 | `GC_MCP_SEND_WAIT` | `1` | `send_to_session` takes `wait` (1 to 20 s): send, then the same wait as `wait_for_reply` on the new handle in the same call; the send's result is under `send` |
 | `GC_MCP_VOICE_LINE` | `1` | `send_to_session` takes `voice`: appends one standard spoken-conversation line and `reply_words` 60 unless given |
+| `GC_MCP_CATALOG` | `1` | Lists `list_skills` (the skills catalog, or one agent's skills, with scope, origin and receiving agents), `read_skill` (a skill's SKILL.md or another of its files, in spoken or chat pages with `continue_read`) and `agent_info` (one agent's description, provider and model, state, held work, skills and prompt template). `0`: none of the three is listed, so tools/list is exactly as before |
 Not verified: how ChatGPT voice mode treats tool latency and the acknowledgement; whether the transcript's assistant turns arrive in the shape the tests model; the 1.5 s poll interval against a busy supervisor.
 
 ### Spoken-TOTP step-up (optional, OFF by default)

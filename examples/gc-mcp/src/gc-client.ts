@@ -3,7 +3,8 @@
 export type GcErrorKind = "not_found" | "too_large" | "timeout" | "unavailable" | "refused";
 export class GcError extends Error {
   readonly kind: GcErrorKind;
-  constructor(public status: number, message: string, kind?: GcErrorKind) {
+  /** The problem body's machine code (skill-not-found, ambiguous-reference, ...) when the API sent one: two 404s are told apart by it, never by the prose. */
+  constructor(public status: number, message: string, kind?: GcErrorKind, readonly code?: string) {
     super(message);
     this.kind = kind ?? (status === 404 ? "not_found" : status === 413 ? "too_large" : status === 0 || status >= 500 ? "unavailable" : "refused");
   }
@@ -107,9 +108,9 @@ export class GcClient {
         }
       }
       if (!res.ok) {
-        let detail = res.statusText;
-        try { detail = (JSON.parse(text) as { detail?: string }).detail ?? detail; } catch { /* keep */ }
-        throw new GcError(res.status, detail);
+        let detail = res.statusText, code: string | undefined;
+        try { const p = JSON.parse(text) as { detail?: string; code?: unknown }; detail = p.detail ?? detail; code = typeof p.code === "string" ? p.code : undefined; } catch { /* keep */ }
+        throw new GcError(res.status, detail, undefined, code);
       }
       return JSON.parse(text);
     } catch (e) {

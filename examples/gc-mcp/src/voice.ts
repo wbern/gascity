@@ -32,7 +32,10 @@ export const pageShape = {
 export const CHAT_READ_HINT = " Text chats: mode chat, max_chars.";   // tool descriptions stay <= 420 characters
 /** The chat page size asked for, or undefined for the default page. max_chars without a mode means chat; with mode voice it is not used. A direct call is clamped. */
 export function chatPageChars(d: Deps, a: { mode?: unknown; max_chars?: unknown }): number | undefined {
-  if (d.chatReads === false) return undefined;
+  return d.chatReads === false ? undefined : pageChars(a);
+}
+/** chatPageChars without the GC_MCP_CHAT_READS switch, for a tool that always takes mode and max_chars (read_skill). */
+export function pageChars(a: { mode?: unknown; max_chars?: unknown }): number | undefined {
   const mode = a.mode ?? (a.max_chars !== undefined ? "chat" : "voice");
   if (mode !== "chat") return undefined;
   const n = Math.floor(Number(a.max_chars ?? CHAT_PAGE_CHARS));
