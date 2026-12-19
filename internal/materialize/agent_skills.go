@@ -111,9 +111,10 @@ func AgentProviderFamily(agent *config.Agent, workspaceProvider string, provider
 // produced any entries, or when the agent is nil. A nil city catalog is
 // treated as empty.
 //
-// Agent-catalog load failures are written to warn (when non-nil) so a
-// permissions glitch on an agent's skills_dir is observable rather than
-// silently dropping agent-local skills.
+// Agent-catalog load failures are written to warn (when non-nil) as one
+// line, so a permissions glitch on an agent's skills_dir is observable
+// rather than silently dropping agent-local skills. The line names no
+// caller; callers that want their own context add it.
 func ResolveAgentSkills(city *CityCatalog, agent *config.Agent, workspaceProvider string, providers map[string]config.ProviderSpec, warn io.Writer) []SkillEntry {
 	if agent == nil {
 		return nil
@@ -129,7 +130,7 @@ func ResolveAgentSkills(city *CityCatalog, agent *config.Agent, workspaceProvide
 		switch {
 		case err != nil:
 			if warn != nil {
-				fmt.Fprintf(warn, "buildDesiredState: LoadAgentCatalog %q for agent %q: %v (agent-local skills will not contribute to fingerprints this tick)\n", //nolint:errcheck // best-effort stderr
+				fmt.Fprintf(warn, "LoadAgentCatalog %q for agent %q: %v (agent-local skills omitted)\n", //nolint:errcheck // best-effort warning
 					agent.SkillsDir, agent.QualifiedName(), err)
 			}
 		default:

@@ -83,6 +83,12 @@ type agentResponse struct {
 	Model         string `json:"model,omitempty"`
 	ContextPct    *int   `json:"context_pct,omitempty"`
 	ContextWindow *int   `json:"context_window,omitempty"`
+
+	// Skills and PromptTemplate are read from disk per request, so only
+	// the agent read carries them: the agent list is cached by config
+	// generation, which a SKILL.md edit does not change.
+	Skills         []string `json:"skills,omitempty" doc:"Names of the skills the agent receives, sorted, as GET /skills resolves them. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent receives none."`
+	PromptTemplate string   `json:"prompt_template,omitempty" doc:"The agent's prompt template, relative to the city root, or to the directory declaring the agent when the template is outside the city; never absolute. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent has none."`
 }
 
 // poolLimits is the configured concurrent-session range of an agent: the

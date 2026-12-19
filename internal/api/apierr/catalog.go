@@ -36,6 +36,14 @@ var (
 	ServiceNotFound = Register(ProblemType{Code: "service-not-found", Status: http.StatusNotFound, Title: "Service Not Found"})
 	PatchNotFound   = Register(ProblemType{Code: "patch-not-found", Status: http.StatusNotFound, Title: "Patch Not Found"})
 	PackNotFound    = Register(ProblemType{Code: "pack-not-found", Status: http.StatusNotFound, Title: "Pack Not Found"})
+	// SkillNotFound is a skill name that no catalog of the requested scope
+	// lists; SkillFileNotFound is a file the skill's directory does not hold
+	// (or hides: dotfiles are not served).
+	SkillNotFound     = Register(ProblemType{Code: "skill-not-found", Status: http.StatusNotFound, Title: "Skill Not Found"})
+	SkillFileNotFound = Register(ProblemType{Code: "skill-file-not-found", Status: http.StatusNotFound, Title: "Skill File Not Found"})
+	// SkillFileNotText refuses a skill file that is not UTF-8 text: the skill
+	// read serves text only.
+	SkillFileNotText = Register(ProblemType{Code: "skill-file-not-text", Status: http.StatusUnsupportedMediaType, Title: "Skill File Not Text"})
 
 	// Request validation.
 	InvalidRequest   = Register(ProblemType{Code: "invalid-request", Status: http.StatusBadRequest, Title: "Invalid Request"})
