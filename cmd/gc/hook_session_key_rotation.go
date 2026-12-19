@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"unicode"
+
+	"github.com/gastownhall/gascity/internal/session"
 )
 
 // hookRotateKeyEnv is set to "1" by a managed provider hook command whose
@@ -28,8 +30,8 @@ const maxHookProviderSessionIDLen = 200
 //
 // It writes only for the session the hook runs in (GC_SESSION_ID), only from
 // the incarnation that bead records (GC_INSTANCE_TOKEN equals its
-// instance_token, checked again just before the write), and only when the id
-// differs. It never fails the hook: a provider hook's stderr lands in the
+// instance_token), and only when the id differs, fenced on that incarnation
+// and the key it read (FactsHookSessionKey). It never fails the hook: a provider hook's stderr lands in the
 // agent's input box, so what it did or why it skipped is written only under
 // GC_DEBUG, as gc prime --hook does for its key capture.
 func reconcileHookSessionKey(input hookStdinInput, stderr io.Writer) {
@@ -69,27 +71,29 @@ func reconcileHookSessionKey(input hookStdinInput, stderr io.Writer) {
 	// so a relocated session bead is the one written.
 	cfg, _ := loadCityConfigWithoutBuiltinPackRefresh(cityPath, io.Discard)
 	sessFront := sessionFrontDoor(cliSessionStore(store, cfg, cityPath))
-	current := func() (sessionKey string, ok bool) {
-		info, err := sessFront.Get(gcSessionID)
-		if err != nil {
-			debug("%v", err)
-			return "", false
-		}
-		if strings.TrimSpace(info.InstanceToken) != token {
-			debug("session %q is another incarnation now; not writing", gcSessionID)
-			return "", false
-		}
-		return strings.TrimSpace(info.SessionKey), true
-	}
-	existing, ok := current()
-	if !ok || existing == key {
+	info, err := sessFront.Get(gcSessionID)
+	if err != nil {
+		debug("%v", err)
 		return
 	}
-	if _, ok := current(); !ok {
+	if strings.TrimSpace(info.InstanceToken) != token {
+		debug("session %q is another incarnation now; not writing", gcSessionID)
 		return
 	}
-	if err := sessFront.SetMarker(gcSessionID, "session_key", key); err != nil {
+	existing := strings.TrimSpace(info.SessionKey)
+	if existing == key {
+		return
+	}
+	// The write lands only while the row still carries the incarnation and
+	// the key this read saw (FactsHookSessionKey): a restart or another key
+	// write since refuses it.
+	res, err := sessFront.Commit(session.Decide(info, session.FactsHookSessionKey), session.MetadataPatch{"session_key": key})
+	switch {
+	case err != nil:
 		debug("writing session_key for session %q: %v", gcSessionID, err)
+		return
+	case res != session.CommitLanded:
+		debug("session %q moved since the hook read it (%s); not writing", gcSessionID, res)
 		return
 	}
 	debug("session %q now follows conversation %s (was %s)", gcSessionID, key, existing)
