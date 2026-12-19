@@ -829,6 +829,7 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 		qualifiedName,
 		workDir,
 		resolvedProviderLaunchFamily(resolved),
+		mcpConfiguredModel(resolved),
 		mcpInBand,
 	)
 	if err != nil {

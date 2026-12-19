@@ -81,14 +81,16 @@ type agentMCPResolution struct {
 }
 
 // mcpProviderKinds are the harness families gc can write an MCP config for.
-var mcpProviderKinds = []string{
-	materialize.MCPProviderClaude,
-	materialize.MCPProviderCodex,
-	materialize.MCPProviderGemini,
-	materialize.MCPProviderOpenCode,
-	materialize.MCPProviderMimoCode,
-	materialize.MCPProviderCursor,
-	materialize.MCPProviderAntigravity,
+var mcpProviderKinds = materialize.MCPProviderKinds()
+
+// mcpConfiguredModel returns the model an agent's provider is configured to
+// launch: its effective "model" option default, as written in config. It is
+// "" when no model is configured.
+func mcpConfiguredModel(resolved *config.ResolvedProvider) string {
+	if resolved == nil {
+		return ""
+	}
+	return strings.TrimSpace(resolved.EffectiveDefaults["model"])
 }
 
 func supportsMCPProviderKind(kind string) bool {
@@ -119,20 +121,24 @@ func loadEffectiveMCPForAgent(
 // config can carry.
 //
 // inBand is set for ACP sessions, which receive their servers in the
-// session/new request instead of through a file. They receive every server:
-// Catalog is the whole effective catalog, nothing is skipped, and nothing is
-// an error. Their file projection, when the harness has one, still holds
+// session/new request instead of through a file. They receive every server
+// their transport limits would otherwise skip: nothing is skipped and nothing
+// is an error. Their file projection, when the harness has one, still holds
 // only what the file can carry.
 //
 // For every other session, shared-layer servers the provider cannot receive
 // come back in Skipped and are left out of Catalog and Projection, and
 // agent-local ones are an error (partitionAgentMCPCatalog).
+//
+// A server whose provider or model rules exclude providerKind running model
+// (MCPServer.ProjectsTo) is left out of Catalog and Projection for every
+// session, in-band or not.
 func resolveAgentMCPProjection(
 	cityPath string,
 	cfg *config.City,
 	agent *config.Agent,
 	qualifiedName, workDir string,
-	providerKind string,
+	providerKind, model string,
 	inBand bool,
 ) (agentMCPResolution, error) {
 	catalog, err := loadEffectiveMCPForAgent(cityPath, cfg, agent, qualifiedName, workDir)
@@ -142,6 +148,9 @@ func resolveAgentMCPProjection(
 	if !supportsMCPProviderKind(providerKind) && shouldSkipDeterministicControlDispatcherMCP(agent, providerKind) {
 		return agentMCPResolution{}, nil
 	}
+	catalog = catalog.Filter(func(server materialize.MCPServer) bool {
+		return server.ProjectsTo(providerKind, model)
+	})
 	var resolution agentMCPResolution
 	fileServers := catalog.Servers
 	if inBand {
@@ -1079,7 +1088,7 @@ func validateStage2TargetClaimants(
 		if otherTarget.Target != want.Target {
 			continue
 		}
-		peer, err := resolveAgentMCPProjection(cityPath, cfg, other, identity, otherWorkDir, otherKind, false)
+		peer, err := resolveAgentMCPProjection(cityPath, cfg, other, identity, otherWorkDir, otherKind, mcpConfiguredModel(otherResolved), false)
 		if err != nil {
 			continue
 		}
@@ -1123,6 +1132,7 @@ func resolveProjectedMCPForTarget(
 	}
 	scopeRoot := agentScopeRoot(agent, cityPath, cfg.Rigs)
 	inBand := transport == config.SessionTransportACP
+	model := ""
 	if strings.TrimSpace(providerKind) == "" {
 		resolved, err := config.ResolveProvider(agent, &cfg.Workspace, cfg.Providers, lookPath)
 		if err != nil {
@@ -1136,13 +1146,24 @@ func resolveProjectedMCPForTarget(
 			return resolvedMCPProjection{}, err
 		}
 		providerKind = resolvedProviderLaunchFamily(resolved)
+		model = mcpConfiguredModel(resolved)
 		if transport == "" {
 			inBand = mcpInBand(agent, resolved)
 		}
-	} else if transport == "" {
-		inBand = mcpInBand(agent, nil)
+	} else {
+		// A live session names its provider family, but the model the MCP
+		// rules match is still the agent's configured one. The binary need
+		// not be on PATH to read it.
+		resolved, err := config.ResolveProvider(agent, &cfg.Workspace, cfg.Providers, resolveAnyProviderBinary)
+		if err != nil {
+			return resolvedMCPProjection{}, fmt.Errorf("resolving configured model: %w", err)
+		}
+		model = mcpConfiguredModel(resolved)
+		if transport == "" {
+			inBand = mcpInBand(agent, nil)
+		}
 	}
-	mcp, err := resolveAgentMCPProjection(cityPath, cfg, agent, identity, workDir, providerKind, inBand)
+	mcp, err := resolveAgentMCPProjection(cityPath, cfg, agent, identity, workDir, providerKind, model, inBand)
 	if err != nil {
 		return resolvedMCPProjection{}, err
 	}
