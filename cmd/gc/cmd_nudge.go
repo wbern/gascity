@@ -2217,18 +2217,20 @@ func sendMailNotifyWithProvider(target nudgeTarget, sp runtime.Provider) error {
 // (requestWorkerSiteNudgeWake), the one notice a box can leave, and no op,
 // and returns errWorkerSiteNotifyNotDelivered when it recorded no wake.
 // Elsewhere the notice goes through mailnotify.Notify with the CLI's side
-// effects (cliMailNotifyDeps): when [ops] authoritative lists message it
-// routes by the CLI's lane rules (routeCLILaneNotice), a session a lane
-// serves getting one lane notice from gc:mail per notify, under a minted key
-// with the message as its causation, which the controller's lane host
-// delivers and a read or archive of the message through gc mail or the API
-// withdraws, best effort (mail_notice_withdraw.go); a notice the lane refuses
-// is the error, with nothing delivered or queued. Otherwise the notice is
-// recorded as a message{role: notice} op keyed by its mail message
-// (mailnotify.OpKey, causation the message id) before it is delivered or
-// queued, and closed from that result; a notice its op already closed with
-// success is not delivered again. The delivered text is the notice's,
-// unchanged in every ops.content mode.
+// effects: when [ops] authoritative lists message it routes by the CLI's lane
+// rules (routeCLILaneNotice), a session a lane serves getting one lane notice
+// from gc:mail per notify, under a minted key with the message as its
+// causation, which the controller's lane host delivers and a read or archive
+// of the message through gc mail or the API withdraws, best effort
+// (mail_notice_withdraw.go); a notice the lane refuses is the error, with
+// nothing delivered or queued. Otherwise the notice is recorded as a
+// message{role: notice} op keyed by its mail message (mailnotify.OpKey,
+// causation the message id) by a cliOp (startMailNotifyOp) before it is
+// delivered live or queued on the city's nudge queue, with the controller's
+// managed wake and poke for a stopped session and the nudge poller for a
+// running one, and closed from that result; a notice its op already closed
+// with success is not delivered again. Warnings go to nudgeWarningWriter. The
+// delivered text is the notice's, unchanged in every ops.content mode.
 func sendMailNotifyWithOp(target nudgeTarget, store beads.Store, sp runtime.Provider, sender, messageID string) (string, error) {
 	if onWorkerSite(target.cityPath) {
 		outcome, err := requestWorkerSiteNudgeWake(target, store)
@@ -2243,30 +2245,17 @@ func sendMailNotifyWithOp(target nudgeTarget, store beads.Store, sp runtime.Prov
 		}
 		return "", nil
 	}
-	return mailnotify.Notify(context.Background(), cliMailNotifyDeps(target, store, sp), cliMailNotifyTarget(target), sender, messageID)
-}
-
-// cliMailNotifyTarget is target as a mail notice's recipient.
-func cliMailNotifyTarget(target nudgeTarget) mailnotify.Target {
-	return mailnotify.Target{AgentKey: target.agentKey(), SessionID: target.sessionID}
-}
-
-// cliMailNotifyDeps are a city-site mail notice's CLI side effects. store is
-// the city's nudges store, nil for the store-less human-sender path. The
-// lane is the CLI's (routeCLILaneNotice); the op is a cliOp
-// (startMailNotifyOp); the queue is the city's nudge queue, with the
-// controller's managed wake and poke for a stopped session and the nudge
-// poller for a running one; warnings go to nudgeWarningWriter.
-func cliMailNotifyDeps(target nudgeTarget, store beads.Store, sp runtime.Provider) mailnotify.Deps {
 	// Session-class store for the observe/handle reads and the last-nudge
 	// stamp; the raw store keeps flowing to enqueueManagedNudgeThenWake and
 	// enqueueQueuedNudge (nudge class). nil store -> nil (identity),
 	// preserving the store-less WithProvider caller. Resolved once, on first
 	// use, so a notice the lane takes resolves none.
-	sessStore := sync.OnceValue(func() beads.Store {
-		return cliSessionStore(store, target.cfg, target.cityPath)
-	})
-	return mailnotify.Deps{
+	var sessStore beads.Store
+	var sessOnce sync.Once
+	resolveSessStore := func() {
+		sessOnce.Do(func() { sessStore = cliSessionStore(store, target.cfg, target.cityPath) })
+	}
+	deps := mailnotify.Deps{
 		Lane: func(_ context.Context, text, messageID string) (string, bool, error) {
 			prod, err := routeCLILaneNotice(cliLaneNoticeRoute{
 				target: target, city: store, sp: sp,
@@ -2286,15 +2275,18 @@ func cliMailNotifyDeps(target nudgeTarget, store beads.Store, sp runtime.Provide
 		},
 		Actor: sessionActor(session.ActorAgent, target.cityPath),
 		Observe: func(context.Context) (worker.LiveObservation, error) {
-			return workerObserveNudgeTarget(target, sessStore(), sp)
+			resolveSessStore()
+			return workerObserveNudgeTarget(target, sessStore, sp)
 		},
 		Handle: func(context.Context) (worker.Handle, error) {
-			return workerHandleForNudgeTarget(target, sessStore(), sp)
+			resolveSessStore()
+			return workerHandleForNudgeTarget(target, sessStore, sp)
 		},
 		StampDelivered: func(t time.Time) {
 			var sessFront *session.Store
 			if store != nil {
-				sessFront = sessionFrontDoor(sessStore())
+				resolveSessStore()
+				sessFront = sessionFrontDoor(sessStore)
 			}
 			stampLastNudgeDeliveredAt(sessFront, target.sessionID, t)
 		},
@@ -2320,6 +2312,7 @@ func cliMailNotifyDeps(target nudgeTarget, store beads.Store, sp runtime.Provide
 		Warn:        warnMailNotify,
 		Now:         time.Now,
 	}
+	return mailnotify.Notify(context.Background(), deps, mailnotify.Target{AgentKey: target.agentKey(), SessionID: target.sessionID}, sender, messageID)
 }
 
 // cliMailNotifyStart is a cliOp start as a mail notice's start: a refusal

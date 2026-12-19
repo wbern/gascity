@@ -234,7 +234,7 @@ func deliverLive(ctx context.Context, deps Deps, target Target, text string) boo
 	// the busy-indicator observation timing out. Delivery is proven either
 	// way, so this must not fall through to the queue and duplicate the
 	// notice.
-	if !(err == nil && result.Delivered) && !errors.Is(err, tmux.ErrNudgeSubmitDeliveredUnobserved) {
+	if (err != nil || !result.Delivered) && !errors.Is(err, tmux.ErrNudgeSubmitDeliveredUnobserved) {
 		return false
 	}
 	telemetry.RecordNudge(ctx, target.AgentKey, nil)
