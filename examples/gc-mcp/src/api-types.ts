@@ -4481,19 +4481,71 @@ export interface components {
             body?: string;
             /** @description Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from). */
             from?: string;
+            /** @description Ask Gas City for a recipient turn about this message, as gc mail reply --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient. */
+            notify?: boolean;
             /** @description Reply subject. */
             subject?: string;
+        };
+        MailReplyResult: {
+            body: string;
+            cc?: string[] | null;
+            /** Format: date-time */
+            created_at: string;
+            from: string;
+            id: string;
+            /** @description True when notify was requested and the recipient's notice was delivered, queued or proposed. */
+            notified?: boolean;
+            /** @description Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent. */
+            notify_error?: string;
+            /** @description Ids of the ops recording the notice, when the operation journal recorded it. */
+            notify_op_ids?: string[] | null;
+            /** Format: int64 */
+            priority?: number;
+            read: boolean;
+            reply_to?: string;
+            rig?: string;
+            subject: string;
+            thread_id?: string;
+            to: string;
         };
         MailSendInputBody: {
             /** @description Message body. */
             body?: string;
+            /** @description Key for repeating alerts, as gc mail send --dedup: the send is skipped while an earlier message with this key is still unarchived in the recipient's mailbox. A skipped send stores nothing, emits no event and notifies no one; the response is the earlier message with suppressed true. */
+            dedup?: string;
             /** @description Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from). */
             from?: string;
+            /** @description Ask Gas City for a recipient turn about this message, as gc mail send --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient. */
+            notify?: boolean;
             /** @description Rig name. */
             rig?: string;
             /** @description Message subject. */
             subject: string;
             /** @description Recipient name. */
+            to: string;
+        };
+        MailSendResult: {
+            body: string;
+            cc?: string[] | null;
+            /** Format: date-time */
+            created_at: string;
+            from: string;
+            id: string;
+            /** @description True when notify was requested and the recipient's notice was delivered, queued or proposed. */
+            notified?: boolean;
+            /** @description Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent. */
+            notify_error?: string;
+            /** @description Ids of the ops recording the notice, when the operation journal recorded it. */
+            notify_op_ids?: string[] | null;
+            /** Format: int64 */
+            priority?: number;
+            read: boolean;
+            reply_to?: string;
+            rig?: string;
+            subject: string;
+            /** @description True when dedup skipped the send because an earlier message with the key is still unarchived; the message is that earlier one, and nothing was sent or notified. */
+            suppressed?: boolean;
+            thread_id?: string;
             to: string;
         };
         MaintenanceRunBody: {
@@ -20901,7 +20953,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Message"];
+                    "application/json": components["schemas"]["MailSendResult"];
                 };
             };
             /** @description Bad Request */
@@ -21559,7 +21611,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Message"];
+                    "application/json": components["schemas"]["MailReplyResult"];
                 };
             };
             /** @description Unauthorized */

@@ -4224,8 +4224,36 @@ type MailReplyInputBody struct {
 	// From Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).
 	From *string `json:"from,omitempty"`
 
+	// Notify Ask Gas City for a recipient turn about this message, as gc mail reply --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.
+	Notify *bool `json:"notify,omitempty"`
+
 	// Subject Reply subject.
 	Subject *string `json:"subject,omitempty"`
+}
+
+// MailReplyResult defines model for MailReplyResult.
+type MailReplyResult struct {
+	Body      string    `json:"body"`
+	Cc        *[]string `json:"cc,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	From      string    `json:"from"`
+	Id        string    `json:"id"`
+
+	// Notified True when notify was requested and the recipient's notice was delivered, queued or proposed.
+	Notified *bool `json:"notified,omitempty"`
+
+	// NotifyError Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.
+	NotifyError *string `json:"notify_error,omitempty"`
+
+	// NotifyOpIds Ids of the ops recording the notice, when the operation journal recorded it.
+	NotifyOpIds *[]string `json:"notify_op_ids,omitempty"`
+	Priority    *int64    `json:"priority,omitempty"`
+	Read        bool      `json:"read"`
+	ReplyTo     *string   `json:"reply_to,omitempty"`
+	Rig         *string   `json:"rig,omitempty"`
+	Subject     string    `json:"subject"`
+	ThreadId    *string   `json:"thread_id,omitempty"`
+	To          string    `json:"to"`
 }
 
 // MailSendInputBody defines model for MailSendInputBody.
@@ -4233,8 +4261,14 @@ type MailSendInputBody struct {
 	// Body Message body.
 	Body *string `json:"body,omitempty"`
 
+	// Dedup Key for repeating alerts, as gc mail send --dedup: the send is skipped while an earlier message with this key is still unarchived in the recipient's mailbox. A skipped send stores nothing, emits no event and notifies no one; the response is the earlier message with suppressed true.
+	Dedup *string `json:"dedup,omitempty"`
+
 	// From Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).
 	From *string `json:"from,omitempty"`
+
+	// Notify Ask Gas City for a recipient turn about this message, as gc mail send --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.
+	Notify *bool `json:"notify,omitempty"`
 
 	// Rig Rig name.
 	Rig *string `json:"rig,omitempty"`
@@ -4244,6 +4278,34 @@ type MailSendInputBody struct {
 
 	// To Recipient name.
 	To string `json:"to"`
+}
+
+// MailSendResult defines model for MailSendResult.
+type MailSendResult struct {
+	Body      string    `json:"body"`
+	Cc        *[]string `json:"cc,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	From      string    `json:"from"`
+	Id        string    `json:"id"`
+
+	// Notified True when notify was requested and the recipient's notice was delivered, queued or proposed.
+	Notified *bool `json:"notified,omitempty"`
+
+	// NotifyError Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.
+	NotifyError *string `json:"notify_error,omitempty"`
+
+	// NotifyOpIds Ids of the ops recording the notice, when the operation journal recorded it.
+	NotifyOpIds *[]string `json:"notify_op_ids,omitempty"`
+	Priority    *int64    `json:"priority,omitempty"`
+	Read        bool      `json:"read"`
+	ReplyTo     *string   `json:"reply_to,omitempty"`
+	Rig         *string   `json:"rig,omitempty"`
+	Subject     string    `json:"subject"`
+
+	// Suppressed True when dedup skipped the send because an earlier message with the key is still unarchived; the message is that earlier one, and nothing was sent or notified.
+	Suppressed *bool   `json:"suppressed,omitempty"`
+	ThreadId   *string `json:"thread_id,omitempty"`
+	To         string  `json:"to"`
 }
 
 // MaintenanceRunBody defines model for MaintenanceRunBody.
@@ -44632,7 +44694,7 @@ func (r GetV0CityByCityNameMailResponse) StatusCode() int {
 type SendMailResponse struct {
 	Body                      []byte
 	HTTPResponse              *http.Response
-	JSON201                   *Message
+	JSON201                   *MailSendResult
 	ApplicationproblemJSON400 *ErrorModel
 	ApplicationproblemJSON401 *ErrorModel
 	ApplicationproblemJSON403 *ErrorModel
@@ -44847,7 +44909,7 @@ func (r PostV0CityByCityNameMailByIdReadResponse) StatusCode() int {
 type ReplyMailResponse struct {
 	Body                      []byte
 	HTTPResponse              *http.Response
-	JSON201                   *Message
+	JSON201                   *MailReplyResult
 	ApplicationproblemJSON401 *ErrorModel
 	ApplicationproblemJSON403 *ErrorModel
 	ApplicationproblemJSON404 *ErrorModel
@@ -54164,7 +54226,7 @@ func ParseSendMailResponse(rsp *http.Response) (*SendMailResponse, error) {
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest Message
+		var dest MailSendResult
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -54645,7 +54707,7 @@ func ParseReplyMailResponse(rsp *http.Response) (*ReplyMailResponse, error) {
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest Message
+		var dest MailReplyResult
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
