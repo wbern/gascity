@@ -63,6 +63,25 @@ func contractMailFamily(t *testing.T, h *contractHarness) {
 	expectStatus(t, "delete mail", deleted, err, http.StatusOK)
 	missing, err := c.GetV0CityByCityNameMailByIdWithResponse(ctx, city, "hq-nosuchmail", nil)
 	expectStatus(t, "get missing mail", missing, err, http.StatusNotFound)
+
+	// notify reaches the mailbox's session through the production notice
+	// path, and a dedup repeat is suppressed with no second notice.
+	alert := genclient.SendMailJSONRequestBody{To: box, From: ptr("human"), Subject: "contract alert", Notify: ptr(true), Dedup: ptr("contract-alert")}
+	notified, err := c.SendMailWithResponse(ctx, city, &genclient.SendMailParams{XGCRequest: contractCSRF}, alert)
+	expectStatus(t, "send mail with notify", notified, err, http.StatusCreated)
+	first := mustJSON(t, "send mail with notify", notified.JSON201, notified)
+	if first.Notified == nil || !*first.Notified || (first.Suppressed != nil && *first.Suppressed) {
+		t.Fatalf("notify send = %s, want notified", contractBody(notified))
+	}
+	repeat, err := c.SendMailWithResponse(ctx, city, &genclient.SendMailParams{XGCRequest: contractCSRF}, alert)
+	expectStatus(t, "send mail dedup repeat", repeat, err, http.StatusCreated)
+	again := mustJSON(t, "send mail dedup repeat", repeat.JSON201, repeat)
+	if again.Suppressed == nil || !*again.Suppressed || again.Id != first.Id || (again.Notified != nil && *again.Notified) {
+		t.Fatalf("dedup repeat = %s, want %s suppressed and not notified", contractBody(repeat), first.Id)
+	}
+	cleared, err := c.PostV0CityByCityNameMailByIdArchiveWithResponse(ctx, city, first.Id,
+		&genclient.PostV0CityByCityNameMailByIdArchiveParams{XGCRequest: contractCSRF})
+	expectStatus(t, "archive notified mail", cleared, err, http.StatusOK)
 }
 
 func (h *contractHarness) expectUnread(t *testing.T, want int64) {

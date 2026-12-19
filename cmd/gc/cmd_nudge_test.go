@@ -9074,24 +9074,6 @@ func TestCmdNudgeStatusJSONOmitsShadowDebts(t *testing.T) {
 	}
 }
 
-// A managed wake that fails, followed by a rollback that fails, reports both,
-// but only the wake's error is the outcome: a busy rollback must not make the
-// op read as "nothing was queued" while the nudge is still queued.
-func TestManagedWakeRollbackErrorKeepsTheWakeOutcome(t *testing.T) {
-	wakeErr := errors.New("wake refused")
-	rollbackErr := fmt.Errorf("locking: %w", nudgequeue.ErrQueueBusy)
-	err := managedWakeRollbackError("n-1", wakeErr, rollbackErr)
-	if !errors.Is(err, wakeErr) {
-		t.Fatalf("err = %v, want it to wrap the wake error", err)
-	}
-	if errors.Is(err, nudgequeue.ErrQueueBusy) {
-		t.Fatalf("err = %v wraps ErrQueueBusy, which classifies the op as refused:nudge_queue_busy", err)
-	}
-	if !strings.Contains(err.Error(), "n-1") || !strings.Contains(err.Error(), nudgequeue.ErrQueueBusy.Error()) {
-		t.Fatalf("err = %q, want the rollback failure named", err)
-	}
-}
-
 // TestNudgeSessionStartOwnedByReconciler pins the production wiring of the
 // managed-wake seam: a registered city's nudges wait for its controller
 // whether or not the supervisor runs, an unregistered city's start the

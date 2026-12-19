@@ -1903,28 +1903,37 @@ func (s *Server) proposeInitialMessage(id, message string) error {
 }
 
 // proposeExtmsgNotice is an extmsg member notice under lane authority: a lane
-// notice from gc:extmsg, delivered at the session's boundary, waking it if
-// needed, under a minted key (the notice path carries no message id).
+// notice from gc:extmsg (proposeLaneNotice; the notice path carries no
+// message id, so no causation).
 func (s *Server) proposeExtmsgNotice(id, message string) error {
+	_, err := s.proposeLaneNotice(id, extmsgNoticePrincipal, "", message)
+	return err
+}
+
+// proposeLaneNotice proposes message to session id as a lane notice from
+// principal, caused by causation ("" for none): delivered at the session's
+// boundary, waking it if needed, under a minted key.
+func (s *Server) proposeLaneNotice(id, principal, causation, message string) (opjournal.Op, error) {
 	st, err := s.conversationOpStore()
 	if err != nil {
-		return err
+		return opjournal.Op{}, err
 	}
 	key, err := legacyop.MintKey()
 	if err != nil {
-		return err
+		return opjournal.Op{}, err
 	}
-	_, _, err = s.proposeLaneOp(st, opjournal.Request{
+	op, _, err := s.proposeLaneOp(st, opjournal.Request{
 		Conversation: id,
 		Kind:         opjournal.KindMessage,
 		Executor:     opjournal.ExecutorLane,
 		ClientKey:    key,
 		MintedKey:    true,
-		Producer:     opjournal.Producer{Principal: extmsgNoticePrincipal, Actor: opjournal.ActorBackground},
+		Producer:     opjournal.Producer{Principal: principal, Actor: opjournal.ActorBackground},
 		Payload:      message,
+		Causation:    causation,
 		Policy:       opjournal.Policy{Message: opjournal.MessagePolicy{Role: opjournal.RoleNotice, When: opjournal.WhenBoundary, Wake: opjournal.WakeIfNeeded}},
 	})
-	return err
+	return op, err
 }
 
 // extmsgNoticeCutNote ends the inbound text of an extmsg notice that was cut
