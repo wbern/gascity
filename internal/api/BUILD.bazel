@@ -136,6 +136,7 @@ go_library(
         "logwatcher.go",
         "loopback_transport.go",
         "middleware.go",
+        "notice_queue.go",
         "openapi_problem_types.go",
         "orders_feed.go",
         "pack_source_policy.go",
