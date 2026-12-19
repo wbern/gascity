@@ -801,3 +801,24 @@ describe("send_to_session reply_words (GC_MCP_REPLY_WORDS): one plain line askin
     expect(w.posts()[0].body.message).toBe("hello");
   });
 });
+
+describe("transcript freshness in reads (gcw-etnyx)", () => {
+  const sid = "gc2-wisp-www";
+  const page = (turns: any[]) => ({ format: "conversation", id: sid, turns, provider_session_id: "2a7799d0-1111-4222-8333-444444444444", transcript_last_entry_at: iso(T0) });
+  it("reports stale with the transcript's source while a prompt is pending, on every transcript read", async () => {
+    const w = world({ pages: { [sid]: page([asst(T0, "Running the migration now.")]) }, pending: { [sid]: { request_id: "req-9", kind: "approval", prompt: "Allow?" } } });
+    const { d } = w.mk();
+    for (const [name, args] of [["latest_reply", {}], ["peek_session", { session: "claude-william" }], ["read_session", { session: "claude-william" }]] as const) {
+      const r = await w.tool(d, R, name).handler(args as any);
+      expect((r.structured as any).freshness, name).toMatchObject({ stale: true, pending_interaction: "approval", provider_session_id: "2a7799d0-1111-4222-8333-444444444444", transcript_last_entry_at: iso(T0) });
+      if (name === "latest_reply") expect(r.text.length).toBeLessThanOrEqual(SPOKEN_MAX);
+    }
+  });
+  it("is fresh, with no hint, when nothing is pending", async () => {
+    const w = world({ pages: { [sid]: page([asst(T0, "Done.")]) } });
+    const { d } = w.mk();
+    const r = await w.tool(d, R, "latest_reply").handler({});
+    expect((r.structured as any).freshness).toMatchObject({ stale: false });
+    expect((r.structured as any).freshness_hint).toBeUndefined();
+  });
+});
