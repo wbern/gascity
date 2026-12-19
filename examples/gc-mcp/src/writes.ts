@@ -187,6 +187,22 @@ export interface WriteConfig {
 export interface WriteCtx { client: string; principal?: string; fam?: string; scopes: string[]; grant?: string }   // grant: client id + token family, always set over HTTP (MCP tasks belong to it)
 export interface WriteResult { text: string; structured: Record<string, unknown> }
 
+/** The fields of an accepted domain write's API response that are passed on: ids, and mail's notify and dedup outcome (gcw-5vp0x). */
+function domainResponse(raw:Record<string,unknown>):Record<string,unknown>{
+  const response:Record<string,unknown>=Object.fromEntries(['id','status','request_id','bead_id','convoy_id','run_id','notify_error'].filter(k=>typeof raw[k]==='string').map(k=>[k,clip(String(raw[k]),128)]));
+  for(const k of ['notified','suppressed'])if(typeof raw[k]==='boolean')response[k]=raw[k];
+  if(Array.isArray(raw.notify_op_ids))response.notify_op_ids=raw.notify_op_ids.filter((v):v is string=>typeof v==='string').slice(0,4).map(v=>clip(v,128));
+  return response;
+}
+
+/** What an accepted domain write says. Mail's notify and dedup outcomes are named: the API reports notified, suppressed and notify_error only when they apply, and a failed notify still sent the mail. */
+function domainSentText(response:Record<string,unknown>):string{
+  if(response.suppressed===true)return `Gas City did not send it: an earlier message with this dedup key (${String(response.id??'')}) is still unarchived in the recipient's mailbox.`;
+  if(response.notified===true)return 'Gas City sent the mail and asked the recipient for a turn about it.';
+  if(typeof response.notify_error==='string')return `Gas City sent the mail, but could not notify the recipient (${response.notify_error}). They see it when they next start a turn.`;
+  return 'Gas City accepted that action.';
+}
+
 export class WriteGate {
   private limiter: RateLimiter;          // per OAuth client
   private globalLimiter: RateLimiter;    // all clients together
@@ -411,8 +427,8 @@ export class WriteGate {
       const key=crypto.randomUUID();let result:WriteResult;
       try{
         const raw=redactDeep(await send(id,key));
-        const response=Object.fromEntries(['id','status','request_id','bead_id','convoy_id','run_id'].filter(k=>typeof raw[k]==='string').map(k=>[k,clip(String(raw[k]),128)]));log('sent',true);confirmation.onSent?.();
-        result={text:'Gas City accepted that action.',structured:{sent:true,operation:kind,response,untrusted:true}};
+        const response=domainResponse(raw);log('sent',true);confirmation.onSent?.();
+        result={text:domainSentText(response),structured:{sent:true,operation:kind,response,untrusted:true}};
       }catch(e){log('outcome_unknown',false);result={text:'The action could not be confirmed. Check its result before trying again.',structured:{sent:false,reason:'outcome_unknown',status:e instanceof GcError?e.status:0}};}
       this.replays.set(digest,{at:this.nowMs(),res:result});if(this.replays.size>200)this.replays.delete(this.replays.keys().next().value!);
       return result;
