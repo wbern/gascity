@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/materialize"
 	"github.com/gastownhall/gascity/internal/session"
 )
 
@@ -24,7 +25,7 @@ func listVisibleSkillEntries(cityPath string, cfg *config.City, sessFront *sessi
 	// the composed imports and are not part of this listing.
 	entries = append(entries, discoverBootstrapSkillEntries()...)
 	if strings.TrimSpace(agentName) == "" && strings.TrimSpace(sessionID) == "" {
-		entries = append(entries, discoverImportedSkillEntries(sharedSkillCatalogInputs(cfg, currentRigContext(cfg)))...)
+		entries = append(entries, discoverImportedSkillEntries(materialize.SharedCatalogInputs(cfg, currentRigContext(cfg)))...)
 		sortVisibilityEntries(entries)
 		return entries, nil
 	}
@@ -34,7 +35,7 @@ func listVisibleSkillEntries(cityPath string, cfg *config.City, sessFront *sessi
 	}
 	// Every agent sees the entire shared catalog plus its own agent-local
 	// skills. No attachment filtering.
-	entries = append(entries, discoverImportedSkillEntries(sharedSkillCatalogInputs(cfg, agentRigScopeName(agent, cfg.Rigs)))...)
+	entries = append(entries, discoverImportedSkillEntries(materialize.SharedCatalogInputs(cfg, materialize.AgentRigScope(agent, cfg.Rigs)))...)
 	entries = append(entries, discoverAgentSkillEntries(agentAssetRoot(cityPath, agent), agent.Name, "agent")...)
 	entries = filterVisibilityEntries(entries, agent.SkillInclude, agent.SkillExclude)
 	sortVisibilityEntries(entries)
