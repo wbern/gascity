@@ -28,6 +28,10 @@ export const REPLY_WORDS_HINT = `Adds one line asking the agent to answer in at 
 export const validReplyWords = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= REPLY_WORDS_MIN && (n as number) <= REPLY_WORDS_MAX;
 /** The message with exactly one plain line appended asking for an answer of at most `n` words. */
 export const withReplyWords = (text: string, n: number) => `${text}\nPlease answer in at most ${n} words.`;
+// send_to_session voice (GC_MCP_VOICE_LINE, on by default, gcw-ijh0a): one standard line, so the client never improvises it, and a default reply_words.
+export const VOICE_REPLY_WORDS = 60;
+export const VOICE_LINE = "This is a spoken conversation: answer in a few short sentences, with no lists, file paths, code or markdown.";
+export const withVoiceLine = (text: string) => `${text}\n${VOICE_LINE}`;
 export const INTENTS = ["default", "follow_up", "interrupt_now"] as const;
 export type Intent = (typeof INTENTS)[number];
 /** NO session is protected by default: the server has no opinion about whose agent is whose (gc3 is the owner's machine). An operator may set a list. */
@@ -242,11 +246,12 @@ export class WriteGate {
     return { ok: true };
   }
 
-  submit(ctx: WriteCtx, session: string | undefined, text: string, intent: Intent = "default"): Promise<WriteResult> {
+  /** Sends text; replyWords, the reply_words the text asks for, is kept with the send's handle (it sizes the handle's voice reply budget). */
+  submit(ctx: WriteCtx, session: string | undefined, text: string, intent: Intent = "default", replyWords?: number): Promise<WriteResult> {
     return this.run(ctx, "submit", session, text, intent, async (id, key) => {
       const r = (await this.gc.write("submit", id, { message: this.cfg.provenance ? this.label(ctx, text) : text, intent }, key)) as Record<string, unknown>;
       return r;
-    });
+    }, undefined, replyWords);
   }
 
   respond(ctx: WriteCtx, session: string | undefined, action: string, text?: string, requestId?: string): Promise<WriteResult> {
@@ -438,7 +443,7 @@ export class WriteGate {
   }
 
   private async run(ctx: WriteCtx, kind: "submit" | "respond" | "stop" | DomainOp, query: string | undefined, preview: string, intent: Intent | undefined,
-    send: (id: string, key: string) => Promise<Record<string, unknown>>, extra?: { action: string; text?: string; requestId?: string }): Promise<WriteResult> {
+    send: (id: string, key: string) => Promise<Record<string, unknown>>, extra?: { action: string; text?: string; requestId?: string }, replyWords?: number): Promise<WriteResult> {
     if(kind!=='submit'&&kind!=='respond'&&kind!=='stop')return this.runDomain(ctx,kind,query??'city',preview,send);
     const text = kind === "submit" ? preview : (extra?.text ?? "");
     const length = text.length;
@@ -514,7 +519,7 @@ export class WriteGate {
       // 8. send: a fresh idempotency key per call, and a marker so wait_for_reply knows "since when"
       const key = crypto.randomUUID();
       const sentAt = this.nowMs();
-      const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt);
+      const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt, replyWords);
       this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
       this.journal?.begin({ digest: rkey, requestDigest, client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
       try {

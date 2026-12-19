@@ -314,6 +314,9 @@ Four switches, each ON when unset; `0` restores that tool exactly as before (arg
 | `GC_MCP_REPLY_WORDS` | `1` | `send_to_session` takes `reply_words` (5 to 500): one appended line asking the agent to answer in at most that many words; a request, nothing is cut |
 | `GC_MCP_ANYTHING_BACK` | `1` | `latest_reply` and `wait_for_reply` take `cursor`; with no `session` and no `handle` they answer over all open sends in the caller's scope (the owner's static Claude and ChatGPT clients share one; each registered client is its own). No open sends: the old answer |
 | `GC_MCP_MAIL_NOTIFY` | `1` | `mail_send` takes `notify` and `dedup`, `mail_reply` takes `notify`, posted to the API unchanged (the same as `gc mail send --notify`/`--dedup`); the result reports `notified`, `notify_op_ids`, `notify_error` and `suppressed`. `0`: both tools exactly as before |
+| `GC_MCP_VOICE_REPLY_BUDGET` | `1` | `wait_for_reply` returns a `reply_words` send's final reply whole when it fits `clamp(reply_words*8, 280, 1200)` characters, saying to speak it as-is; longer replies, sends without `reply_words` and interim progress keep the spoken page |
+| `GC_MCP_SEND_WAIT` | `1` | `send_to_session` takes `wait` (1 to 20 s): send, then the same wait as `wait_for_reply` on the new handle in the same call; the send's result is under `send` |
+| `GC_MCP_VOICE_LINE` | `1` | `send_to_session` takes `voice`: appends one standard spoken-conversation line and `reply_words` 60 unless given |
 Not verified: how ChatGPT voice mode treats tool latency and the acknowledgement; whether the transcript's assistant turns arrive in the shape the tests model; the 1.5 s poll interval against a busy supervisor.
 
 ### Spoken-TOTP step-up (optional, OFF by default)

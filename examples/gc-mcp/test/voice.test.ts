@@ -791,7 +791,9 @@ describe("send_to_session reply_words (GC_MCP_REPLY_WORDS): one plain line askin
   });
   it("switch off: no reply_words in the schema or description, and a stray reply_words is ignored", async () => {
     const w = world();
-    const on = w.tool(w.mk().d, W, "send_to_session"), off = w.tool(w.mk({}, { replyWords: false }).d, W, "send_to_session");
+    // The gcw-ijh0a send_to_session switches (wait, voice) are off on both sides: this test isolates reply_words.
+    const others = { sendWait: false, voiceLine: false };
+    const on = w.tool(w.mk({}, others).d, W, "send_to_session"), off = w.tool(w.mk({}, { replyWords: false, ...others }).d, W, "send_to_session");
     expect(Object.keys(off.inputShape)).toEqual(["session", "text", "intent"]);
     expect(Object.keys(on.inputShape)).toEqual(["session", "text", "intent", "reply_words"]);
     expect(off.description).not.toMatch(/reply_words/);

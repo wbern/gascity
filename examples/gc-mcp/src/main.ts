@@ -146,6 +146,12 @@ console.error(`gc-mcp: anything back ${anythingBack ? "ON" : "off"}`);
 let mailNotify: boolean;
 try { mailNotify = flag("GC_MCP_MAIL_NOTIFY", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: mail notify ${mailNotify ? "ON" : "off"}`);
+// gcw-ijh0a, each ON unless set to 0 (0 = that tool exactly as before): wait_for_reply's whole voice-sized reply for a reply_words send,
+// send_to_session's wait (send, then wait in the same call) and its voice line.
+let voiceReplyBudget: boolean, sendWait: boolean, voiceLine: boolean;
+try { voiceReplyBudget = flag("GC_MCP_VOICE_REPLY_BUDGET", true); sendWait = flag("GC_MCP_SEND_WAIT", true); voiceLine = flag("GC_MCP_VOICE_LINE", true); }
+catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: voice reply budget ${voiceReplyBudget ? "ON" : "off"}, send wait ${sendWait ? "ON" : "off"}, voice line ${voiceLine ? "ON" : "off"}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -169,6 +175,9 @@ const { app } = createApp({
     replyWords,
     anythingBack,
     mailNotify,
+    voiceReplyBudget,
+    sendWait,
+    voiceLine,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,
