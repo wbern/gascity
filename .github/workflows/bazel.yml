@@ -453,6 +453,38 @@ jobs:
         with:
           base-sha: ${{ needs.rbe.outputs.base-sha }}
 
+      # A fork repository's own CI (mode local) runs on plain ubuntu-24.04:
+      # 4 vCPU, 16 GB, no cache. Its unit lane lost the VM again and again
+      # (gas-city-infra gci-nrxp37, 2026-12-19): job 155804216376 stalled at
+      # [14,091 / 23,925] with 4 GoCompilePkg actions on
+      # cmd/gc/gc_test.internal.a, and then "The runner has received a shutdown
+      # signal". That is memory exhaustion, not a timeout (a run that finished
+      # took 65 min). Swap lets that compile peak page instead of killing the
+      # VM. The home rc caps keep Bazel's own scheduling and server below it.
+      # The home rc is read after .bazelrc and before setup-bazel's --bazelrc,
+      # so no lane command and no policed .bazelrc.local line changes. None of
+      # these flags can change an action key. Upstream modes are untouched.
+      - name: Swap and memory caps (fork repository's own CI)
+        if: needs.rbe.outputs.mode == 'local'
+        run: |
+          set -euo pipefail
+          free -m
+          swapon --show || true
+          swap=/mnt/fork-ci.swap
+          sudo test -w /mnt || swap=/fork-ci.swap
+          sudo fallocate -l 12G "$swap" || sudo dd if=/dev/zero of="$swap" bs=1M count=12288 status=none
+          sudo chmod 600 "$swap"
+          sudo mkswap "$swap" >/dev/null
+          sudo swapon "$swap"
+          {
+            echo 'startup --host_jvm_args=-Xmx3g'
+            echo 'build --local_resources=memory=HOST_RAM*.6'
+            echo 'build --worker_max_instances=2'
+          } >> "$HOME/.bazelrc"
+          free -m
+          swapon --show
+          echo "fork CI: +12G swap at $swap; home rc caps: Bazel server -Xmx3g, local memory HOST_RAM*.6, 2 workers" >> "$GITHUB_STEP_SUMMARY"
+
       # worker-env (tools/rbe/worker-env-drift): rbe-west's schedulers match
       # the worker-env pin exactly, and pool workers serve the default
       # branch's pin only. A change that moves the pin can't run remotely
