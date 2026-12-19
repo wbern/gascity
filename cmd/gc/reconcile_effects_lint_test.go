@@ -55,7 +55,8 @@ var effectBannedMethods = []string{
 	"ReserveClaimRelease", "ReserveDrainClaimRelease",
 	"SetContentHold", "ContentHoldItem", "ClearContentHold",
 	"MintIncarnation", "ConfirmIncarnation", // the Manager's and legacy's mint: a v2 effect mints in its own CAS section
-	"NewStore", // session.NewStore: the raw session front door
+	"StampLastNudgeDelivered", // an unconditional SetMarker of last_nudge_delivered_at after a live nudge
+	"NewStore",                // session.NewStore: the raw session front door
 }
 
 // effectBannedFuncs are package functions: the raw session front door, and
