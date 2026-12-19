@@ -806,6 +806,9 @@ func cmdNudgeDrainWithFormat(args []string, inject bool, hookFormat string, stdo
 		// the clock line plus, when context pressure crosses its threshold,
 		// the context-usage guidance (see context_inject.go).
 		hookInput = readHookStdin()
+		// An opted-in prompt hook keeps session_key on the provider's live
+		// conversation (GC_HOOK_ROTATE_KEY; see hook_session_key_rotation.go).
+		reconcileHookSessionKeyFromPayload(hookInput, stderr)
 		contextUsage = readContextUsageSample(hookInput, hookFormat)
 		laneConv = hookLaneConversation(args, hookFormat)
 		injectPrefix = clockInjectLine()
