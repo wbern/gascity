@@ -586,7 +586,7 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 		if p.workspace != nil {
 			wsProvider = p.workspace.Provider
 		}
-		provider := effectiveAgentProviderFamily(cfgAgent, wsProvider, p.providers)
+		provider := materialize.AgentProviderFamily(cfgAgent, wsProvider, p.providers)
 		if _, ok := materialize.VendorSink(provider); ok {
 			scopeRoot := agentScopeRoot(cfgAgent, p.cityPath, p.rigs)
 			canonWorkDir := canonicaliseFilePath(workDir, p.cityPath)
@@ -598,7 +598,7 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 					// Best-effort: a transient I/O failure loading the
 					// agent catalog shouldn't break the prompt render.
 					// The error is already surfaced via
-					// effectiveSkillsForAgent's stderr path earlier in
+					// materialize.ResolveAgentSkills's stderr path earlier in
 					// the call graph.
 					if c, err := materialize.LoadAgentCatalog(cfgAgent.SkillsDir); err == nil {
 						agentCat = c
@@ -759,7 +759,7 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 			wsProvider = p.workspace.Provider
 		}
 		sharedCatalog := p.sharedSkillCatalogSnapshotForAgent(cfgAgent)
-		desired := effectiveSkillsForAgent(sharedCatalog, cfgAgent, wsProvider, p.providers, p.stderr)
+		desired := materialize.ResolveAgentSkills(sharedCatalog, cfgAgent, wsProvider, p.providers, p.stderr)
 		if len(desired) > 0 {
 			fpExtra = mergeSkillFingerprintEntries(fpExtra, desired)
 			if canonWorkDir != scopeRoot {

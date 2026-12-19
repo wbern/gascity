@@ -12,7 +12,7 @@ import (
 	"github.com/gastownhall/gascity/internal/materialize"
 )
 
-// Transient filesystem errors in loadSharedSkillCatalog used to silently
+// Transient filesystem errors in materialize.LoadSharedCatalog used to silently
 // drop skill entries from FingerprintExtra for one tick, which flipped
 // CoreFingerprint hashes and drained every live session in a config-drift
 // storm. The cache preserves the last successful catalog for each catalog
@@ -105,7 +105,7 @@ func skillCatalogCacheKey(cityPath, rigName string, cfg *config.City) string {
 	}
 	writeCacheKeyPart(&b, cfg.PackSkillsDir)
 	writeCacheKeyPart(&b, os.Getenv("GC_HOME"))
-	for _, catalog := range sharedSkillCatalogInputs(cfg, rigName) {
+	for _, catalog := range materialize.SharedCatalogInputs(cfg, rigName) {
 		writeCacheKeyPart(&b, catalog.SourceDir)
 		writeCacheKeyPart(&b, catalog.BindingName)
 		writeCacheKeyPart(&b, catalog.PackName)
@@ -205,7 +205,7 @@ func loadSharedSkillCatalogWithFallback(cityPath string, cfg *config.City, rigNa
 		storeCached = setCachedRigCatalog
 	}
 	bootstrapState := currentBootstrapCatalogState()
-	cat, err := loadSharedSkillCatalog(cfg, rigName)
+	cat, err := materialize.LoadSharedCatalog(cfg, rigName)
 	if err != nil {
 		if cached, ok := loadCached(key); ok && shouldReuseCachedCatalogOnLoadError(cached, bootstrapState) {
 			return sharedCatalogLoadResult{
