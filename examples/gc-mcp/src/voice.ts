@@ -10,6 +10,7 @@ import { clean, clip, guard, speakName, type ToolResult } from "./text.js";
 import { WRITE_SCOPE, parseMarker, type WriteCtx } from "./writes.js";
 import { readVerdict } from "./access.js";
 import { spokenOptions } from "./pending.js";
+import { readFreshness, withFreshness } from "./freshness.js";
 import type { Deps, ToolDef } from "./tools.js";
 
 export const SPOKEN_MAX = 280;          // every spoken text stays at or under this
@@ -95,8 +96,12 @@ export function turnState(detail: any, hit: SessionRef): TurnState {
 export interface Turn { role?: string; text?: string; timestamp?: string }
 /** The API's `tail` counts compaction SEGMENTS (not messages): read the last segment only; callers take the last messages from it. */
 async function transcript(d: Deps, id: string, timeoutMs?: number, signal?: AbortSignal): Promise<Turn[]> {
+  return (await transcriptWithSource(d, id, timeoutMs, signal)).turns;
+}
+/** transcript, plus the response itself, whose source fields (provider_session_id, transcript_last_entry_at) feed freshness. */
+async function transcriptWithSource(d: Deps, id: string, timeoutMs?: number, signal?: AbortSignal): Promise<{ turns: Turn[]; source: any }> {
   const t: any = await d.gc.get(`/session/${encodeURIComponent(id)}/transcript`, { format: "conversation", tail: 1 }, timeoutMs, TRANSCRIPT_MAX_BYTES, signal);
-  return (conversationTurns(t) as Turn[]).filter((x) => String(x.text ?? "").trim() !== "" && !/^\s*\[[A-Za-z_ -]{1,24}\]\s*$/.test(String(x.text ?? "")));
+  return { turns: (conversationTurns(t) as Turn[]).filter((x) => String(x.text ?? "").trim() !== "" && !/^\s*\[[A-Za-z_ -]{1,24}\]\s*$/.test(String(x.text ?? ""))), source: t };
 }
 const assistantTurns = (turns: Turn[]) => turns.filter((x) => /assistant|agent/i.test(String(x.role ?? "")));
 /** Assistant turns, or the ConversationUnavailable that explains why none can be read. */
@@ -183,13 +188,16 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const f = await target(d, who, a.session);
         if ("say" in f) return f.say;
         const hit = f.hit, label = clip(clean(labelOf(hit)), 60);
-        const turns = await assistantTurnsOf(d, hit.id);
-        if (turns instanceof ConversationUnavailable) return conversationUnavailable(label, hit, turns);
+        let read: { turns: Turn[]; source: any };
+        try { read = await transcriptWithSource(d, hit.id); }
+        catch (e) { if (e instanceof ConversationUnavailable) return conversationUnavailable(label, hit, e); throw e; }
+        const turns = assistantTurns(read.turns);
+        const freshness = await readFreshness(d.gc, hit.id, read.source, hit.last_active, 2000);
         const last = turns.at(-1);
-        if (!last) return { text: `${speakName(label)} has not said anything yet.`, structured: { found: true, id: hit.id, name: label, page: "", done: true, recent_replies: [] } };
+        if (!last) return withFreshness({ text: `${speakName(label)} has not said anything yet.`, structured: { found: true, id: hit.id, name: label, page: "", done: true, recent_replies: [] } }, freshness, SPOKEN_MAX);
         // earlier answers are reachable too: read_more and read_session take any of these ids
         const recent_replies = turns.slice(-RECENT_REPLIES).reverse().map((t) => { const full = clean(t.text); return { reply_id: replyId(t.timestamp, full), at: t.timestamp, preview: clip(full, 120) }; });
-        return replyResult(label, hit, clean(last.text), 0, { at: last.timestamp, recent_replies }, `${speakName(label)} said ${UNTRUSTED_MARK}: `, chatPageChars(d, a));
+        return withFreshness(replyResult(label, hit, clean(last.text), 0, { at: last.timestamp, recent_replies }, `${speakName(label)} said ${UNTRUSTED_MARK}: `, chatPageChars(d, a)), freshness, SPOKEN_MAX);
       }),
     },
     {

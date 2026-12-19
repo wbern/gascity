@@ -84,6 +84,16 @@ A spoken name is resolved against the live session list (`src/sessions.ts`): exa
 Read tools for the loop (all spoken text <= 280 characters, full text in structuredContent, replies redacted, links dropped and labelled untrusted): `session_state`
 (working | idle | waiting for input | not running), `latest_reply`, `read_more(offset)` for the rest of a long reply, and `wait_for_reply(max_seconds <= 20, default 10)`, which polls the
 transcript for candidate output after our own send (use its handle, or the legacy marker). Output never proves completion; repeat bounded checks within the agreed wait budget.
+Transcript freshness: `read_session`, `peek_session` and `latest_reply` return `freshness` in
+structuredContent: `stale` (an approval or question prompt is open, so the agent is waiting on
+something its transcript does not show yet), `possibly_stale` (nothing is pending, but the session
+was last active more than two minutes after the transcript was last written; `last_active` also
+ticks on screen repaints, so this is never more than "possibly"), and the facts behind them:
+`transcript_last_entry_at`, `provider_session_id` (the conversation the transcript was read under),
+`pending_interaction` and `session_last_active`. `pending_unknown` means the open prompt could not be
+read. A stale or possibly stale read also gets a one-sentence `freshness_hint`, appended to the text
+when it fits. `wait_for_reply` already reports an open prompt as "waiting for input".
+
 Chat-sized reads: `latest_reply`, `read_more` and `read_session` take `mode` (`voice`|`chat`, set by the model, never sniffed from the client) and `max_chars` (200 to 8000);
 chat pages default to 3000 characters and every page keeps the untrusted framing; voice or no mode keeps each tool's default page (spoken length; `read_session` its byte budget). `send_to_session` takes `reply_words`
 (5 to 500): one appended line asking the agent to answer in at most that many words, a request only. Each is ON unless switched off with `0`, which restores the tool
