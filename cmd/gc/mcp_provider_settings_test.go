@@ -14,7 +14,7 @@ import (
 // (name -> agent.toml body) and two city MCP servers: "notes", which every
 // session receives, and "sentry", which is limited to Codex on gpt-5.4 and
 // carries Codex-native settings.
-func writeProviderSettingsCity(t *testing.T, agents map[string]string) string {
+func writeProviderSettingsCity(t *testing.T, agents map[string]string) {
 	t.Helper()
 	clearGCEnv(t)
 	cityDir := t.TempDir()
@@ -61,7 +61,6 @@ include_models = ["gpt-5.4"]
 enabled_tools = ["search_issues"]
 startup_timeout_sec = 30
 `)
-	return cityDir
 }
 
 type codexMCPEntry struct {
