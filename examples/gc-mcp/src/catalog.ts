@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import { z } from "zod";
 import { GcError } from "./gc-client.js";
-import { readVerdict } from "./access.js";
+import { readDenyList, readVerdict } from "./access.js";
 import { spokenTitle } from "./briefing.js";
 import { redactDocument } from "./redact.js";
 import { disambiguation, resolveIn, spokenName, type SessionRef } from "./sessions.js";
@@ -20,6 +20,7 @@ const AGENT_SCOPE = "agent:";
 const SEGMENT_BAD = /[\\\x00-\x20?#%]/;
 const DESCRIPTION_MAX = 300;
 const ERRORS_MAX = 10;
+const AGENT_IN_ERROR = /\bagent\s+(\S+)/g;   // how the catalog's partial errors name an agent: "reading agent <name> private skills failed; ..."
 
 /** An agent as the read policy sees it: its qualified name stands for every name a session of it carries. */
 export const agentRef = (name: string, pool?: string): SessionRef => ({ id: name, alias: name, template: pool || name, agent_name: name });
@@ -46,7 +47,12 @@ async function findAgent(d: Deps, who: WriteCtx | undefined, query: string): Pro
   if (Array.isArray(r?.items) && !r.partial && !r.next_cursor) {
     const res = resolveIn(refs, q);
     if (res.kind === "bad") return say("That is not a valid agent name.", { found: false, reason: "bad_name" });
-    if (res.kind === "many") return say(disambiguation(res.hits), { found: false, ambiguous: true, candidates: res.hits.slice(0, 6).map((h) => h.id) });
+    if (res.kind === "many") {   // a protected agent's name is never offered as a candidate
+      const shown = res.hits.filter((h) => readVerdict(d, who, h).ok), hidden = res.hits.length - shown.length;
+      if (!shown.length) return say(`I may not read any agent matching "${untrusted(q, 40)}".`, { found: false, allowed: false, reason: "denied_candidates", hidden_candidates: hidden });
+      const more = hidden ? ` (and ${plural(hidden, "agent")} I may not read)` : "";
+      return say(disambiguation(shown).replace(/, which one\?$/, `${more}, which one?`), { found: false, ambiguous: true, candidates: shown.slice(0, 6).map((h) => h.id), hidden_candidates: hidden });
+    }
     if (res.kind === "one") hit = res.hit;
     else return say(`No agent matches "${untrusted(q, 40)}".`, { found: false, reason: "no_agent" });
   } else {
@@ -87,6 +93,10 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const scopeRefusal = (scope: unknown): ToolResult | undefined =>
     typeof scope === "string" && scope.startsWith(AGENT_SCOPE) ? refusal(d, who, agentRef(scope.slice(AGENT_SCOPE.length))) : undefined;
   const readable = (name: string) => readVerdict(d, who, agentRef(name)).ok;
+  const listsSet = readDenyList(d).length > 0 || !!d.peekAllow?.length;
+  /** The same answer for a skill that does not exist and one only a protected agent has: neither is confirmed. */
+  const notReadable = (name: string): ToolResult => ({ text: clip(`I cannot read a skill named ${name} here: it does not exist, or only an agent I may not read has it.`, SPOKEN_MAX),
+    structured: { found: false, allowed: false, reason: "not_readable", name } });
 
   /** The scopes a name has in the catalog, readable ones only (the rest counted). */
   async function scopesOf(name: string): Promise<{ scopes: string[]; hidden: number }> {
@@ -150,11 +160,20 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const hidden = hiddenAgents.size || hiddenSkills ? ` (${hiddenSkills ? `${hiddenSkills} hidden, ` : ""}${plural(hiddenAgents.size, "protected agent")} not shown)` : "";
         const head = `${plural(total - hiddenSkills, "skill")}${agent ? ` for ${spokenName(agent)}` : ""}${hidden}`;
         const tail = partial ? " The catalog is incomplete: some skills could not be read." : "";
+        // A partial error can name an agent ("reading agent <name> private skills failed"): one naming an agent this token may not read is left out, and counted.
+        const partialErrors: string[] = [];
+        let hiddenErrors = 0;
+        for (const x of Array.isArray(r?.partial_errors) ? r.partial_errors as unknown[] : []) {
+          const e = String(x);
+          const named = [...e.matchAll(AGENT_IN_ERROR)].map((m) => m[1]);
+          if (named.some((n) => !readable(n)) || [...hiddenAgents].some((n) => e.includes(n))) hiddenErrors++;
+          else partialErrors.push(clip(e, 200));
+        }
         const names = [...new Set(items.map((i) => String(i.name)))];
         const text = names.length ? `${head}: ${nameList(names, SPOKEN_MAX - head.length - tail.length - 3)}.${tail}` : `${head}.${tail}`;
         return {
           text: clip(text, SPOKEN_MAX),
-          structured: { total, partial, partial_errors: (Array.isArray(r?.partial_errors) ? r.partial_errors as unknown[] : []).slice(0, ERRORS_MAX).map((x) => clip(String(x), 200)),
+          structured: { total, partial, partial_errors: partialErrors.slice(0, ERRORS_MAX), hidden_partial_errors: hiddenErrors,
             ...(agent ? { agent: agent.id } : {}), hidden_agents: hiddenAgents.size, hidden_skills: hiddenSkills, items },
         };
       }),
@@ -168,21 +187,35 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
       handler: guard(async (a = {}) => {
         const name = String(a.name ?? "").trim();
         if (!SKILL_NAME.test(name)) return { text: "That is not a valid skill name.", structured: { found: false, reason: "bad_name" } };
-        const scope = typeof a.scope === "string" ? a.scope : undefined, file = typeof a.file === "string" ? a.file : undefined;
+        let scope = typeof a.scope === "string" ? a.scope : undefined;
+        const file = typeof a.file === "string" ? a.file : undefined;
         const asked = scopeRefusal(scope);
         if (asked) return asked;
+        if (scope === undefined && listsSet) {
+          // With a read list set, an unscoped read picks its row from the catalog first, as the city would (the city row, else the only readable row), so a
+          // protected agent's private skill is never read, and a missing file or a binary one is never confirmed for it.
+          const r: any = await gc.get("/skills");
+          const rows = (Array.isArray(r?.items) ? r.items as any[] : []).filter((x) => x?.name === name && typeof x.scope === "string");
+          const open = rows.filter((x) => !scopeRefusal(x.scope));
+          if (!open.length) return notReadable(name);
+          if (open.some((x) => x.scope === "city")) scope = "city";
+          else if (open.length === 1) scope = String(open[0].scope);   // the protected rows are hidden from this caller, as in list_skills
+          // several readable rows and no city row: unscoped, the city refuses it as ambiguous and the answer lists only readable scopes
+        }
         let s: any;
         try { s = await gc.get(`/skill/${encodeURIComponent(name)}`, { scope, file }); }
         catch (e) { if (e instanceof GcError) { const said = await skillError(e, name, scope, file); if (said) return said; } throw e; }
         const found = scopeRefusal(s?.scope);   // read without a scope, the name's only row can be a protected agent's private skill
         if (found) return found;
+        if (listsSet && a.scope === undefined && (typeof s?.scope !== "string" || !s.scope)) return notReadable(name);   // no scope said whose it is: fail closed
         const raw = String(s?.content ?? "");
-        const contentId = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12);
+        const chat = pageChars(a);
+        // The page mode is part of the id: an offset is only meaningful in the text (and page size) it was cut from.
+        const contentId = crypto.createHash("sha256").update(`${raw}\u0000${chat ? `chat:${chat}` : "voice"}`).digest("hex").slice(0, 12);
         const at = { name: String(s?.name ?? name), scope: String(s?.scope ?? scope ?? ""), file: String(s?.file ?? file ?? "SKILL.md") };
         if (a.content_id && a.content_id !== contentId) {   // never continue an offset into a file that changed under it
-          return { text: "The skill file changed since the last page. Read it again from the start.", structured: { found: true, changed: true, reason: "content_changed", ...at, content_id: contentId } };
+          return { text: "The skill file or the page mode changed since the last page. Read it again from the start.", structured: { found: true, changed: true, reason: "content_changed", ...at, content_id: contentId } };
         }
-        const chat = pageChars(a);
         const truncated = s?.truncated === true;
         const base = { found: true, untrusted: true, ...at, origin: s?.origin, path: s?.path, ...(s?.description ? { description: untrusted(s.description, DESCRIPTION_MAX) } : {}),
           files: Array.isArray(s?.files) ? s.files : [], files_truncated: s?.files_truncated === true, truncated, content_id: contentId };
@@ -221,6 +254,10 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
         let r: any;
         try { r = await gc.get(path); }
         catch (e) { if (e instanceof GcError && e.status === 404) return agentNotFound(f.hit); throw e; }
+        // The record can name the agent's session and alias: the read lists apply to those names too, before anything of it is returned.
+        const named: SessionRef = { ...f.hit, ...(typeof r?.alias === "string" && r.alias ? { alias: r.alias } : {}), ...(typeof r?.session?.name === "string" && r.session.name ? { session_name: r.session.name } : {}) };
+        const late = refusal(d, who, named);
+        if (late) return late;
         const skills = (Array.isArray(r?.skills) ? r.skills as unknown[] : []).filter((x): x is string => typeof x === "string");
         const bead = typeof r?.active_bead === "string" && r.active_bead ? r.active_bead : undefined;
         let beadTitle = "";

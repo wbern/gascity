@@ -28,6 +28,7 @@ const BUILDER = {
   name: "rig-a/builder", display_name: "builder", description: "Implements refined stories in rig-a", provider: "claude", model: "opus", pack: "core", rig: "rig-a",
   state: "working", running: true, available: true, suspended: false, pack_derived: false, active_bead: "gcw-12345", activity: "working",
   skills: ["core.gc-work", "deploy-notes", "local-tricks"], prompt_template: "agents/builder/prompt.template.md", last_output: "secret stuff the tool must not echo",
+  session: { name: "s-builder-1", attached: false },
 };
 const SKILL_MD = "---\nname: deploy-notes\ndescription: How this city deploys\n---\n\n# Deploy notes\n\nUse `make deploy`. Never paste token: ghp_abcdefghijklmnopqrstuvwxyz0123456789 here.\n";
 const skillDetail = (over: Record<string, unknown> = {}) => ({
@@ -333,5 +334,136 @@ describe("agent_info", () => {
     const r = await tool("agent_info").handler({ name: "builder" });
     spoken(r.text);
     expect(r.structured).toMatchObject({ found: false, reason: "incomplete_agents" });
+  });
+});
+
+// Review follow-up (gcw-62llz.3): the read policy holds on every path a protected agent's name or skill could reach the caller.
+describe("catalog read policy, tightened", () => {
+  const PARTIAL_ERRORS = [
+    "reading agent rig-a/builder private skills failed; the supervisor log has the error",
+    "reading agent helper private skills failed; the supervisor log has the error",
+    "reading rig rig-a shared skill catalog failed; the supervisor log has the error",
+  ];
+  const partialRoute: Route = (p) => (p === "/skills" ? { body: { ...SKILLS, partial: true, partial_errors: PARTIAL_ERRORS } } : undefined);
+
+  it("list_skills: a partial error naming a protected agent is dropped and counted; the others pass through", async () => {
+    const { tool } = fixture(partialRoute, { readDeny: ["rig-a/*"] });
+    const r = await tool("list_skills").handler({});
+    spoken(r.text);
+    const s = r.structured as any;
+    expect(s.partial).toBe(true);
+    expect(s.partial_errors).toEqual([PARTIAL_ERRORS[1], PARTIAL_ERRORS[2]]);
+    expect(s.hidden_partial_errors).toBe(1);
+    expect(JSON.stringify(r)).not.toContain("rig-a/builder");
+  });
+  it("list_skills: with no read list nothing is dropped", async () => {
+    const { tool } = fixture(partialRoute);
+    const r = await tool("list_skills").handler({});
+    expect(r.structured).toMatchObject({ partial_errors: PARTIAL_ERRORS, hidden_partial_errors: 0 });
+  });
+
+  it("agent_info: an agent whose session name is protected is refused, though its qualified name is not", async () => {
+    const { tool, calls } = fixture(undefined, { readDeny: ["s-builder-*"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    spoken(r.text);
+    expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+    expect(JSON.stringify(r)).not.toMatch(/prompt\.template|deploy-notes|release checklist/);
+    expect(calls.some((c) => c.startsWith("/bead/"))).toBe(false);
+  });
+  it("agent_info: an agent whose alias is protected is refused", async () => {
+    const { tool } = fixture((p) => (p === "/agent/rig-a/builder" ? { body: { ...BUILDER, alias: "quiet-one" } } : undefined), { readDeny: ["quiet-one"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+  });
+
+  describe("read_skill without a scope", () => {
+    const onlyPrivate: Route = (p, q) => {
+      if (p === "/skills") return { body: { total: 1, items: [{ name: "secret-x", origin: "agent", scope: "agent:rig-a/builder", path: "secret-x", agents: ["rig-a/builder"] }] } };
+      if (p === "/skill/secret-x") return q.get("file") === "pic.png" ? problem(415, "skill-file-not-text", "not text") : problem(404, "skill-file-not-found", "skill file x.md not found");
+      return undefined;
+    };
+    it("the only row a protected agent's private skill: refused without reading it, and without saying whether the file exists", async () => {
+      for (const file of ["x.md", "pic.png", undefined]) {
+        const { tool, calls } = fixture(onlyPrivate, { readDeny: ["rig-a/*"] });
+        const r = await tool("read_skill").handler({ name: "secret-x", ...(file ? { file } : {}) });
+        spoken(r.text);
+        expect(r.structured, String(file)).toMatchObject({ found: false, allowed: false, reason: "not_readable" });
+        expect(r.text).not.toMatch(/no file|not text|rig a|builder/i);
+        expect(calls.some((c) => c.startsWith("/skill/")), String(file)).toBe(false);
+      }
+    });
+    it("a missing skill gets the same answer as a protected one", async () => {
+      const { tool } = fixture(onlyPrivate, { readDeny: ["rig-a/*"] });
+      const missing = await tool("read_skill").handler({ name: "never-was" });
+      const hidden = await tool("read_skill").handler({ name: "secret-x" });
+      expect(missing.text).toBe(hidden.text.replace("secret-x", "never-was"));
+      expect(missing.structured).toMatchObject({ reason: "not_readable" });
+    });
+    it("a readable only row is read under its own scope", async () => {
+      const { tool, calls } = fixture((p) => (p === "/skill/local-tricks" ? { body: skillDetail({ name: "local-tricks", scope: "agent:helper" }) } : p === "/skills" ? { body: { total: 2, items: SKILLS.items.slice(2) } } : undefined), { readDeny: ["rig-a/*"] });
+      const r = await tool("read_skill").handler({ name: "local-tricks" });
+      expect(r.structured).toMatchObject({ found: true, scope: "agent:helper" });
+      expect(calls).toContain("/skill/local-tricks?scope=agent%3Ahelper");
+    });
+    it("a response without a scope is not readable while a read list is set", async () => {
+      const { tool } = fixture((p) => (p === "/skill/deploy-notes" ? { body: { ...skillDetail(), scope: undefined } } : p === "/skills" ? { body: { total: 1, items: [{ ...SKILLS.items[1], scope: "rig:rig-b" }] } } : undefined), { readDeny: ["rig-a/*"] });
+      const r = await tool("read_skill").handler({ name: "deploy-notes" });
+      expect(r.structured).toMatchObject({ found: false, allowed: false, reason: "not_readable" });
+      expect(JSON.stringify(r)).not.toContain("Deploy notes");
+    });
+  });
+
+  it("an ambiguous agent name never speaks a protected candidate", async () => {
+    const agents = { total: 3, items: [...AGENTS.items, { name: "rig-b/builder", state: "idle", running: true }] };
+    const { tool } = fixture((p) => (p === "/agents" ? { body: agents } : undefined), { readDeny: ["rig-a/*"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    spoken(r.text);
+    expect(JSON.stringify(r)).not.toContain("rig-a");
+    expect(r.text).toMatch(/rig-b slash builder/);
+    expect(r.structured).toMatchObject({ found: false, ambiguous: true, candidates: ["rig-b/builder"], hidden_candidates: 1 });
+    const all = fixture((p) => (p === "/agents" ? { body: agents } : undefined), { readDeny: ["*/builder"] });
+    const r2 = await all.tool("agent_info").handler({ name: "builder" });
+    expect(JSON.stringify(r2)).not.toMatch(/rig-a|rig-b/);
+    expect(r2.structured).toMatchObject({ found: false, allowed: false });
+  });
+
+  it("read_skill: a continuation in another page mode is detected, never spliced", async () => {
+    const content = Array.from({ length: 40 }, (_, i) => `Line ${i} of the notes.`).join("\n");
+    const { tool } = fixture((p) => (p === "/skill/long" ? { body: skillDetail({ name: "long", path: "long", content }) } : undefined));
+    const first = await tool("read_skill").handler({ name: "long", mode: "chat", max_chars: 200 });
+    const next = (first.structured as any).continue_read.arguments;
+    const voice = await tool("read_skill").handler({ ...next, mode: "voice", max_chars: undefined });
+    expect(voice.structured).toMatchObject({ changed: true, reason: "content_changed" });
+    const bigger = await tool("read_skill").handler({ ...next, max_chars: 400 });
+    expect(bigger.structured).toMatchObject({ changed: true, reason: "content_changed" });
+    const same = await tool("read_skill").handler(next);
+    expect(same.structured).toMatchObject({ found: true, offset: next.offset });
+  });
+
+  it("read_skill: chat pages work with GC_MCP_CHAT_READS=0", async () => {
+    const { tool } = fixture(undefined, { chatReads: false });
+    expect(Object.keys(tool("read_skill").inputShape)).toEqual(expect.arrayContaining(["mode", "max_chars"]));
+    const r = await tool("read_skill").handler({ name: "deploy-notes", mode: "chat" });
+    expect(r.structured).toMatchObject({ mode: "chat", max_chars: 3000, transformation: "secret_redaction_only", done: true });
+  });
+
+  describe("the read allow list (GC_MCP_PEEK_ALLOW)", () => {
+    it("list_skills: an agent outside it is refused, and without agent its name and private skills are hidden and counted", async () => {
+      const { tool, calls } = fixture(undefined, { peekAllow: ["helper"] });
+      const r = await tool("list_skills").handler({ agent: "builder" });
+      expect(r.structured).toMatchObject({ allowed: false, reason: "not_in_allow_list" });
+      expect(calls.some((c) => c.startsWith("/skills"))).toBe(false);
+      const all = await tool("list_skills").handler({});
+      expect(all.structured).toMatchObject({ hidden_skills: 1, hidden_agents: 1 });
+      expect(JSON.stringify((all.structured as any).items)).not.toContain("rig-a/builder");
+    });
+    it("read_skill: a private skill of an agent outside it is refused, and one of an agent inside it is read", async () => {
+      const { tool, calls } = fixture((p) => (p === "/skill/local-tricks" ? { body: skillDetail({ name: "local-tricks", scope: "agent:helper" }) } : undefined), { peekAllow: ["helper"] });
+      const r = await tool("read_skill").handler({ name: "local-tricks", scope: "agent:rig-a/builder" });
+      expect(r.structured).toMatchObject({ allowed: false, reason: "not_in_allow_list" });
+      expect(calls.some((c) => c.startsWith("/skill/"))).toBe(false);
+      const ok = await tool("read_skill").handler({ name: "local-tricks", scope: "agent:helper" });
+      expect(ok.structured).toMatchObject({ found: true });
+    });
   });
 });
