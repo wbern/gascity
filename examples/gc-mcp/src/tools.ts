@@ -7,11 +7,11 @@ import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
-import { buildVoiceTools } from "./voice.js";
+import { buildVoiceTools, MAX_WAIT_S, waitForReply } from "./voice.js";
 import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
 import { readVerdict } from "./access.js";
-import { INTENTS, MAX_WRITE_TEXT, REPLY_WORDS_HINT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, WRITE_SCOPE, validReplyWords, withReplyWords, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
+import { INTENTS, MAX_WRITE_TEXT, REPLY_WORDS_HINT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, VOICE_REPLY_WORDS, WRITE_SCOPE, validReplyWords, withReplyWords, withVoiceLine, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
 import { MAX_OPTION_CHARS } from "./pending.js";
 import { buildStepUpTools, LOCKED_WRITE_HINT, unlockState } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
@@ -54,10 +54,17 @@ export interface Deps {
   anythingBack?: boolean;       // GC_MCP_ANYTHING_BACK: latest_reply and wait_for_reply take cursor and, with no session or handle, answer over all open sends
   // gcw-5vp0x: ON unless false; false = mail_send and mail_reply exactly as before (no notify or dedup arguments).
   mailNotify?: boolean;         // GC_MCP_MAIL_NOTIFY: mail_send takes notify and dedup, mail_reply takes notify, posted to the API as they are
+  // gcw-ijh0a voice dialogue switches: each is ON unless false, and false leaves its tools exactly as they were.
+  voiceReplyBudget?: boolean;   // GC_MCP_VOICE_REPLY_BUDGET: wait_for_reply returns a reply_words send's final reply whole when it fits clamp(reply_words*8, 280, 1200)
+  sendWait?: boolean;           // GC_MCP_SEND_WAIT: send_to_session takes wait (1-20 s) and waits for the answer in the same call
+  voiceLine?: boolean;          // GC_MCP_VOICE_LINE: send_to_session takes voice, one standard spoken-conversation line, reply_words 60 by default
   scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
 }
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
+// send_to_session's wait and voice arguments (gcw-ijh0a S2, S3).
+const SEND_WAIT_HINT = `Seconds (1-${MAX_WAIT_S}) to wait for the answer in this same call, as wait_for_reply on the new handle; follow its continue_wait if it has not finished.`;
+const VOICE_HINT = "true in a spoken conversation: adds one line asking for a short spoken answer (no lists, paths, code or markdown); reply_words defaults to 60.";
 
 /** A domain tool's arguments: with mail notify off (gcw-5vp0x), the mail tools' are exactly as before, without notify and dedup. */
 function domainShape(kind: DomainOp, d: Deps): z.ZodRawShape {
@@ -226,6 +233,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return reads;
   const gate = d.writes;
   const replyWords = d.replyWords !== false;
+  const sendWait = d.sendWait !== false, voiceLine = d.voiceLine !== false;
   const WRITE_ANN = { destructiveHint: true, openWorldHint: true, idempotentHint: false } as const;             // text an agent will act on
   const DOMAIN_ANN: Record<DomainOp, ToolDef["annotations"]> = {
     mail_send: WRITE_ANN, mail_reply: WRITE_ANN, bead_sling: WRITE_ANN,
@@ -237,13 +245,23 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       name: "send_to_session", title: "Say something to an agent", isWrite: true,
       description: "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once: then use wait_for_reply for the answer. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
       inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional(),
-        ...(replyWords ? { reply_words: z.number().int().min(REPLY_WORDS_MIN).max(REPLY_WORDS_MAX).optional().describe(REPLY_WORDS_HINT) } : {}) },
+        ...(replyWords ? { reply_words: z.number().int().min(REPLY_WORDS_MIN).max(REPLY_WORDS_MAX).optional().describe(REPLY_WORDS_HINT) } : {}),
+        ...(sendWait ? { wait: z.number().int().min(1).max(MAX_WAIT_S).optional().describe(SEND_WAIT_HINT) } : {}),
+        ...(voiceLine ? { voice: z.boolean().optional().describe(VOICE_HINT) } : {}) },
       annotations: WRITE_ANN,
       handler: async (a) => {
-        const n = replyWords ? a.reply_words : undefined;
+        const voice = voiceLine && a.voice === true;
+        const n = (replyWords ? a.reply_words : undefined) ?? (voice ? VOICE_REPLY_WORDS : undefined);
         if (n !== undefined && !validReplyWords(n)) return { text: `reply_words must be a whole number from ${REPLY_WORDS_MIN} to ${REPLY_WORDS_MAX}, so nothing was sent.`, structured: { sent: false, reason: "bad_reply_words" } };
-        const text = n === undefined ? String(a.text) : withReplyWords(String(a.text), n);
-        return gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default");
+        const wait = sendWait ? a.wait : undefined;
+        if (wait !== undefined && !(Number.isInteger(wait) && wait >= 1 && wait <= MAX_WAIT_S)) return { text: `wait must be a whole number of seconds from 1 to ${MAX_WAIT_S}, so nothing was sent.`, structured: { sent: false, reason: "bad_wait" } };
+        const said = voice ? withVoiceLine(String(a.text)) : String(a.text);
+        const text = n === undefined ? said : withReplyWords(said, n);
+        const sent = await gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default", n);
+        if (wait === undefined || sent.structured.sent !== true || typeof sent.structured.handle !== "string") return sent;
+        // The same wait as wait_for_reply on the new handle: its result, with the send's own result under send.
+        const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: wait });
+        return { text: waited.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
       },
     },
     {

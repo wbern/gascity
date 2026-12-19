@@ -98,6 +98,12 @@ Chat-sized reads: `latest_reply`, `read_more` and `read_session` take `mode` (`v
 chat pages default to 3000 characters and every page keeps the untrusted framing; voice or no mode keeps each tool's default page (spoken length; `read_session` its byte budget). `send_to_session` takes `reply_words`
 (5 to 500): one appended line asking the agent to answer in at most that many words, a request only. Each is ON unless switched off with `0`, which restores the tool
 exactly: `GC_MCP_CHAT_READS`, `GC_MCP_WAIT_DEFAULT_10S` (`0` = the 15 s default), `GC_MCP_REPLY_WORDS`.
+Voice dialogue: a send with `reply_words` gets its final reply whole from `wait_for_reply` when it fits `reply_words`×8 characters (280 to 1200), with
+"Speak this as-is", instead of a spoken page and `read_more`; a longer reply, a send without `reply_words` and interim progress keep the spoken page.
+`send_to_session` takes `wait` (1 to 20 s): it sends, then waits on the new handle in the same call and answers as `wait_for_reply` does (`continue_wait`,
+`turn_complete`, blockers), with the send's own result under `send`; a refused send is returned as it is. `send_to_session` takes `voice: true`: one standard
+line asking for a short spoken answer (no lists, paths, code or markdown) and `reply_words` 60 unless given. Each is ON unless switched off with `0`, which
+restores the tool exactly: `GC_MCP_VOICE_REPLY_BUDGET`, `GC_MCP_SEND_WAIT`, `GC_MCP_VOICE_LINE`.
 Anything back? `wait_for_reply` and `latest_reply` with no `session` and no `handle` answer over every open send handle in the caller's scope: per agent a
 new final reply (turn ended) with a short untrusted preview and `reply_id`, still working, waiting for input, reporting an error, or nothing new, plus one
 spoken summary ("helper answered; builder is still working"). Only session records are polled; a transcript is read only for an agent whose turn is

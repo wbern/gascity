@@ -144,8 +144,26 @@ function chatPage(label: string, full: string, offset: number, max: number): { t
   return { text: `${speakName(label)} said ${UNTRUSTED_MARK}: ${chunk.chunk}${chunk.done ? "" : " (More: read_more with next_offset and reply_id.)"}`, chunk };
 }
 
-/** The spoken text plus ONLY the page that was spoken: never the whole reply again on every call. `chat` is a chat page size (chat reads). */
-function replyResult(label: string, hit: SessionRef, full: string, offset: number, extra: Record<string, unknown>, lead: string, chat?: number): ToolResult {
+// A voice reply budget (GC_MCP_VOICE_REPLY_BUDGET, on by default, gcw-ijh0a): a reply to a send that asked for reply_words comes back whole when it fits
+// reply_words*8 characters, clamped to VOICE_BUDGET_MIN..VOICE_BUDGET_MAX, so a short answer is one call instead of a spoken page plus read_more.
+export const VOICE_BUDGET_MIN = SPOKEN_MAX;
+export const VOICE_BUDGET_MAX = 1200;
+export const VOICE_CHARS_PER_WORD = 8;
+/** The whole-reply budget of a send that asked for replyWords; undefined (the spoken page) without them. */
+export function voiceBudget(replyWords: number | undefined): number | undefined {
+  if (replyWords === undefined || !Number.isFinite(replyWords)) return undefined;
+  return Math.min(VOICE_BUDGET_MAX, Math.max(VOICE_BUDGET_MIN, Math.floor(replyWords) * VOICE_CHARS_PER_WORD));
+}
+export const SPEAK_AS_IS = "Speak this as-is. ";
+
+/** The spoken text plus ONLY the page that was spoken: never the whole reply again on every call. `chat` is a chat page size (chat reads).
+ *  `budget` (a voice reply budget) returns the whole reply from offset 0 as one spoken text when it fits; a longer reply keeps the spoken page. */
+function replyResult(label: string, hit: SessionRef, full: string, offset: number, extra: Record<string, unknown>, lead: string, chat?: number, budget?: number): ToolResult {
+  if (!chat && budget !== undefined && offset === 0 && full.length <= budget) {
+    return { text: `${SPEAK_AS_IS}${lead}${full}`, structured: { found: true, id: hit.id, name: label, untrusted: true, page: full, total_chars: full.length, offset: 0,
+      next_offset: full.length, done: true, voice_budget: budget, speak_as_is: true, reply_id: replyId(extra.at as string | undefined, full),
+      read_original: { tool: "read_session", arguments: { session: hit.id, reply_id: replyId(extra.at as string | undefined, full) } }, ...extra } };
+  }
   const sp = chat ? chatPage(label, full, offset, chat) : speak(`${lead}`, full, offset);
   return { text: sp.text, structured: { found: true, id: hit.id, name: label, untrusted: true, page: sp.chunk.chunk, total_chars: full.length, offset,
     next_offset: sp.chunk.next, done: sp.chunk.done, reply_id: replyId(extra.at as string | undefined, full), read_original: { tool: "read_session", arguments: { session: hit.id, reply_id: replyId(extra.at as string | undefined, full) } },
@@ -153,7 +171,6 @@ function replyResult(label: string, hit: SessionRef, full: string, offset: numbe
 }
 
 export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
-  const clock = d.clock ?? realClock;
   const sess = z.string().min(1).max(128).optional();
   // Each switch off leaves its tools exactly as they were: no new arguments, no new words in the description.
   const sized = d.chatReads === false ? {} : pageShape;
@@ -223,156 +240,167 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
       name: "wait_for_reply", title: "Wait for the agent's answer",
       description: `Use to wait ${waitDefault} s (max ${MAX_WAIT_S}) for an agent's answer; pass the handle from send_to_session. turn_complete true is the turn's final message; interim true is progress, never its answer. Follow continue_wait after empty windows or interim progress within the total budget; pass a reply_id as after_reply_id to skip it. Retry unchanged only if a response was lost. Never resend. cancel_wait stops tracking only.`,
       inputShape: { session: sess, max_seconds: z.number().int().min(1).max(MAX_WAIT_S).optional(), since: z.string().max(24).optional(), handle: z.string().min(1).max(64).optional(), after_reply_id: z.string().regex(/^[a-f0-9]{12}$/).optional(), cancel_wait: z.boolean().optional() }, annotations: RO,
-      handler: guard(async (a) => {
-        const start = clock.now();
-        const wait = Math.min(MAX_WAIT_S, Math.max(1, Math.floor(Number(a.max_seconds ?? waitDefault)) || waitDefault)) * 1000;
-        const deadline = start + wait;
-        const readBudget = (cap = 8000): number => {
-          const remaining = deadline - clock.now();
-          if (remaining <= 0) throw new GcError(0, "wait deadline reached", "timeout");
-          return Math.min(cap, remaining);
-        };
-        const continuation = (boundary: { handle: string } | { session: string; since: string }, afterReplyId?: string) => ({
-          tool: "wait_for_reply",
-          arguments: { ...boundary, ...(afterReplyId ? { after_reply_id: afterReplyId } : {}), max_seconds: wait / 1000 },
-        });
-        const timedOut = (): ToolResult => ({
-          text: "The bounded wait ended before the read could be confirmed. Completion is unknown; do not resend.",
-          structured: { found: false, complete: false, completion: "not_proven", reply_available: false,
-            reason: clock.now() >= deadline ? "wait_deadline" : "read_timeout", waited_ms: clock.now() - start, handle: a.handle,
-            ...(a.handle ? { continue_wait: continuation({ handle: a.handle }, a.after_reply_id) } : {}) },
-        });
-        const client = who?.principal ?? who?.client ?? "";
-        const cancelled = (): ToolResult => ({ text: "Cancelled this tracking wait. No interruption was sent to the agent.", structured: { found: true, reason: "wait_cancelled", tracking_only: true, agent_interrupted: false, complete: false, completion: "not_proven", reply_available: false, page: "", handle: a.handle, waited_ms: clock.now() - start } });
-        const trackingStatus = (): ToolResult | undefined => {
-          if (!a.handle) return undefined;
-          const current = d.markers?.resolve(client, a.handle);
-          if (!current) return { text: "That send handle is unavailable. Do not resend automatically.", structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
-          return current.cancelledAt !== undefined ? cancelled() : undefined;
-        };
-        if (a.cancel_wait === true && !a.handle) return { text: "Cancelling a tracking wait requires its send handle.", structured: { found: false, reason: "handle_required" } };
-        const tracked = a.handle ? d.markers?.resolve(client, a.handle) : undefined;
-        if (a.handle && !tracked) return { text: "That send handle is unavailable for this connection. Do not resend automatically.", structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
-        if (tracked && (a.session || a.since)) return { text: "Use the send handle alone so its original target and boundary are preserved.", structured: { found: false, reason: "conflicting_boundary" } };
-        if (a.cancel_wait === true && tracked) {
-          if (!d.markers?.cancelWait(client, a.handle)) return trackingStatus()!;
-          return cancelled();
-        }
-        const stopped = trackingStatus(); if (stopped) return stopped;
-        const cancellation = tracked ? new AbortController() : undefined;
-        const unwatch = tracked ? d.markers!.watchCancellation(client, a.handle, () => cancellation!.abort()) : () => {};
-        try {
-          let f: Found;
-          try { f = await target(d, who, tracked?.session ?? a.session, () => readBudget(), cancellation?.signal); }
-          catch (e) { const stopped = trackingStatus(); if (stopped) return stopped; if (e instanceof GcError && e.kind === "timeout") return timedOut(); throw e; }
-          const stoppedAfterLookup = trackingStatus(); if (stoppedAfterLookup) return stoppedAfterLookup;
-          if (clock.now() >= deadline) return timedOut();
-          if ("say" in f) return { ...f.say, structured: { ...f.say.structured, waited_ms: clock.now() - start } };
-          if (tracked && String(f.hit.id) !== tracked.session) return { text: "The original send target is unavailable. This handle cannot follow a replacement agent. Do not resend automatically.", structured: { found: false, reason: "handle_target_unavailable", complete: false, completion: "not_proven", handle: a.handle } };
-          const hit = f.hit, label = clip(clean(labelOf(hit)), 60);
-          // "since when": the caller's marker, else the last time THIS client sent to this session, else now (the next reply from here on)
-          const since = tracked?.since ?? parseMarker(a.since) ?? d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id)) ?? start;
-          const boundary = a.handle ? { handle: a.handle } : { session: hit.id, since: `m${since}` };
-          let seen = "", at: string | undefined, polls = 0, fetches = 0, lastSig = "", lastFetchAt = -Infinity, dirty = false, cursorMissing = false, candidateMissing = false;
-          let interim = undefined as { text: string; at?: string } | undefined, turn = "unknown" as TurnState, seenTurn = "unknown" as TurnState;
-          // The session record is small; a transcript segment can be hundreds of KB. So poll the record to notice change and read the transcript only when
-          // something changed, at least every 7.5 s, and never more than 3 times per call.
-          const readTranscript = waitTranscript(d.gc, hit.id, since);
-          const idOf = (t: Turn) => replyId(t.timestamp, clean(t.text));
-          const fetchReply = async (): Promise<void> => {
-            fetches++; lastFetchAt = clock.now(); dirty = false;
-            const turnAtFetch = turn;   // the record was read BEFORE the transcript, so text newer than it is still judged by the next poll
-            const turns = assistantTurns(await readTranscript(readBudget(4000), cancellation?.signal));
-            const fresh = turns.filter((t) => Date.parse(String(t.timestamp ?? "")) > since);
-            // The caller acknowledges a particular candidate explicitly, never server-side.
-            const index = a.after_reply_id ? fresh.findIndex(t => idOf(t) === a.after_reply_id) : -1;
-            cursorMissing = !!a.after_reply_id && index < 0;
-            const candidates = cursorMissing ? [] : fresh.slice(index + 1);
-            const client = who?.principal ?? who?.client ?? "";
-            const pinnedBefore = tracked && !a.after_reply_id ? d.markers?.resolve(client, a.handle)?.firstReplyId : undefined;
-            let next: Turn | undefined;
-            interim = undefined;
-            if (pinnedBefore) {
-              // A pinned reply is what this handle answered before: a retried lost response gets the same one, whatever the turn is doing now.
-              next = fresh.find(t => idOf(t) === pinnedBefore);
-              candidateMissing = !next;
-            } else if (turnAtFetch === "running") {
-              // Text written while the turn is still running is progress (often the first block before tool calls), never the answer: keep waiting.
-              const last = candidates.at(-1);
-              if (last) interim = { text: clean(last.text), at: last.timestamp };
-            } else if (turnAtFetch === "ended") {
-              // The turn is over: its LAST message after the boundary is the answer. Only a final answer is ever pinned to a handle.
-              next = candidates.at(-1);
-              if (next && tracked && !a.after_reply_id) {
-                const pinned = d.markers?.pinFirstReply(client, a.handle, idOf(next));
-                if (pinned !== idOf(next)) { next = pinned ? fresh.find(t => idOf(t) === pinned) : undefined; candidateMissing = !next; }
-              }
-            } else {
-              // No turn signal: the earlier behaviour. The first following candidate (or the pinned first one for a handle) makes a retry repeatable.
-              next = cursorMissing ? undefined : a.after_reply_id ? fresh[index + 1] : fresh.at(-1);
-              if (tracked && !a.after_reply_id) {
-                const first = fresh[0];
-                const pinned = first ? d.markers?.pinFirstReply(client, a.handle, idOf(first)) : undefined;
-                next = pinned ? fresh.find(t => idOf(t) === pinned) : undefined;
-                candidateMissing = (!!first && !pinned) || (!!pinned && !next);
-              }
-            }
-            if (next) { seen = clean(next.text); at = next.timestamp; seenTurn = pinnedBefore ? turn : turnAtFetch; }
-          };
-          for (;;) {
-            const stopped = trackingStatus(); if (stopped) return stopped;
-            if (clock.now() >= deadline) break;
-            polls++;
-            let detail: any = null;
-            try { detail = await d.gc.get(`/session/${encodeURIComponent(hit.id)}`, {}, readBudget(3000), undefined, cancellation?.signal); } catch { /* the transcript read below still tells */ }
-            const stoppedAfterRead = trackingStatus(); if (stoppedAfterRead) return stoppedAfterRead;
-            if (clock.now() >= deadline) break;
-            const programState = detail?.program_status?.state;
-            const blocker = programState === "blocked" || programState === "error" ? {
-              state: programState === "blocked" ? "waiting for input" : "reporting an error", source: "program_status",
-              kind: programState === "blocked" && ["permission", "question", "auth"].includes(detail?.program_status?.kind) ? detail.program_status.kind : undefined,
-            } : undefined;
-            const sig = `${detail?.last_active}|${detail?.activity}|${detail?.turn?.state}|${detail?.program_status?.state}|${detail?.state}`;
-            if (sig !== lastSig) { lastSig = sig; dirty = true; }
-            turn = blocker ? "unknown" : turnState(detail, hit);
-            // While the turn runs, keep the last transcript read in reserve for the moment it ends: a live agent changes its record on every poll.
-            const fetchCap = turn === "running" ? MAX_TRANSCRIPT_FETCHES - 1 : MAX_TRANSCRIPT_FETCHES;
-            if (turn === "ended" && interim && fetches >= MAX_TRANSCRIPT_FETCHES) break;   // the answer cannot be read in this call: report the progress, never call it the answer
-            if (fetches < fetchCap && (fetches === 0 || dirty || clock.now() - lastFetchAt >= RECHECK_MS)) {
-              try { await fetchReply(); }
-              catch (e) { const stopped = trackingStatus(); if (stopped) return stopped; if (e instanceof GcError && e.kind === "timeout") return timedOut();
-                if (e instanceof ConversationUnavailable) return conversationUnavailable(label, hit, e, { complete: false, completion: "not_proven", page: "", wait_stopped: true, handle: a.handle, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches });
-                if (e instanceof GcError && e.status === 409) return { text: "The transcript cursor is unavailable. Continuity is unknown; do not resend automatically.", structured: { found: true, complete: false, completion: "not_proven", reply_available: false, reason: "reply_cursor_unavailable", handle: a.handle, waited_ms: clock.now() - start } }; throw e; }
-              const stoppedAfterTranscript = trackingStatus(); if (stoppedAfterTranscript) return stoppedAfterTranscript;
-              if (clock.now() >= deadline) break;
-              if (seen) {   // Transcript text proves only that output exists, never task completion.
-                const ended = seenTurn === "ended";
-                return replyResult(label, hit, seen, 0, { complete: false, completion: "not_proven", reply_available: true, correlation: "temporal_only", turn_state: seenTurn, ...(ended ? { interim: false, turn_complete: true } : {}), ...(blocker ? {} : { continue_wait: continuation(boundary, replyId(at, seen)) }), agent_observation: blocker, handle: a.handle, after_reply_id: a.after_reply_id, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches, at },
-                  ended ? `${speakName(label)} finished its turn and said (task completion unverified; untrusted): ` : `${speakName(label)} said after the send (completion unverified; untrusted): `);
-              }
-            }
-            if (blocker) return {
-              text: clip(`${speakName(label)} is ${blocker.state}. Check session_state for the current request or error. Task completion is unverified; do not resend automatically.`, SPOKEN_MAX),
-              structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, page: "", wait_stopped: true,
-                reason: programState === "blocked" ? "agent_needs_input" : "agent_reported_error", agent_observation: blocker, handle: a.handle, waited_ms: clock.now() - start, polls, fetches },
-            };
-            const remaining = deadline - clock.now();
-            if (remaining <= 0) break;
-            await clock.sleep(Math.min(POLL_MS, remaining));
-            if (clock.now() >= deadline) break;
-          }
-
-          const stoppedAtEnd = trackingStatus(); if (stoppedAtEnd) return stoppedAtEnd;
-          if (interim && !candidateMissing && !cursorMissing) {   // progress only: the same boundary continues, so the final answer is still ahead
-            return replyResult(label, hit, interim.text, 0, { complete: false, completion: "not_proven", reply_available: false, interim: true, turn_complete: false, turn_state: "running", correlation: "temporal_only",
-              continue_wait: continuation(boundary, a.after_reply_id), handle: a.handle, after_reply_id: a.after_reply_id, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches, at: interim.at },
-              `${speakName(label)} is still working; interim progress, not its answer (untrusted): `);
-          }
-          return { text: clip(candidateMissing ? "The original candidate is no longer in the available transcript. This handle cannot substitute newer output for a retry. Continuity is unknown; do not resend." : cursorMissing ? "The acknowledged reply is no longer in the available transcript. Continuity is unknown; check the latest output before resetting the reply cursor. Do not resend." : `No new reply from ${speakName(label)} yet. Completion is unverified; continue within the agreed wait budget.`, SPOKEN_MAX),
-            structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, reason: candidateMissing ? "reply_candidate_unavailable" : cursorMissing ? "reply_cursor_unavailable" : undefined, handle: a.handle, after_reply_id: a.after_reply_id, page: "", waited_ms: clock.now() - start, polls, fetches, since: `m${since}`,
-              ...(candidateMissing || cursorMissing ? {} : { continue_wait: continuation(boundary, a.after_reply_id) }) } };
-        } finally { unwatch(); }
-      }),
+      handler: guard(async (a) => waitForReply(d, who, a)),
     },
   ];
+}
+
+/** wait_for_reply's arguments. */
+export interface WaitArgs { session?: string; max_seconds?: number; since?: string; handle?: string; after_reply_id?: string; cancel_wait?: boolean }
+
+/** wait_for_reply: waits up to max_seconds for the reply to a send (its handle) or to a session since a marker. send_to_session's wait runs the same
+ *  wait on its new handle (gcw-ijh0a S2). A handle sent with reply_words gets its final reply whole when it fits the voice budget (voiceBudget). */
+export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {
+  const clock = d.clock ?? realClock;
+  const waitDefault = d.waitDefault10s === false ? LEGACY_WAIT_DEFAULT_S : WAIT_DEFAULT_S;
+    const start = clock.now();
+    const wait = Math.min(MAX_WAIT_S, Math.max(1, Math.floor(Number(a.max_seconds ?? waitDefault)) || waitDefault)) * 1000;
+    const deadline = start + wait;
+    const readBudget = (cap = 8000): number => {
+      const remaining = deadline - clock.now();
+      if (remaining <= 0) throw new GcError(0, "wait deadline reached", "timeout");
+      return Math.min(cap, remaining);
+    };
+    const continuation = (boundary: { handle: string } | { session: string; since: string }, afterReplyId?: string) => ({
+      tool: "wait_for_reply",
+      arguments: { ...boundary, ...(afterReplyId ? { after_reply_id: afterReplyId } : {}), max_seconds: wait / 1000 },
+    });
+    const timedOut = (): ToolResult => ({
+      text: "The bounded wait ended before the read could be confirmed. Completion is unknown; do not resend.",
+      structured: { found: false, complete: false, completion: "not_proven", reply_available: false,
+        reason: clock.now() >= deadline ? "wait_deadline" : "read_timeout", waited_ms: clock.now() - start, handle: a.handle,
+        ...(a.handle ? { continue_wait: continuation({ handle: a.handle }, a.after_reply_id) } : {}) },
+    });
+    const client = who?.principal ?? who?.client ?? "";
+    const cancelled = (): ToolResult => ({ text: "Cancelled this tracking wait. No interruption was sent to the agent.", structured: { found: true, reason: "wait_cancelled", tracking_only: true, agent_interrupted: false, complete: false, completion: "not_proven", reply_available: false, page: "", handle: a.handle, waited_ms: clock.now() - start } });
+    const trackingStatus = (): ToolResult | undefined => {
+      if (!a.handle) return undefined;
+      const current = d.markers?.resolve(client, a.handle);
+      if (!current) return { text: "That send handle is unavailable. Do not resend automatically.", structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
+      return current.cancelledAt !== undefined ? cancelled() : undefined;
+    };
+    if (a.cancel_wait === true && !a.handle) return { text: "Cancelling a tracking wait requires its send handle.", structured: { found: false, reason: "handle_required" } };
+    const tracked = a.handle ? d.markers?.resolve(client, a.handle) : undefined;
+  // A send that asked for reply_words gets its final reply whole when it fits (GC_MCP_VOICE_REPLY_BUDGET); interim progress keeps the spoken page.
+  const budget = d.voiceReplyBudget === false ? undefined : voiceBudget(tracked?.replyWords);
+    if (a.handle && !tracked) return { text: "That send handle is unavailable for this connection. Do not resend automatically.", structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
+    if (tracked && (a.session || a.since)) return { text: "Use the send handle alone so its original target and boundary are preserved.", structured: { found: false, reason: "conflicting_boundary" } };
+    if (a.cancel_wait === true && tracked) {
+      if (!d.markers?.cancelWait(client, a.handle!)) return trackingStatus()!;
+      return cancelled();
+    }
+    const stopped = trackingStatus(); if (stopped) return stopped;
+    const cancellation = tracked ? new AbortController() : undefined;
+    const unwatch = tracked ? d.markers!.watchCancellation(client, a.handle!, () => cancellation!.abort()) : () => {};
+    try {
+      let f: Found;
+      try { f = await target(d, who, tracked?.session ?? a.session, () => readBudget(), cancellation?.signal); }
+      catch (e) { const stopped = trackingStatus(); if (stopped) return stopped; if (e instanceof GcError && e.kind === "timeout") return timedOut(); throw e; }
+      const stoppedAfterLookup = trackingStatus(); if (stoppedAfterLookup) return stoppedAfterLookup;
+      if (clock.now() >= deadline) return timedOut();
+      if ("say" in f) return { ...f.say, structured: { ...f.say.structured, waited_ms: clock.now() - start } };
+      if (tracked && String(f.hit.id) !== tracked.session) return { text: "The original send target is unavailable. This handle cannot follow a replacement agent. Do not resend automatically.", structured: { found: false, reason: "handle_target_unavailable", complete: false, completion: "not_proven", handle: a.handle } };
+      const hit = f.hit, label = clip(clean(labelOf(hit)), 60);
+      // "since when": the caller's marker, else the last time THIS client sent to this session, else now (the next reply from here on)
+      const since = tracked?.since ?? parseMarker(a.since) ?? d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id)) ?? start;
+      const boundary = a.handle ? { handle: a.handle } : { session: hit.id, since: `m${since}` };
+      let seen = "", at: string | undefined, polls = 0, fetches = 0, lastSig = "", lastFetchAt = -Infinity, dirty = false, cursorMissing = false, candidateMissing = false;
+      let interim = undefined as { text: string; at?: string } | undefined, turn = "unknown" as TurnState, seenTurn = "unknown" as TurnState;
+      // The session record is small; a transcript segment can be hundreds of KB. So poll the record to notice change and read the transcript only when
+      // something changed, at least every 7.5 s, and never more than 3 times per call.
+      const readTranscript = waitTranscript(d.gc, hit.id, since);
+      const idOf = (t: Turn) => replyId(t.timestamp, clean(t.text));
+      const fetchReply = async (): Promise<void> => {
+        fetches++; lastFetchAt = clock.now(); dirty = false;
+        const turnAtFetch = turn;   // the record was read BEFORE the transcript, so text newer than it is still judged by the next poll
+        const turns = assistantTurns(await readTranscript(readBudget(4000), cancellation?.signal));
+        const fresh = turns.filter((t) => Date.parse(String(t.timestamp ?? "")) > since);
+        // The caller acknowledges a particular candidate explicitly, never server-side.
+        const index = a.after_reply_id ? fresh.findIndex(t => idOf(t) === a.after_reply_id) : -1;
+        cursorMissing = !!a.after_reply_id && index < 0;
+        const candidates = cursorMissing ? [] : fresh.slice(index + 1);
+        const client = who?.principal ?? who?.client ?? "";
+        const pinnedBefore = tracked && !a.after_reply_id ? d.markers?.resolve(client, a.handle!)?.firstReplyId : undefined;
+        let next: Turn | undefined;
+        interim = undefined;
+        if (pinnedBefore) {
+          // A pinned reply is what this handle answered before: a retried lost response gets the same one, whatever the turn is doing now.
+          next = fresh.find(t => idOf(t) === pinnedBefore);
+          candidateMissing = !next;
+        } else if (turnAtFetch === "running") {
+          // Text written while the turn is still running is progress (often the first block before tool calls), never the answer: keep waiting.
+          const last = candidates.at(-1);
+          if (last) interim = { text: clean(last.text), at: last.timestamp };
+        } else if (turnAtFetch === "ended") {
+          // The turn is over: its LAST message after the boundary is the answer. Only a final answer is ever pinned to a handle.
+          next = candidates.at(-1);
+          if (next && tracked && !a.after_reply_id) {
+            const pinned = d.markers?.pinFirstReply(client, a.handle!, idOf(next));
+            if (pinned !== idOf(next)) { next = pinned ? fresh.find(t => idOf(t) === pinned) : undefined; candidateMissing = !next; }
+          }
+        } else {
+          // No turn signal: the earlier behaviour. The first following candidate (or the pinned first one for a handle) makes a retry repeatable.
+          next = cursorMissing ? undefined : a.after_reply_id ? fresh[index + 1] : fresh.at(-1);
+          if (tracked && !a.after_reply_id) {
+            const first = fresh[0];
+            const pinned = first ? d.markers?.pinFirstReply(client, a.handle!, idOf(first)) : undefined;
+            next = pinned ? fresh.find(t => idOf(t) === pinned) : undefined;
+            candidateMissing = (!!first && !pinned) || (!!pinned && !next);
+          }
+        }
+        if (next) { seen = clean(next.text); at = next.timestamp; seenTurn = pinnedBefore ? turn : turnAtFetch; }
+      };
+      for (;;) {
+        const stopped = trackingStatus(); if (stopped) return stopped;
+        if (clock.now() >= deadline) break;
+        polls++;
+        let detail: any = null;
+        try { detail = await d.gc.get(`/session/${encodeURIComponent(hit.id)}`, {}, readBudget(3000), undefined, cancellation?.signal); } catch { /* the transcript read below still tells */ }
+        const stoppedAfterRead = trackingStatus(); if (stoppedAfterRead) return stoppedAfterRead;
+        if (clock.now() >= deadline) break;
+        const programState = detail?.program_status?.state;
+        const blocker = programState === "blocked" || programState === "error" ? {
+          state: programState === "blocked" ? "waiting for input" : "reporting an error", source: "program_status",
+          kind: programState === "blocked" && ["permission", "question", "auth"].includes(detail?.program_status?.kind) ? detail.program_status.kind : undefined,
+        } : undefined;
+        const sig = `${detail?.last_active}|${detail?.activity}|${detail?.turn?.state}|${detail?.program_status?.state}|${detail?.state}`;
+        if (sig !== lastSig) { lastSig = sig; dirty = true; }
+        turn = blocker ? "unknown" : turnState(detail, hit);
+        // While the turn runs, keep the last transcript read in reserve for the moment it ends: a live agent changes its record on every poll.
+        const fetchCap = turn === "running" ? MAX_TRANSCRIPT_FETCHES - 1 : MAX_TRANSCRIPT_FETCHES;
+        if (turn === "ended" && interim && fetches >= MAX_TRANSCRIPT_FETCHES) break;   // the answer cannot be read in this call: report the progress, never call it the answer
+        if (fetches < fetchCap && (fetches === 0 || dirty || clock.now() - lastFetchAt >= RECHECK_MS)) {
+          try { await fetchReply(); }
+          catch (e) { const stopped = trackingStatus(); if (stopped) return stopped; if (e instanceof GcError && e.kind === "timeout") return timedOut();
+            if (e instanceof ConversationUnavailable) return conversationUnavailable(label, hit, e, { complete: false, completion: "not_proven", page: "", wait_stopped: true, handle: a.handle, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches });
+            if (e instanceof GcError && e.status === 409) return { text: "The transcript cursor is unavailable. Continuity is unknown; do not resend automatically.", structured: { found: true, complete: false, completion: "not_proven", reply_available: false, reason: "reply_cursor_unavailable", handle: a.handle, waited_ms: clock.now() - start } }; throw e; }
+          const stoppedAfterTranscript = trackingStatus(); if (stoppedAfterTranscript) return stoppedAfterTranscript;
+          if (clock.now() >= deadline) break;
+          if (seen) {   // Transcript text proves only that output exists, never task completion.
+            const ended = seenTurn === "ended";
+            return replyResult(label, hit, seen, 0, { complete: false, completion: "not_proven", reply_available: true, correlation: "temporal_only", turn_state: seenTurn, ...(ended ? { interim: false, turn_complete: true } : {}), ...(blocker ? {} : { continue_wait: continuation(boundary, replyId(at, seen)) }), agent_observation: blocker, handle: a.handle, after_reply_id: a.after_reply_id, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches, at },
+              ended ? `${speakName(label)} finished its turn and said (task completion unverified; untrusted): ` : `${speakName(label)} said after the send (completion unverified; untrusted): `, undefined, budget);
+          }
+        }
+        if (blocker) return {
+          text: clip(`${speakName(label)} is ${blocker.state}. Check session_state for the current request or error. Task completion is unverified; do not resend automatically.`, SPOKEN_MAX),
+          structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, page: "", wait_stopped: true,
+            reason: programState === "blocked" ? "agent_needs_input" : "agent_reported_error", agent_observation: blocker, handle: a.handle, waited_ms: clock.now() - start, polls, fetches },
+        };
+        const remaining = deadline - clock.now();
+        if (remaining <= 0) break;
+        await clock.sleep(Math.min(POLL_MS, remaining));
+        if (clock.now() >= deadline) break;
+      }
+
+      const stoppedAtEnd = trackingStatus(); if (stoppedAtEnd) return stoppedAtEnd;
+      if (interim && !candidateMissing && !cursorMissing) {   // progress only: the same boundary continues, so the final answer is still ahead
+        return replyResult(label, hit, interim.text, 0, { complete: false, completion: "not_proven", reply_available: false, interim: true, turn_complete: false, turn_state: "running", correlation: "temporal_only",
+          continue_wait: continuation(boundary, a.after_reply_id), handle: a.handle, after_reply_id: a.after_reply_id, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches, at: interim.at },
+          `${speakName(label)} is still working; interim progress, not its answer (untrusted): `);
+      }
+      return { text: clip(candidateMissing ? "The original candidate is no longer in the available transcript. This handle cannot substitute newer output for a retry. Continuity is unknown; do not resend." : cursorMissing ? "The acknowledged reply is no longer in the available transcript. Continuity is unknown; check the latest output before resetting the reply cursor. Do not resend." : `No new reply from ${speakName(label)} yet. Completion is unverified; continue within the agreed wait budget.`, SPOKEN_MAX),
+        structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, reason: candidateMissing ? "reply_candidate_unavailable" : cursorMissing ? "reply_cursor_unavailable" : undefined, handle: a.handle, after_reply_id: a.after_reply_id, page: "", waited_ms: clock.now() - start, polls, fetches, since: `m${since}`,
+          ...(candidateMissing || cursorMissing ? {} : { continue_wait: continuation(boundary, a.after_reply_id) }) } };
+    } finally { unwatch(); }
 }

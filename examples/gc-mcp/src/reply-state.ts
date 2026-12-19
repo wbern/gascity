@@ -12,6 +12,8 @@ const record = z.object({
   expiresAt: z.number().int().positive(),
   firstReplyId: z.string().regex(/^[a-f0-9]{12}$/).optional(),
   cancelledAt: z.number().int().nonnegative().optional(),
+  // The reply_words the send asked for (gcw-ijh0a): it sizes the voice budget of the handle's final reply.
+  replyWords: z.number().int().min(5).max(500).optional(),
 }).strict();
 const snapshot = z.object({ version: z.literal(1), handles: z.array(record).max(500) }).strict();
 type Entry = z.infer<typeof record>;
@@ -90,10 +92,10 @@ export class SendMarkers {
     for (const [k, e] of this.m) if (e.expiresAt <= now) this.m.delete(k);
     if (next.size !== this.handles.size) this.save(next);
   }
-  create(client: string, session: string, since: number): string {
+  create(client: string, session: string, since: number, replyWords?: number): string {
     this.prune();
     const handle = `h${crypto.randomUUID()}`, expiresAt = this.now() + this.ttlMs;
-    const entry = record.parse({ handle, client, session, since, expiresAt });
+    const entry = record.parse({ handle, client, session, since, expiresAt, ...(replyWords === undefined ? {} : { replyWords }) });
     const next = new Map(this.handles); next.set(handle, entry);
     while (next.size > this.maxHandles) next.delete(next.keys().next().value!);
     this.save(next);
@@ -103,7 +105,7 @@ export class SendMarkers {
   resolve(client: string, handle: string) {
     this.prune();
     const entry = this.handles.get(handle);
-    return entry?.client === client ? { session: entry.session, since: entry.since, firstReplyId: entry.firstReplyId, cancelledAt: entry.cancelledAt } : undefined;
+    return entry?.client === client ? { session: entry.session, since: entry.since, firstReplyId: entry.firstReplyId, cancelledAt: entry.cancelledAt, replyWords: entry.replyWords } : undefined;
   }
   /** The open (unexpired, not cancelled) handles of these clients, newest send first, at most `limit`. A read: nothing is pinned or renewed. */
   openFor(clients: readonly string[], limit: number): OpenHandle[] {
