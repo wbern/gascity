@@ -476,14 +476,27 @@ jobs:
           sudo chmod 600 "$swap"
           sudo mkswap "$swap" >/dev/null
           sudo swapon "$swap"
+          # Iteration 2 (PR #332's own unit run, 2026-12-19): with swap alone,
+          # the VM no longer died of OOM, but after 69 min the hosted runner
+          # "lost communication": the agent's heartbeat was starved by four
+          # compile actions plus paging. Keep one CPU for the agent (3 jobs),
+          # keep the agent's pages resident (low swappiness), and run it ahead
+          # of the build.
+          sudo sysctl -q vm.swappiness=10
+          for pid in $(pgrep -f 'Runner\.(Listener|Worker)' || true); do
+            sudo renice -n -10 -p "$pid" >/dev/null || true
+            sudo ionice -c2 -n0 -p "$pid" || true
+          done
           {
             echo 'startup --host_jvm_args=-Xmx3g'
+            echo 'build --jobs=3'
+            echo 'build --local_resources=cpu=HOST_CPUS-1'
             echo 'build --local_resources=memory=HOST_RAM*.6'
             echo 'build --worker_max_instances=2'
           } >> "$HOME/.bazelrc"
           free -m
           swapon --show
-          echo "fork CI: +12G swap at $swap; home rc caps: Bazel server -Xmx3g, local memory HOST_RAM*.6, 2 workers" >> "$GITHUB_STEP_SUMMARY"
+          echo "fork CI: +12G swap at $swap, swappiness 10, runner agent reniced; home rc caps: Bazel server -Xmx3g, 3 jobs, cpu HOST_CPUS-1, local memory HOST_RAM*.6, 2 workers" >> "$GITHUB_STEP_SUMMARY"
 
       # worker-env (tools/rbe/worker-env-drift): rbe-west's schedulers match
       # the worker-env pin exactly, and pool workers serve the default
