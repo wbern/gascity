@@ -160,6 +160,12 @@ reassign, close, archive, delete, configuration or lifecycle action is exposed.
 The optional session deny/allow lists also guard who these actions reach (deny
 wins): the mail recipient and the `bead_sling` target.
 
+`mail_send` takes an optional `urgent`: posted as the API's `notify`, it asks the
+recipient to take a turn now (waking a managed session that is not running), the
+same notice `gc mail send --notify` gives. Plain mail is seen when the recipient
+next checks its mail. The result says whether the recipient was notified; a
+failed notify never unsends the mail. `GC_MCP_URGENT_MAIL=0` hides the argument.
+
 All five actions enter `WriteGate.run`, share its rate limit and kill switch,
 validate strict input schemas, audit attempts without mail/task bodies, and call
 the existing confirmation hook. Bodies are capped at 8000 UTF-8 bytes and text

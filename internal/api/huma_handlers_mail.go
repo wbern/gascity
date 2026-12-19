@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"strings"
 	"time"
@@ -385,7 +386,7 @@ func (s *Server) humaHandleMailGet(ctx context.Context, input *MailGetInput) (*I
 // humaHandleMailSend is the Huma-typed handler for POST /v0/mail.
 // Body validation (To and Subject required, minLength:"1") is enforced by
 // the framework from MailSendInput's struct tags.
-func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (*IndexOutput[mail.Message], error) {
+func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (*IndexOutput[MailSendResult], error) {
 	index := s.latestIndex()
 	if err := s.refuseUnconfiguredMailSender(ctx, input.Body.From); err != nil {
 		return nil, err
@@ -404,25 +405,36 @@ func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (
 	}
 
 	// Idempotency: send at most once per Idempotency-Key. On replay the closure
-	// is skipped entirely, so no duplicate Send, telemetry op, or MailSent event
-	// fires, and the index cached with the message is returned, not the current
-	// head. The helper guarantees the reservation is released on a send error.
+	// is skipped entirely, so no duplicate Send, notify, telemetry op, or
+	// MailSent event fires, and the index cached with the result is returned,
+	// not the current head. The helper guarantees the reservation is released
+	// on a send error. A notify runs after the send and never fails it: the
+	// message is stored, so its outcome is reported in the result instead.
 	res, err := withIndexedIdempotency(s.idem, "/v0/mail", input.IdempotencyKey, input.Body, index,
-		func() (mail.Message, error) {
+		func() (MailSendResult, error) {
 			sent, sendErr := mp.Send(input.Body.From, resolved, input.Body.Subject, input.Body.Body)
 			telemetry.RecordMailOp(ctx, "send", sendErr)
 			if sendErr != nil {
-				return mail.Message{}, apierr.Internal.Msg(sendErr.Error())
+				return MailSendResult{}, apierr.Internal.Msg(sendErr.Error())
 			}
 			sent.Rig = input.Body.Rig
 			s.recordMailEvent(events.MailSent, sent.From, sent.ID, input.Body.Rig, &sent)
-			return sent, nil
+			result := MailSendResult{Message: sent}
+			if input.Body.Notify {
+				notified, notifyErr := s.notifyMailRecipient(ctx, input.Body.To, sent.From, sent.ID)
+				result.Notified = notified
+				if notifyErr != nil {
+					result.NotifyError = notifyErr.Error()
+					log.Printf("gc api: mail %s sent, but notifying %q failed: %v", sent.ID, input.Body.To, notifyErr)
+				}
+			}
+			return result, nil
 		})
 	if err != nil {
 		return nil, err
 	}
 
-	return &IndexOutput[mail.Message]{
+	return &IndexOutput[MailSendResult]{
 		Index: res.Index,
 		Body:  res.Body,
 	}, nil

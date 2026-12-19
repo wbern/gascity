@@ -142,6 +142,10 @@ console.error(`gc-mcp: chat reads ${chatReads ? "ON" : "off"}, wait default ${wa
 let anythingBack: boolean;
 try { anythingBack = flag("GC_MCP_ANYTHING_BACK", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: anything back ${anythingBack ? "ON" : "off"}`);
+// gcw-5vp0x, ON unless set to 0 (0 = mail_send exactly as before): mail_send takes urgent, which asks the recipient to take a turn now.
+let urgentMail: boolean;
+try { urgentMail = flag("GC_MCP_URGENT_MAIL", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: urgent mail ${urgentMail ? "ON" : "off"}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -164,6 +168,7 @@ const { app } = createApp({
     waitDefault10s,
     replyWords,
     anythingBack,
+    urgentMail,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,

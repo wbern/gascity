@@ -6028,6 +6028,10 @@
             "description": "Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).",
             "type": "string"
           },
+          "notify": {
+            "description": "Request a recipient turn after the mail lands, waking a managed session that is not running, like gc mail send --notify. The recipient is told it has mail from the sender, at its next safe boundary; reading or archiving the message withdraws a notice not yet delivered. Ignored for the human recipient. Without it the recipient sees the mail when it next checks its inbox.",
+            "type": "boolean"
+          },
           "rig": {
             "description": "Rig name.",
             "type": "string"
@@ -6046,6 +6050,73 @@
         "required": [
           "to",
           "subject"
+        ],
+        "type": "object"
+      },
+      "MailSendResult": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "cc": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "notified": {
+            "description": "True when notify was requested and the recipient's notice was delivered, queued or proposed.",
+            "type": "boolean"
+          },
+          "notify_error": {
+            "description": "Why a requested notify did not reach the recipient; empty when it did or was not requested. The mail itself was sent.",
+            "type": "string"
+          },
+          "priority": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "reply_to": {
+            "type": "string"
+          },
+          "rig": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "from",
+          "to",
+          "subject",
+          "body",
+          "created_at",
+          "read"
         ],
         "type": "object"
       },
@@ -46247,7 +46318,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Message"
+                  "$ref": "#/components/schemas/MailSendResult"
                 }
               }
             },

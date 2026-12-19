@@ -4236,6 +4236,9 @@ type MailSendInputBody struct {
 	// From Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).
 	From *string `json:"from,omitempty"`
 
+	// Notify Request a recipient turn after the mail lands, waking a managed session that is not running, like gc mail send --notify. The recipient is told it has mail from the sender, at its next safe boundary; reading or archiving the message withdraws a notice not yet delivered. Ignored for the human recipient. Without it the recipient sees the mail when it next checks its inbox.
+	Notify *bool `json:"notify,omitempty"`
+
 	// Rig Rig name.
 	Rig *string `json:"rig,omitempty"`
 
@@ -4244,6 +4247,28 @@ type MailSendInputBody struct {
 
 	// To Recipient name.
 	To string `json:"to"`
+}
+
+// MailSendResult defines model for MailSendResult.
+type MailSendResult struct {
+	Body      string    `json:"body"`
+	Cc        *[]string `json:"cc,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	From      string    `json:"from"`
+	Id        string    `json:"id"`
+
+	// Notified True when notify was requested and the recipient's notice was delivered, queued or proposed.
+	Notified *bool `json:"notified,omitempty"`
+
+	// NotifyError Why a requested notify did not reach the recipient; empty when it did or was not requested. The mail itself was sent.
+	NotifyError *string `json:"notify_error,omitempty"`
+	Priority    *int64  `json:"priority,omitempty"`
+	Read        bool    `json:"read"`
+	ReplyTo     *string `json:"reply_to,omitempty"`
+	Rig         *string `json:"rig,omitempty"`
+	Subject     string  `json:"subject"`
+	ThreadId    *string `json:"thread_id,omitempty"`
+	To          string  `json:"to"`
 }
 
 // MaintenanceRunBody defines model for MaintenanceRunBody.
@@ -44614,7 +44639,7 @@ func (r GetV0CityByCityNameMailResponse) StatusCode() int {
 type SendMailResponse struct {
 	Body                      []byte
 	HTTPResponse              *http.Response
-	JSON201                   *Message
+	JSON201                   *MailSendResult
 	ApplicationproblemJSON400 *ErrorModel
 	ApplicationproblemJSON401 *ErrorModel
 	ApplicationproblemJSON403 *ErrorModel
@@ -54146,7 +54171,7 @@ func ParseSendMailResponse(rsp *http.Response) (*SendMailResponse, error) {
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest Message
+		var dest MailSendResult
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

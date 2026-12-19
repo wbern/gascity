@@ -187,6 +187,14 @@ export interface WriteConfig {
 export interface WriteCtx { client: string; principal?: string; fam?: string; scopes: string[]; grant?: string }   // grant: client id + token family, always set over HTTP (MCP tasks belong to it)
 export interface WriteResult { text: string; structured: Record<string, unknown> }
 
+/** What an accepted domain write says: an urgent mail_send also says whether the recipient was notified. The API reports notified only when true and notify_error only when a notify failed; the mail is sent either way. */
+function domainSentText(kind: DomainOp, response: Record<string, unknown>): string {
+  if (kind === "mail_send" && response.notified === true) return "Gas City sent the mail and notified the recipient to look now.";
+  if (kind === "mail_send" && typeof response.notify_error === "string")
+    return `Gas City sent the mail, but could not notify the recipient now (${response.notify_error}). They will see it when they next check their mail.`;
+  return "Gas City accepted that action.";
+}
+
 export class WriteGate {
   private limiter: RateLimiter;          // per OAuth client
   private globalLimiter: RateLimiter;    // all clients together
@@ -349,10 +357,11 @@ export class WriteGate {
       await this.gc.write(kind,target,this.outgoing(ctx,kind,body),key) as Record<string,unknown>);
   }
 
-  /** Exactly what is POSTed: mail is sent from human; provenance is stamped when on. */
+  /** Exactly what is POSTed: mail is sent from human; provenance is stamped when on; mail_send's urgent is the API's notify. */
   private outgoing(ctx:WriteCtx,kind:DomainOp,body:Record<string,unknown>):Record<string,unknown>{
     const b=this.stamped(ctx,kind,body);
-    return kind==='mail_send'||kind==='mail_reply'?{...b,from:'human'}:b;
+    if(kind==='mail_send'){const{urgent,...rest}=b;return{...rest,from:'human',...(urgent===true?{notify:true}:{})};}
+    return kind==='mail_reply'?{...b,from:'human'}:b;
   }
 
   /** The body as sent: with provenance on, the mail body or bead description carries the prefix (added even when it was left out). */
@@ -411,8 +420,10 @@ export class WriteGate {
       const key=crypto.randomUUID();let result:WriteResult;
       try{
         const raw=redactDeep(await send(id,key));
-        const response=Object.fromEntries(['id','status','request_id','bead_id','convoy_id','run_id'].filter(k=>typeof raw[k]==='string').map(k=>[k,clip(String(raw[k]),128)]));log('sent',true);confirmation.onSent?.();
-        result={text:'Gas City accepted that action.',structured:{sent:true,operation:kind,response,untrusted:true}};
+        const response:Record<string,unknown>=Object.fromEntries(['id','status','request_id','bead_id','convoy_id','run_id','notify_error'].filter(k=>typeof raw[k]==='string').map(k=>[k,clip(String(raw[k]),128)]));
+        if(typeof raw.notified==='boolean')response.notified=raw.notified;
+        log('sent',true);confirmation.onSent?.();
+        result={text:domainSentText(kind,response),structured:{sent:true,operation:kind,response,untrusted:true}};
       }catch(e){log('outcome_unknown',false);result={text:'The action could not be confirmed. Check its result before trying again.',structured:{sent:false,reason:'outcome_unknown',status:e instanceof GcError?e.status:0}};}
       this.replays.set(digest,{at:this.nowMs(),res:result});if(this.replays.size>200)this.replays.delete(this.replays.keys().next().value!);
       return result;

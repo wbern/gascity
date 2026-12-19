@@ -2217,8 +2217,8 @@ func mailNotifyOpKey(messageID string) string {
 var mailNotifyOpPolicy = opjournal.Policy{Message: opjournal.MessagePolicy{When: opjournal.WhenBoundary, Wake: opjournal.WakeIfNeeded, Role: opjournal.RoleNotice}}
 
 // mailNoticePrincipal is the principal of a mail notice on the
-// conversation lane; its label is mail.
-const mailNoticePrincipal = "gc:mail"
+// conversation lane; its label is mail. The API's notify uses the same one.
+const mailNoticePrincipal = mail.NoticePrincipal
 
 // sendMailNotifyWithOp tells target it has mail from sender, and returns the
 // id of the op that records the notice, "" when none does. store is the
@@ -2312,9 +2312,10 @@ func mailNotifyOpRequest(msg, messageID string) cliOpRequest {
 	return req
 }
 
-// mailNotifyText is the notice a mail recipient receives from sender.
+// mailNotifyText is the notice a mail recipient receives from sender, the
+// same text the API's notify delivers.
 func mailNotifyText(sender string) string {
-	return fmt.Sprintf("You have mail from %s", sender)
+	return mail.NotifyText(sender)
 }
 
 // mailNotifyRefusedError is a mail notify the op journal refused under

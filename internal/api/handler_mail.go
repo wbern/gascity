@@ -75,6 +75,40 @@ func (s *Server) findMailProviderByID(id string) (mail.Provider, string, error) 
 	return nil, "", firstErr
 }
 
+// errMailNotifyNoSession is a notify whose recipient names no session that
+// can take a turn, such as a configured agent with no session of its own.
+var errMailNotifyNoSession = errors.New("the recipient has no session to notify")
+
+// notifyMailRecipient asks recipient, as the request named it, to take a turn
+// for the message messageID from sender: the API's gc mail send --notify. It
+// reports whether a notice was delivered, queued or proposed. The human
+// recipient is never notified. A configured named session that does not exist
+// yet is materialized, and one that is not running is woken by the
+// controller, as the CLI's notify does. The notice is a gc:mail notice whose
+// causation is the message, so a read or archive of it withdraws a notice
+// not yet delivered.
+func (s *Server) notifyMailRecipient(ctx context.Context, recipient, sender, messageID string) (bool, error) {
+	recipient = strings.TrimSpace(recipient)
+	if recipient == "human" {
+		return false, nil
+	}
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
+		return false, errMailNoBeadStore
+	}
+	id, err := s.resolveSessionTargetIDWithContext(ctx, store, recipient, apiSessionResolveOptions{materialize: true})
+	if errors.Is(err, session.ErrSessionNotFound) {
+		return false, errMailNotifyNoSession
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := s.sendBackgroundNotice(ctx, store, id, mail.NoticePrincipal, messageID, mail.NotifyText(sender)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (s *Server) resolveMailSendRecipientWithContext(ctx context.Context, recipient string) (string, error) {
 	recipient = strings.TrimSpace(recipient)
 	if recipient == "human" {

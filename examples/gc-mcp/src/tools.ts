@@ -51,10 +51,19 @@ export interface Deps {
   replyWords?: boolean;         // GC_MCP_REPLY_WORDS: send_to_session takes reply_words, one appended line asking for a short answer
   // gcw-lads7: "anything back?" across the caller's open send handles (src/anything-back.ts). ON unless false; false = both tools exactly as before.
   anythingBack?: boolean;       // GC_MCP_ANYTHING_BACK: latest_reply and wait_for_reply take cursor and, with no session or handle, answer over all open sends
+  // gcw-5vp0x: ON unless false; false = mail_send exactly as before (no urgent argument, the old description).
+  urgentMail?: boolean;         // GC_MCP_URGENT_MAIL: mail_send takes urgent, posted as the API's notify
   scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
 }
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
+
+/** A domain tool's arguments: with urgent mail off (gcw-5vp0x), mail_send's are exactly as before, without urgent. */
+function domainShape(kind: DomainOp, d: Deps): z.ZodRawShape {
+  const shape = DOMAIN_SCHEMAS[kind].shape;
+  if (kind !== "mail_send" || d.urgentMail !== false) return shape;
+  return Object.fromEntries(Object.entries(shape).filter(([k]) => k !== "urgent"));
+}
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 function toGoDuration(s: string): string {
@@ -250,7 +259,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
   ];
   const domainMeta:Record<DomainOp,[string,string]>={
-    mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body.'],
+    mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body.'+(d.urgentMail===false?'':' Plain mail is seen when the agent next checks its mail. Set urgent only when the owner says it is urgent or needs attention now: it also asks the agent to take a turn right away, waking it if needed.')],
     mail_reply:['Reply to a mail message','Use when the owner asks you to reply to a particular mail message by id. Sends from human.'],
     mail_mark_read:['Mark a message as read','Use when the owner asks you to mark one mail message as read.'],
     bead_create:['Create a piece of work','Use when the owner asks you to create a new task in a named rig. Creates work; ask separately before routing it.'],
@@ -259,7 +268,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   for(const kind of gate.domainActive?Object.keys(DOMAIN_SCHEMAS) as DomainOp[]:[]){
     const needsId=kind==='mail_reply'||kind==='mail_mark_read';
     writeTools.push({name:kind,title:domainMeta[kind][0],description:domainMeta[kind][1],isWrite:true,annotations:DOMAIN_ANN[kind],
-      inputShape:{...DOMAIN_SCHEMAS[kind].shape,...(needsId?{id:z.string().min(1).max(128)}:{})},
+      inputShape:{...domainShape(kind,d),...(needsId?{id:z.string().min(1).max(128)}:{})},
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
   }
