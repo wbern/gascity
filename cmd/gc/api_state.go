@@ -45,6 +45,7 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/ssrf"
+	"github.com/gastownhall/gascity/internal/storebinding"
 	"github.com/gastownhall/gascity/internal/supervisor"
 	"github.com/gastownhall/gascity/internal/suspensionstate"
 	"github.com/gastownhall/gascity/internal/usage"
@@ -2405,9 +2406,23 @@ func (cs *controllerState) ScopedStoreLike(ctx context.Context, existing beads.S
 }
 
 // NudgeQueue returns the city's nudge queue over its nudges-class store, for the
-// API's deferred submits and wait-nudge withdrawals.
+// API's deferred submits, wait-nudge withdrawals and queued notices
+// (api.NoticeQueue).
 func (cs *controllerState) NudgeQueue() api.NudgeQueue {
 	return openNudgeQueue(cs.cityPath, cs.Stores().Nudges()).Queue
+}
+
+// The controller's queue takes the API's queued notices.
+var _ api.NoticeQueue = storebinding.NudgeQueue(nil)
+
+// The controller wakes its nudge dispatcher for the API.
+var _ api.NudgeDispatcherWaker = (*controllerState)(nil)
+
+// WakeNudgeDispatcher pings the city's nudge wake socket, the wake a CLI
+// enqueue sends (enqueueQueuedNudgeWithStore): best effort, and nothing on a
+// worker site.
+func (cs *controllerState) WakeNudgeDispatcher() {
+	pingNudgeWakeSocket(cs.cityPath)
 }
 
 // ClassBindingHasLegacyResidents replays the boot census for one binding store.
