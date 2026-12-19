@@ -142,6 +142,10 @@ console.error(`gc-mcp: chat reads ${chatReads ? "ON" : "off"}, wait default ${wa
 let anythingBack: boolean;
 try { anythingBack = flag("GC_MCP_ANYTHING_BACK", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: anything back ${anythingBack ? "ON" : "off"}`);
+// gcw-5vp0x, ON unless set to 0 (0 = mail_send and mail_reply exactly as before): mail_send takes notify and dedup, mail_reply takes notify.
+let mailNotify: boolean;
+try { mailNotify = flag("GC_MCP_MAIL_NOTIFY", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: mail notify ${mailNotify ? "ON" : "off"}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -164,6 +168,7 @@ const { app } = createApp({
     waitDefault10s,
     replyWords,
     anythingBack,
+    mailNotify,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,

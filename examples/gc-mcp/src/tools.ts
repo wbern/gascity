@@ -2,7 +2,7 @@ import { z } from "zod";
 import {buildTranscriptTools} from "./transcript-reader.js";
 import { freshnessHint, readFreshness } from "./freshness.js";
 import { buildGuideTools } from "./guide.js";
-import { DOMAIN_SCHEMAS, type DomainOp } from "./domain.js";
+import { DOMAIN_SCHEMAS, MAIL_NOTIFY_ARGS, type DomainOp } from "./domain.js";
 import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
@@ -52,10 +52,19 @@ export interface Deps {
   replyWords?: boolean;         // GC_MCP_REPLY_WORDS: send_to_session takes reply_words, one appended line asking for a short answer
   // gcw-lads7: "anything back?" across the caller's open send handles (src/anything-back.ts). ON unless false; false = both tools exactly as before.
   anythingBack?: boolean;       // GC_MCP_ANYTHING_BACK: latest_reply and wait_for_reply take cursor and, with no session or handle, answer over all open sends
+  // gcw-5vp0x: ON unless false; false = mail_send and mail_reply exactly as before (no notify or dedup arguments).
+  mailNotify?: boolean;         // GC_MCP_MAIL_NOTIFY: mail_send takes notify and dedup, mail_reply takes notify, posted to the API as they are
   scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
 }
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
+
+/** A domain tool's arguments: with mail notify off (gcw-5vp0x), the mail tools' are exactly as before, without notify and dedup. */
+function domainShape(kind: DomainOp, d: Deps): z.ZodRawShape {
+  const shape = DOMAIN_SCHEMAS[kind].shape;
+  if (d.mailNotify !== false || (kind !== "mail_send" && kind !== "mail_reply")) return shape;
+  return Object.fromEntries(Object.entries(shape).filter(([k]) => !(MAIL_NOTIFY_ARGS as readonly string[]).includes(k)));
+}
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 function toGoDuration(s: string): string {
@@ -253,8 +262,8 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
   ];
   const domainMeta:Record<DomainOp,[string,string]>={
-    mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body.'],
-    mail_reply:['Reply to a mail message','Use when the owner asks you to reply to a particular mail message by id. Sends from human.'],
+    mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body.'+(d.mailNotify===false?'':' Set notify when the agent should act on it soon, and dedup for a repeating alert; their descriptions say exactly what each does.')],
+    mail_reply:['Reply to a mail message','Use when the owner asks you to reply to a particular mail message by id. Sends from human.'+(d.mailNotify===false?'':' Set notify when the agent should act on the reply soon; its description says exactly what it does.')],
     mail_mark_read:['Mark a message as read','Use when the owner asks you to mark one mail message as read.'],
     bead_create:['Create a piece of work','Use when the owner asks you to create a new task in a named rig. Creates work; ask separately before routing it.'],
     bead_sling:['Route work to an agent','Use when the owner asks you to route an existing piece of work to a named worker or pool in a named rig. No forced reassignment.'],
@@ -262,7 +271,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   for(const kind of gate.domainActive?Object.keys(DOMAIN_SCHEMAS) as DomainOp[]:[]){
     const needsId=kind==='mail_reply'||kind==='mail_mark_read';
     writeTools.push({name:kind,title:domainMeta[kind][0],description:domainMeta[kind][1],isWrite:true,annotations:DOMAIN_ANN[kind],
-      inputShape:{...DOMAIN_SCHEMAS[kind].shape,...(needsId?{id:z.string().min(1).max(128)}:{})},
+      inputShape:{...domainShape(kind,d),...(needsId?{id:z.string().min(1).max(128)}:{})},
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
   }
