@@ -61,6 +61,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/opjournal/legacyop"
 	"github.com/gastownhall/gascity/internal/session"
@@ -194,7 +195,7 @@ func (o *restartOps) restartRequest(verb, keyNamespace string, ran func(opjourna
 func (o *restartOps) noticeRequest(verb string) cliOpRequest {
 	req := o.request(verb, opjournal.KindMessage)
 	req.cfgErr, req.asJSON = nil, false
-	req.payload, req.policy = mailNotifyText(o.sender), mailNotifyOpPolicy
+	req.payload, req.policy = mailnotify.Text(o.sender), mailnotify.Policy
 	req.scope = opjournal.Scope{Kind: opjournal.ScopeContext, Epoch: o.epoch + 1}
 	req.presetKey, req.causation = o.noticeKey(), o.restart.adm.Op.ID
 	return req

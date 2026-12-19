@@ -21,6 +21,7 @@ import (
 	"github.com/gastownhall/gascity/internal/extmsg"
 	"github.com/gastownhall/gascity/internal/mail"
 	"github.com/gastownhall/gascity/internal/mail/beadmail"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/telemetry"
 	"github.com/spf13/cobra"
@@ -136,9 +137,9 @@ func appendNotifyOp(ids []string, opID string) []string {
 // it materializes no configured named session's row.
 func newMailNudgeFunc(sender string) nudgeFunc {
 	return func(recipient, messageID string) (string, error) {
-		target, err := resolveMessageOpTarget(recipient, mailNotifyOpRequest(mailNotifyText(sender), messageID), io.Discard)
+		target, err := resolveMessageOpTarget(recipient, mailNotifyOpRequest(mailnotify.Text(sender), messageID), io.Discard)
 		if errors.Is(err, errMessageOpRefused) {
-			return "", mailNotifyRefusedError(messageID)
+			return "", mailnotify.RefusedError(messageID)
 		}
 		if err != nil {
 			return "", err

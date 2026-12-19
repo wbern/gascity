@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/runtime"
 )
@@ -80,11 +81,11 @@ func TestMailNotifyUnderLaneProposesForAProtocolSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("notify: %v", err)
 	}
-	op := c.noticeBy(t, mailNoticePrincipal, "msg-1")
+	op := c.noticeBy(t, mailnotify.Principal, "msg-1")
 	if id != op.ID || op.Status == opjournal.StatusClosed {
 		t.Fatalf("op %s = %+v, want an open notice caused by msg-1", id, op)
 	}
-	assertLaneNotice(t, op, mailNoticePrincipal, opjournal.WakeIfNeeded, reminderGolden("mail", "You have mail from alice"))
+	assertLaneNotice(t, op, mailnotify.Principal, opjournal.WakeIfNeeded, reminderGolden("mail", "You have mail from alice"))
 	if n := len(c.nudges()); n != 0 || c.queuedItems(t) != 0 {
 		t.Fatalf("legacy delivery ran: %d nudges, %d queued", n, c.queuedItems(t))
 	}
@@ -181,7 +182,7 @@ func TestProtocolSessionNoticeDeliversTheReminderText(t *testing.T) {
 	st := f.laneStore(t)
 	l := f.lane(t, st)
 	op := f.propose(t, st, f.msg("k-notice", opjournal.RoleNotice, "You have mail from alice", func(r *opjournal.Request) {
-		r.Producer.Principal = mailNoticePrincipal
+		r.Producer.Principal = mailnotify.Principal
 	}))
 	f.pass(t, l, st)
 	nudges := f.nudges()
