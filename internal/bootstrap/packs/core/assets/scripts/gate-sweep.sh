@@ -56,6 +56,7 @@ CITY_ABS="$(cd "$CITY" 2>/dev/null && pwd -P || printf '%s\n' "$CITY")"
 . "$__SCRIPT_DIR/scope_bd.sh"
 
 FAILED_SCOPES=""
+ESCALATION_FAILED_SCOPES=""
 SWEPT_DBS=" "
 
 # sweep_scope checks the timer and gh gates of the scope scope_select made
@@ -93,17 +94,44 @@ sweep_scope() {
         echo "gate-sweep: timer gate check failed in $SCOPE_LABEL (exit $rc)" >&2
         FAILED_SCOPES="$FAILED_SCOPES $SCOPE_LABEL"
     fi
-    scope_bd gate check --type=gh --escalate || true
+    local adapter_dir notification_failures
+    adapter_dir=$(mktemp -d "${TMPDIR:-/tmp}/gc-gate-escalation.XXXXXXXX") || {
+        ESCALATION_FAILED_SCOPES="$ESCALATION_FAILED_SCOPES $SCOPE_LABEL"
+        scope_bd gate check --type=gh || true
+        return 0
+    }
+    notification_failures="$adapter_dir/failures"
+    if install -m 0700 "$__SCRIPT_DIR/gate-escalation-adapter.sh" "$adapter_dir/gt"; then
+        : >"$notification_failures"
+        PATH="$adapter_dir:$PATH" \
+            GC_GATE_ESCALATION_FAILURE_FILE="$notification_failures" \
+            GC_GATE_ESCALATION_HELPER="$__SCRIPT_DIR/escalate.sh" \
+            scope_bd gate check --type=gh --escalate || true
+        if [ -s "$notification_failures" ]; then
+            cat "$notification_failures" >&2
+            ESCALATION_FAILED_SCOPES="$ESCALATION_FAILED_SCOPES $SCOPE_LABEL"
+        fi
+        unlink "$notification_failures"
+        unlink "$adapter_dir/gt"
+    else
+        ESCALATION_FAILED_SCOPES="$ESCALATION_FAILED_SCOPES $SCOPE_LABEL"
+        scope_bd gate check --type=gh || true
+    fi
+    rmdir "$adapter_dir"
 }
 
 # finish ends the run with status $1, or 1 when a timer check failed. The
 # controller keeps only the tail of a failing run's output, so the failed
 # stores are named again on the last stderr line.
 finish() {
+    if [ -n "$ESCALATION_FAILED_SCOPES" ]; then
+        echo "gate-sweep: GitHub gate escalation failed in:$ESCALATION_FAILED_SCOPES" >&2
+    fi
     if [ -n "$FAILED_SCOPES" ]; then
         echo "gate-sweep: timer gate check failed in:$FAILED_SCOPES" >&2
         exit 1
     fi
+    [ -z "$ESCALATION_FAILED_SCOPES" ] || exit 1
     exit "$1"
 }
 
