@@ -3478,10 +3478,6 @@ func newQueuedNudgeWithOptions(agentName, message, source string, now time.Time,
 	return nudgequeue.NewItem(agentName, message, source, now, opts)
 }
 
-func newQueuedNudgeID() string {
-	return nudgequeue.NewID()
-}
-
 // queuedNudgeDeliveryKey is the delivery key of the claimed batch items: the
 // batch id pinned on them at claim time (claimDueQueuedNudgeBatchForTarget),
 // or "" when they carry no common pin and the delivery goes unkeyed.
