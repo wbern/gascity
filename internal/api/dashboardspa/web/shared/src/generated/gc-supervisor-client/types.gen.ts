@@ -2446,9 +2446,40 @@ export type MailReplyInputBody = {
      */
     from?: string;
     /**
+     * Ask Gas City for a recipient turn about this message, as gc mail reply --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.
+     */
+    notify?: boolean;
+    /**
      * Reply subject.
      */
     subject?: string;
+};
+
+export type MailReplyResult = {
+    body: string;
+    cc?: Array<string> | null;
+    created_at: string;
+    from: string;
+    id: string;
+    /**
+     * True when notify was requested and the recipient's notice was delivered, queued or proposed.
+     */
+    notified?: boolean;
+    /**
+     * Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.
+     */
+    notify_error?: string;
+    /**
+     * Ids of the ops recording the notice, when the operation journal recorded it.
+     */
+    notify_op_ids?: Array<string> | null;
+    priority?: number;
+    read: boolean;
+    reply_to?: string;
+    rig?: string;
+    subject: string;
+    thread_id?: string;
+    to: string;
 };
 
 export type MailSendInputBody = {
@@ -2457,9 +2488,17 @@ export type MailSendInputBody = {
      */
     body?: string;
     /**
+     * Key for repeating alerts, as gc mail send --dedup: the send is skipped while an earlier message with this key is still unarchived in the recipient's mailbox. A skipped send stores nothing, emits no event and notifies no one; the response is the earlier message with suppressed true.
+     */
+    dedup?: string;
+    /**
      * Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).
      */
     from?: string;
+    /**
+     * Ask Gas City for a recipient turn about this message, as gc mail send --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.
+     */
+    notify?: boolean;
     /**
      * Rig name.
      */
@@ -2471,6 +2510,37 @@ export type MailSendInputBody = {
     /**
      * Recipient name.
      */
+    to: string;
+};
+
+export type MailSendResult = {
+    body: string;
+    cc?: Array<string> | null;
+    created_at: string;
+    from: string;
+    id: string;
+    /**
+     * True when notify was requested and the recipient's notice was delivered, queued or proposed.
+     */
+    notified?: boolean;
+    /**
+     * Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.
+     */
+    notify_error?: string;
+    /**
+     * Ids of the ops recording the notice, when the operation journal recorded it.
+     */
+    notify_op_ids?: Array<string> | null;
+    priority?: number;
+    read: boolean;
+    reply_to?: string;
+    rig?: string;
+    subject: string;
+    /**
+     * True when dedup skipped the send because an earlier message with the key is still unarchived; the message is that earlier one, and nothing was sent or notified.
+     */
+    suppressed?: boolean;
+    thread_id?: string;
     to: string;
 };
 
@@ -17604,7 +17674,7 @@ export type SendMailResponses = {
     /**
      * Created
      */
-    201: Message;
+    201: MailSendResult;
 };
 
 export type SendMailResponse = SendMailResponses[keyof SendMailResponses];
@@ -18070,7 +18140,7 @@ export type ReplyMailResponses = {
     /**
      * Created
      */
-    201: Message;
+    201: MailReplyResult;
 };
 
 export type ReplyMailResponse = ReplyMailResponses[keyof ReplyMailResponses];
