@@ -55,6 +55,17 @@ the recipient even when earlier mail is still unread. In a managed city, that
 request can wake a non-running recipient; an unmanaged city queues the nudge for
 later delivery; without a city store the nudge is skipped.
 
+The notice `--notify` sends is delivered when the recipient's current turn ends,
+never interrupting it, once per message; reading or archiving the message first
+withdraws it. For repeating alerts, `--dedup KEY` skips the send while an earlier
+message with that key is still unarchived in the recipient's mailbox.
+
+The HTTP API and gc-mcp offer the same two options under the same names:
+`POST /v0/city/{cityName}/mail` takes `notify` and `dedup`,
+`POST /v0/city/{cityName}/mail/{id}/reply` takes `notify`, and gc-mcp's
+`mail_send` and `mail_reply` tools pass them through. Their responses report
+`notified` and, on a send that dedup skipped, `suppressed`.
+
 Check for unread mail:
 
 ```shell
