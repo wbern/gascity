@@ -70,36 +70,19 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/clock"
 	"github.com/gastownhall/gascity/internal/events"
-	"github.com/gastownhall/gascity/internal/nudgequeue"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/opjournal/legacyop"
 	"github.com/gastownhall/gascity/internal/rollout"
 	"github.com/gastownhall/gascity/internal/rollout/gate"
-	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/session/lanesubmit"
+	"github.com/gastownhall/gascity/internal/session/messageop"
 	"github.com/gastownhall/gascity/internal/telemetry"
 )
 
-// messageSentinels maps the message paths' legacy errors onto op outcomes
-// (DES-O0API §6.3), the API's and the CLI's alike (MessageOpResult). A
-// session whose row or runtime is gone is session_gone. The delivery
-// timeouts of a recorded /messages and of a recorded /submit are reported
-// as context.DeadlineExceeded. An enqueue that could not take the nudge
-// queue's lock in its budget delivered and queued nothing; a retry may
-// succeed, so it is a refusal (ga-fsp5w9).
-var messageSentinels = legacyop.Sentinels{
-	Unsupported:         []error{session.ErrTurnInterruptUnsupported},
-	ConversationClosed:  []error{session.ErrSessionClosed},
-	SessionGone:         []error{session.ErrSessionNotFound, runtime.ErrSessionNotFound},
-	ProviderUnavailable: []error{runtime.ErrRuntimeUnavailable},
-	DeliveryTimeout:     []error{context.DeadlineExceeded, context.Canceled},
-	Refusals:            []legacyop.Refusal{{Err: nudgequeue.ErrQueueBusy, Why: RefusedNudgeQueueBusy}},
-}
-
 // RefusedNudgeQueueBusy is the refused:<why> of a message op whose enqueue
-// timed out waiting for the nudge queue's lock.
-const RefusedNudgeQueueBusy = "nudge_queue_busy"
+// timed out waiting for the nudge queue's lock (messageop.RefusedNudgeQueueBusy).
+const RefusedNudgeQueueBusy = messageop.RefusedNudgeQueueBusy
 
 // messageTimeoutError is a recorded /messages' delivery timeout: the legacy
 // event text, classified as context.DeadlineExceeded for the op outcome.
@@ -791,17 +774,12 @@ func messageRequestID(adm *legacyop.Admission) (string, error) {
 	return newRequestID()
 }
 
-// MessageOpResult is the op result of a message delivery's legacy result,
-// its error mapped by messageSentinels: a delivery whose interrupt the runtime
-// accepted unfenced records that degradation. The API and the CLI's message
-// paths all close a message op through it, so one op id closes alike on
+// MessageOpResult is the op result of a message delivery's legacy result
+// (messageop.Result): the API's message paths, the CLI's and the shared mail
+// notify all close a message op through it, so one op id closes alike on
 // either surface.
 func MessageOpResult(queued bool, err error, interrupt *session.TurnInterruptReport) legacyop.Result {
-	res := messageSentinels.MessageResult(queued, err)
-	if err == nil && interrupt != nil && interrupt.Degradation != "" {
-		res.Outcome.Degradation = interrupt.Degradation
-	}
-	return res
+	return messageop.Result(queued, err, interrupt)
 }
 
 // finishMessageOp closes adm from res, before the terminal event is emitted

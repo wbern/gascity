@@ -253,6 +253,7 @@ go_library(
         "//internal/searchpath",
         "//internal/session",
         "//internal/session/lanesubmit",
+        "//internal/session/messageop",
         "//internal/sessionlog",
         "//internal/sling",
         "//internal/sourceworkflow",
