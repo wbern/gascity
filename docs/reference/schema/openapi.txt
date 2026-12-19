@@ -6010,11 +6010,92 @@
             "description": "Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).",
             "type": "string"
           },
+          "notify": {
+            "description": "Ask Gas City for a recipient turn about this message, as gc mail reply --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.",
+            "type": "boolean"
+          },
           "subject": {
             "description": "Reply subject.",
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "MailReplyResult": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "cc": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "notified": {
+            "description": "True when notify was requested and the recipient's notice was delivered, queued or proposed.",
+            "type": "boolean"
+          },
+          "notify_error": {
+            "description": "Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.",
+            "type": "string"
+          },
+          "notify_op_ids": {
+            "description": "Ids of the ops recording the notice, when the operation journal recorded it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "priority": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "reply_to": {
+            "type": "string"
+          },
+          "rig": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "from",
+          "to",
+          "subject",
+          "body",
+          "created_at",
+          "read"
+        ],
         "type": "object"
       },
       "MailSendInputBody": {
@@ -6024,9 +6105,17 @@
             "description": "Message body.",
             "type": "string"
           },
+          "dedup": {
+            "description": "Key for repeating alerts, as gc mail send --dedup: the send is skipped while an earlier message with this key is still unarchived in the recipient's mailbox. A skipped send stores nothing, emits no event and notifies no one; the response is the earlier message with suppressed true.",
+            "type": "string"
+          },
           "from": {
             "description": "Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).",
             "type": "string"
+          },
+          "notify": {
+            "description": "Ask Gas City for a recipient turn about this message, as gc mail send --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.",
+            "type": "boolean"
           },
           "rig": {
             "description": "Rig name.",
@@ -6046,6 +6135,87 @@
         "required": [
           "to",
           "subject"
+        ],
+        "type": "object"
+      },
+      "MailSendResult": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "cc": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "notified": {
+            "description": "True when notify was requested and the recipient's notice was delivered, queued or proposed.",
+            "type": "boolean"
+          },
+          "notify_error": {
+            "description": "Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.",
+            "type": "string"
+          },
+          "notify_op_ids": {
+            "description": "Ids of the ops recording the notice, when the operation journal recorded it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "priority": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "reply_to": {
+            "type": "string"
+          },
+          "rig": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "suppressed": {
+            "description": "True when dedup skipped the send because an earlier message with the key is still unarchived; the message is that earlier one, and nothing was sent or notified.",
+            "type": "boolean"
+          },
+          "thread_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "from",
+          "to",
+          "subject",
+          "body",
+          "created_at",
+          "read"
         ],
         "type": "object"
       },
@@ -46274,7 +46444,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Message"
+                  "$ref": "#/components/schemas/MailSendResult"
                 }
               }
             },
@@ -47515,7 +47685,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Message"
+                  "$ref": "#/components/schemas/MailReplyResult"
                 }
               }
             },

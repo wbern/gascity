@@ -43,7 +43,7 @@ import (
 )
 
 const (
-	defaultQueuedNudgeTTL           = 24 * time.Hour
+	defaultQueuedNudgeTTL           = nudgequeue.DefaultTTL
 	defaultQueuedNudgeClaimTTL      = 2 * time.Minute
 	defaultQueuedNudgeRetryDelay    = 15 * time.Second
 	defaultQueuedNudgeMaxAttempts   = 5
@@ -322,12 +322,7 @@ func (t nudgeTarget) providerFamily() string {
 	return name
 }
 
-type queuedNudgeOptions struct {
-	ID                string
-	SessionID         string
-	ContinuationEpoch string
-	Reference         *nudgeReference
-}
+type queuedNudgeOptions = nudgequeue.ItemOptions
 
 func newNudgeCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
@@ -1840,26 +1835,15 @@ func enqueueManagedNudgeThenWake(target nudgeTarget, store beads.Store, item que
 	// store via cliSessionStore (identity today). enqueue (NudgesStore wrap) and
 	// rollback stay nudges.
 	nudges := beads.NudgesStore{Store: store}
-	if err := enqueueQueuedNudgeWithStore(target.cityPath, nudges, item); err != nil {
-		return 0, err
-	}
-	outcome, err := requestManagedNudgeWake(target, cliSessionFrontDoor(store, target.cfg, target.cityPath))
-	if err != nil {
-		if rollbackErr := rollbackQueuedNudge(target.cityPath, nudges, item, "managed wake failed: "+err.Error()); rollbackErr != nil {
-			return 0, managedWakeRollbackError(item.ID, err, rollbackErr)
-		}
-		return 0, err
-	}
-	return outcome, nil
-}
-
-// managedWakeRollbackError reports a managed wake that failed and the rollback
-// of its queued nudge that failed too. Only the wake's error is wrapped, so it
-// alone classifies the op: the rollback's (a busy queue lock, say) is named in
-// the text but must not make the op read as "nothing was queued" while the
-// nudge it failed to roll back is still queued.
-func managedWakeRollbackError(itemID string, wakeErr, rollbackErr error) error {
-	return errors.Join(wakeErr, fmt.Errorf("rolling back queued nudge %q after managed wake failure: %s", itemID, rollbackErr.Error()))
+	return session.EnqueueThenWake(item,
+		func(item queuedNudge) error { return enqueueQueuedNudgeWithStore(target.cityPath, nudges, item) },
+		func() (session.WakeRequestOutcome, error) {
+			return requestManagedNudgeWake(target, cliSessionFrontDoor(store, target.cfg, target.cityPath))
+		},
+		func(item queuedNudge, reason string) error {
+			return rollbackQueuedNudge(target.cityPath, nudges, item, reason)
+		},
+	)
 }
 
 // requestManagedNudgeWake asks the controller to wake a managed session that
@@ -2819,12 +2803,7 @@ func tryDeliverQueuedNudgesByPoller(target nudgeTarget, store, sessStore beads.S
 }
 
 func stampLastNudgeDeliveredAt(sessFront *session.Store, sessionID string, t time.Time) {
-	if sessFront == nil || sessionID == "" {
-		return
-	}
-	// Best-effort stamp. Delivery already succeeded, so a metadata write
-	// failure here must not bubble back to the caller and force a redelivery.
-	_ = sessFront.SetMarker(sessionID, session.MetadataLastNudgeDeliveredAt, t.UTC().Format(time.RFC3339))
+	sessFront.StampLastNudgeDelivered(sessionID, t)
 }
 
 // Under the program-status shadow switch the verdict is recorded beside the
@@ -3496,30 +3475,7 @@ func newQueuedNudge(agentName, message string, now time.Time) queuedNudge {
 }
 
 func newQueuedNudgeWithOptions(agentName, message, source string, now time.Time, opts queuedNudgeOptions) queuedNudge {
-	id := opts.ID
-	if id == "" {
-		id = newQueuedNudgeID()
-	}
-	return queuedNudge{
-		ID:                id,
-		Agent:             agentName,
-		SessionID:         opts.SessionID,
-		ContinuationEpoch: opts.ContinuationEpoch,
-		Source:            source,
-		Message:           message,
-		Reference:         opts.Reference,
-		CreatedAt:         now.UTC(),
-		DeliverAfter:      now.UTC(),
-		ExpiresAt:         now.Add(defaultQueuedNudgeTTL).UTC(),
-	}
-}
-
-func newQueuedNudgeID() string {
-	var buf [6]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return fmt.Sprintf("nudge-%d", time.Now().UnixNano())
-	}
-	return "nudge-" + hex.EncodeToString(buf[:])
+	return nudgequeue.NewItem(agentName, message, source, now, opts)
 }
 
 // queuedNudgeDeliveryKey is the delivery key of the claimed batch items: the
