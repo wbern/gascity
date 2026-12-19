@@ -163,7 +163,13 @@ mark mail as read.
 
 With writes enabled and `gc:write` granted, `mail_send`, `mail_reply` and
 `mail_mark_read` operate on mail; sends and replies identify the sender as
-`human`. `bead_create` requires a named rig. `bead_sling` routes an existing bead
+`human`. `mail_send` takes `notify` and `dedup`, and `mail_reply` takes `notify`:
+Gas City's own options (`gc mail send --notify`/`--dedup`), passed to the API as
+they are. `notify: true` asks for a recipient turn about the message at the end
+of its current turn, waking it if asleep and never interrupting it; `dedup` skips
+a repeat while an earlier unarchived message with that key sits in the mailbox.
+The result says whether the recipient was notified, or that the send was
+skipped. `GC_MCP_MAIL_NOTIFY=0` restores both tools exactly as before. `bead_create` requires a named rig. `bead_sling` routes an existing bead
 to a named target in a named rig, optionally using a formula. Creation and routing
 are separate calls, so a failed route leaves the created bead visible. No force,
 reassign, close, archive, delete, configuration or lifecycle action is exposed.
