@@ -26,11 +26,24 @@ func TestStampLastNudgeDeliveredRecordsTheDeliveryInUTC(t *testing.T) {
 	}
 }
 
+// A nil or unbacked store, and an empty id, record nothing and do not panic.
 func TestStampLastNudgeDeliveredRecordsNothingWithoutAStoreOrID(t *testing.T) {
 	var unbacked *Store
 	unbacked.StampLastNudgeDelivered("s-1", time.Now())
 	NewStore(beads.SessionStore{}).StampLastNudgeDelivered("s-1", time.Now())
 
 	front := NewStore(beads.SessionStore{Store: beads.NewMemStore()})
+	id, err := front.CreateSession(CreateSpec{Title: "worker", AgentName: "rig/worker"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
 	front.StampLastNudgeDelivered("", time.Now())
+
+	info, err := front.Get(id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !info.LastNudgeDeliveredAt.IsZero() {
+		t.Fatalf("LastNudgeDeliveredAt = %v after a stamp with no id, want unset", info.LastNudgeDeliveredAt)
+	}
 }
