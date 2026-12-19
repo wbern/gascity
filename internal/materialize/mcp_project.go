@@ -380,16 +380,25 @@ func (p MCPProjection) writeChange(fs fsys.FS, change mcpTargetChange) error {
 }
 
 func (p MCPProjection) normalizedBytes() []byte {
+	// Settings is omitted when empty, so a server without provider settings
+	// hashes exactly as it did before they existed.
+	type normalizedServer struct {
+		NormalizedMCPServer
+		Settings map[string]any `json:"settings,omitempty"`
+	}
 	type normalizedProjection struct {
-		Provider string                `json:"provider"`
-		Servers  []NormalizedMCPServer `json:"servers"`
+		Provider string             `json:"provider"`
+		Servers  []normalizedServer `json:"servers"`
 	}
 	normalized := normalizedProjection{
 		Provider: p.Provider,
-		Servers:  make([]NormalizedMCPServer, 0, len(p.Servers)),
+		Servers:  make([]normalizedServer, 0, len(p.Servers)),
 	}
 	for _, server := range p.Servers {
-		normalized.Servers = append(normalized.Servers, NormalizeMCPServer(server))
+		normalized.Servers = append(normalized.Servers, normalizedServer{
+			NormalizedMCPServer: NormalizeMCPServer(server),
+			Settings:            server.nativeSettings(p.Provider),
+		})
 	}
 	data, _ := json.Marshal(normalized)
 	return data
@@ -459,7 +468,7 @@ func (p MCPProjection) claudeServersDoc() map[string]any {
 				entry["headers"] = cloneStringMap(server.Headers)
 			}
 		}
-		out[server.Name] = entry
+		out[server.Name] = withNativeSettings(entry, server, MCPProviderClaude)
 	}
 	return out
 }
@@ -552,7 +561,7 @@ func (p MCPProjection) codexServersDoc() map[string]any {
 				entry["http_headers"] = cloneStringMap(server.Headers)
 			}
 		}
-		out[server.Name] = entry
+		out[server.Name] = withNativeSettings(entry, server, MCPProviderCodex)
 	}
 	return out
 }

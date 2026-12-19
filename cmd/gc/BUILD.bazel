@@ -1882,6 +1882,7 @@ go_test(
         "mcp_adoption_unix_test.go",
         "mcp_capability_test.go",
         "mcp_integration_test.go",
+        "mcp_provider_settings_test.go",
         "mcp_supervisor_test.go",
         "mcp_unsupported_harness_test.go",
         "metrics_census_ignore_testhook_test.go",
