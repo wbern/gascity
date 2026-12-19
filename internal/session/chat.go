@@ -2256,6 +2256,13 @@ func (m *Manager) TranscriptPathClassified(id string, searchPaths []string) (str
 	); path != "" {
 		return path, TranscriptFound, nil
 	}
+	// A session key names one conversation. When the keyed lookup above missed
+	// it, the work-dir fallbacks below (session-order windows, the newest
+	// file) can only return another conversation, so the transcript stays
+	// unresolved until the key's file exists or the key is corrected.
+	if workertranscript.KeyedMissIsFinal(provider, b.Metadata["session_key"]) {
+		return "", TranscriptAbsent, nil
+	}
 	// A provider with a session-id flag runs each new conversation under a new
 	// key. A creating row of such a provider without a key is a start whose
 	// conversation has no key yet, and the work-directory fallback cannot tell

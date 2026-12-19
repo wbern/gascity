@@ -5747,7 +5747,15 @@ export type SessionTranscriptConversationResponse = {
      * Producing provider identifier (claude, codex, gemini, opencode, etc.).
      */
     provider: string;
+    /**
+     * The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+     */
+    provider_session_id?: string;
     template: string;
+    /**
+     * When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+     */
+    transcript_last_entry_at?: string;
     /**
      * Conversation/text transcript turns.
      */
@@ -5782,7 +5790,15 @@ export type SessionTranscriptRawResponse = {
      * Producing provider identifier (claude, codex, gemini, opencode, etc.). Consumers use this to dispatch per-provider frame parsing.
      */
     provider: string;
+    /**
+     * The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+     */
+    provider_session_id?: string;
     template: string;
+    /**
+     * When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+     */
+    transcript_last_entry_at?: string;
 };
 
 /**
@@ -5810,6 +5826,10 @@ export type SessionTranscriptStructuredResponse = {
      */
     provider: string;
     /**
+     * The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+     */
+    provider_session_id?: string;
+    /**
      * Structured session transcript schema version.
      */
     schema_version: 'session.structured.v1';
@@ -5818,6 +5838,10 @@ export type SessionTranscriptStructuredResponse = {
      */
     structured_messages: Array<SessionStructuredMessage>;
     template: string;
+    /**
+     * When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+     */
+    transcript_last_entry_at?: string;
 };
 
 export type SessionTurn = {

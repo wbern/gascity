@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/api/apierr"
 	"github.com/gastownhall/gascity/internal/beads"
@@ -315,9 +317,11 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 				StructuredMessages: messages,
 				Pagination:         history.Pagination,
 			}, input.IncludeThinking)
+			body := structuredTranscriptResponseFromEvent(projection)
+			body.ProviderSessionID, body.TranscriptLastEntryAt = transcriptSource(path, info.SessionKey)
 			return &IndexOutput[sessionTranscriptGetResponse]{
 				Index: index,
-				Body:  structuredTranscriptResponseFromEvent(projection),
+				Body:  body,
 			}, nil
 		}
 
@@ -343,7 +347,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 					Format:     "raw",
 					Messages:   rawMessagesField(wrapRawFrameBytes(transcript.RawMessages)),
 					Pagination: transcript.Session.Pagination,
-				},
+				}.withSource(path, info.SessionKey),
 			}, nil
 		}
 
@@ -377,7 +381,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 				Format:     "conversation",
 				Turns:      turns,
 				Pagination: sess.Pagination,
-			},
+			}.withSource(path, info.SessionKey),
 		}, nil
 	}
 
@@ -747,3 +751,23 @@ type sessionStreamState struct {
 // resolveSessionStream is the shared resolution logic used by both the
 // precheck and the stream callback. It returns the resolved state or an
 // error suitable for HTTP response.
+
+// transcriptSource is what a transcript response says about where it was read
+// from: the session_key it was found under (the provider's conversation id)
+// and when the transcript file at path was last written. A stat that fails
+// leaves the time out and is logged; the transcript itself was read.
+func transcriptSource(path, sessionKey string) (string, *time.Time) {
+	info, err := os.Stat(path)
+	if err != nil {
+		log.Printf("gc api: transcript %s: reading its last write time: %v", path, err)
+		return strings.TrimSpace(sessionKey), nil
+	}
+	written := info.ModTime().UTC()
+	return strings.TrimSpace(sessionKey), &written
+}
+
+// withSource is r with its transcript source fields set (transcriptSource).
+func (r sessionTranscriptGetResponse) withSource(path, sessionKey string) sessionTranscriptGetResponse {
+	r.ProviderSessionID, r.TranscriptLastEntryAt = transcriptSource(path, sessionKey)
+	return r
+}
