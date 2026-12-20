@@ -2321,7 +2321,7 @@ export interface paths {
         };
         /**
          * Get v0 city by city name skill by name
-         * @description One skill's SKILL.md, or with `file` another file of its directory, as UTF-8 text capped at 64 KiB (`truncated` marks a cut), together with the files of its directory (at most 200, dotfiles left out). `scope` picks the row when a name has several; without it the `city` row is read, or the name's only row, and a name in several non-city scopes is refused with 409 `ambiguous-reference`. An absolute `file`, one that leaves the skill directory, or one whose symlink resolves outside it is refused with 400; a file that is missing, a directory or a dotfile is 404 `skill-file-not-found`; a file that is not UTF-8 text is 415 `skill-file-not-text`.
+         * @description One skill's SKILL.md, or with `file` another file of its directory, as UTF-8 text capped at 64 KiB (`truncated` marks a cut), together with the files of its directory (at most 200, dotfiles left out). `scope` picks the row when a name has several; without it the `city` row is read, or the name's only row, and a name in several non-city scopes is refused with 409 `ambiguous-reference`. A `file` that holds a NUL byte, is absolute, leaves the skill directory, or is reached through a symlink that leaves it or is absolute is refused with 400; a file that is missing, a directory, a dotfile or a symlink to one is 404 `skill-file-not-found`; a file that is not UTF-8 text, or holds a NUL byte, is 415 `skill-file-not-text`. The file list leaves out every file such a read would refuse.
          */
         get: operations["get-v0-city-by-city-name-skill-by-name"];
         put?: never;
@@ -2796,6 +2796,8 @@ export interface components {
             session?: components["schemas"]["SessionInfo"];
             /** @description Names of the skills the agent receives, sorted, as GET /skills resolves them. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent receives none. */
             skills?: string[] | null;
+            /** @description True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills, as the skill materializer gives the agent none. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete. */
+            skills_partial?: boolean;
             /** @description Agent state: suspended, quarantined, stopped, working, waiting, idle, blocked or error. blocked and error come only from the session program's own status report, under the city's program_status switch on. */
             state: string;
             suspended: boolean;

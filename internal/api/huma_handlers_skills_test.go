@@ -403,6 +403,11 @@ func TestSkillGetFollowsSymlinkInsideSkillDir(t *testing.T) {
 
 func TestSkillGetNotFound(t *testing.T) {
 	f := newSkillFixture(t)
+	// A dot path is not found whatever it is, even a link out of the
+	// directory, which a visible path would be refused for.
+	if err := os.Symlink(filepath.Join(f.root, "packs"), filepath.Join(f.root, "skills", "plan", ".out")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ path, code string }{
 		{"/skill/nope", "skill-not-found"},
 		{"/skill/plan?scope=rig:myrig", "skill-not-found"},
@@ -411,6 +416,8 @@ func TestSkillGetNotFound(t *testing.T) {
 		{"/skill/plan?file=references", "skill-file-not-found"},
 		{"/skill/plan?file=.secret", "skill-file-not-found"},
 		{"/skill/plan?file=.git/config", "skill-file-not-found"},
+		{"/skill/plan?file=.git", "skill-file-not-found"},
+		{"/skill/plan?file=.out/core/skills/gc-work/SKILL.md", "skill-file-not-found"},
 	} {
 		rec := f.get(t, tc.path)
 		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), tc.code) {
@@ -418,6 +425,9 @@ func TestSkillGetNotFound(t *testing.T) {
 		}
 		if strings.Contains(rec.Body.String(), "hidden") {
 			t.Errorf("%s: response leaks a dotfile", tc.path)
+		}
+		if strings.Contains(tc.path, "file=.") && strings.Contains(rec.Body.String(), "regular") {
+			t.Errorf("%s: response tells what the dot path is", tc.path)
 		}
 		f.assertNoHostPath(t, rec)
 	}
@@ -538,10 +548,233 @@ func TestAgentListOmitsDetailOnlyFields(t *testing.T) {
 		t.Fatal("agent list is empty")
 	}
 	for _, item := range raw.Items {
-		for _, key := range []string{"skills", "prompt_template"} {
+		for _, key := range []string{"skills", "skills_partial", "prompt_template"} {
 			if _, ok := item[key]; ok {
 				t.Fatalf("list item carries detail-only field %q: %s", key, rec.Body.String())
 			}
 		}
+	}
+}
+
+// breakDir returns a directory path under a regular file, which every read
+// fails on with an error that is not "does not exist".
+func (f *skillFixture) breakDir(t *testing.T) string {
+	t.Helper()
+	broken := filepath.Join(f.root, "broken-skills")
+	writeFile(t, broken, []byte("not a directory"))
+	return filepath.Join(broken, "nested")
+}
+
+func TestSkillListDropsAPartlyReadSharedCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		breakIt   func(f *skillFixture, dir string)
+		whats     []string
+		wantItems []string
+	}{
+		{
+			// A city import every shared catalog reads. The city pack's
+			// "plan", and the rig's own imports, are read before it fails;
+			// the materializer gives agents none of a catalog it could not
+			// read whole, so neither may the API.
+			name:      "city import",
+			breakIt:   func(f *skillFixture, dir string) { f.state.cfg.PackSkills[0].SourceDir = dir },
+			whats:     []string{"city shared skill catalog", "rig myrig shared skill catalog"},
+			wantItems: []string{"notes@agent:planner"},
+		},
+		{
+			name:      "rig import",
+			breakIt:   func(f *skillFixture, dir string) { f.state.cfg.RigPackSkills["myrig"][0].SourceDir = dir },
+			whats:     []string{"rig myrig shared skill catalog"},
+			wantItems: []string{"core.gc-work@city", "notes@agent:planner", "plan@city"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSkillFixture(t)
+			var logs bytes.Buffer
+			t.Cleanup(captureLog(t, &logs))
+			dir := f.breakDir(t)
+			tc.breakIt(f, dir)
+
+			rec := f.get(t, "/skills")
+			f.assertNoHostPath(t, rec)
+			body := decodeSkillList(t, rec)
+			if !body.Partial || len(body.PartialErrors) != len(tc.whats) {
+				t.Fatalf("partial = %v errors = %q, want errors naming %q", body.Partial, body.PartialErrors, tc.whats)
+			}
+			for i, what := range tc.whats {
+				if !strings.Contains(body.PartialErrors[i], what) {
+					t.Fatalf("partial error %d = %q, want it to name %s", i, body.PartialErrors[i], what)
+				}
+				if !strings.Contains(logs.String(), what) {
+					t.Fatalf("log = %q, want the error reading %s", logs.String(), what)
+				}
+			}
+			if !strings.Contains(logs.String(), dir) {
+				t.Fatalf("log = %q, want the full error", logs.String())
+			}
+			var got []string
+			for _, item := range body.Items {
+				got = append(got, item.Name+"@"+item.Scope)
+			}
+			if !slices.Equal(got, tc.wantItems) {
+				t.Fatalf("items = %v, want %v", got, tc.wantItems)
+			}
+		})
+	}
+}
+
+func TestSkillListPartlyReadCatalogGivesAgentsNone(t *testing.T) {
+	f := newSkillFixture(t)
+	t.Cleanup(captureLog(t, &bytes.Buffer{}))
+	f.state.cfg.RigPackSkills["myrig"][0].SourceDir = f.breakDir(t)
+	body := decodeSkillList(t, f.get(t, "/skills?agent=myrig/worker"))
+	if len(body.Items) != 0 || !body.Partial {
+		t.Fatalf("worker skills = %+v (partial %v), want none, partial", body.Items, body.Partial)
+	}
+}
+
+// getAgent reads GET /agent/{name} into an agentResponse and the raw body.
+func (f *skillFixture) getAgent(t *testing.T, name string) (agentResponse, string) {
+	t.Helper()
+	rec := f.get(t, "/agent/"+name)
+	var got agentResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, err = %v; body: %s", rec.Code, err, rec.Body.String())
+	}
+	f.assertNoHostPath(t, rec)
+	return got, rec.Body.String()
+}
+
+func TestAgentDetailMarksSkillsPartial(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		breakIt    func(f *skillFixture, dir string)
+		wantSkills []string
+	}{
+		{
+			// The resolver's warning: the private catalog is unreadable.
+			name:       "private catalog",
+			breakIt:    func(f *skillFixture, dir string) { f.state.cfg.Agents[0].SkillsDir = dir },
+			wantSkills: []string{"core.gc-work", "plan"},
+		},
+		{
+			// A shared catalog read error leaves the shared skills out,
+			// "plan" included, though it was read before the failure.
+			name:       "shared catalog",
+			breakIt:    func(f *skillFixture, dir string) { f.state.cfg.PackSkills[0].SourceDir = dir },
+			wantSkills: []string{"notes"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSkillFixture(t)
+			var logs bytes.Buffer
+			t.Cleanup(captureLog(t, &logs))
+			dir := f.breakDir(t)
+			tc.breakIt(f, dir)
+
+			got, _ := f.getAgent(t, "planner")
+			if !slices.Equal(got.Skills, tc.wantSkills) || !got.SkillsPartial {
+				t.Fatalf("skills = %v partial = %v, want %v and partial", got.Skills, got.SkillsPartial, tc.wantSkills)
+			}
+			if !strings.Contains(logs.String(), "api: agent planner:") || !strings.Contains(logs.String(), dir) {
+				t.Fatalf("log = %q, want the full error", logs.String())
+			}
+		})
+	}
+}
+
+func TestAgentDetailCompleteSkillsOmitsSkillsPartial(t *testing.T) {
+	f := newSkillFixture(t)
+	got, raw := f.getAgent(t, "planner")
+	if got.SkillsPartial || strings.Contains(raw, "skills_partial") {
+		t.Fatalf("complete skills marked partial: %s", raw)
+	}
+}
+
+func TestSkillGetRefusesLinksTheSkillDirCannotFollow(t *testing.T) {
+	f := newSkillFixture(t)
+	planDir := filepath.Join(f.root, "skills", "plan")
+	guide := filepath.Join(planDir, "references", "guide.md")
+	for name, target := range map[string]string{
+		// An absolute link, though it points inside the skill directory.
+		"absalias.md": guide,
+		// A relative link that leaves the directory and comes back.
+		"roundtrip.md": filepath.Join("..", "plan", "references", "guide.md"),
+	} {
+		if err := os.Symlink(target, filepath.Join(planDir, name)); err != nil {
+			t.Fatal(err)
+		}
+		rec := f.get(t, "/skill/plan?file="+name)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("file %q: status = %d, want 400; body: %s", name, rec.Code, rec.Body.String())
+		}
+		f.assertNoHostPath(t, rec)
+	}
+	got := decodeSkillDetail(t, f.get(t, "/skill/plan"))
+	if want := []string{"SKILL.md", "references/guide.md"}; !slices.Equal(got.Files, want) {
+		t.Fatalf("files = %v, want %v: a link the directory cannot follow is not listed", got.Files, want)
+	}
+}
+
+func TestSkillGetRefusesNULInFile(t *testing.T) {
+	f := newSkillFixture(t)
+	for _, file := range []string{"SKILL.md\x00", "references/\x00guide.md", "\x00"} {
+		rec := f.get(t, "/skill/plan?file="+url.QueryEscape(file))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid-request") {
+			t.Errorf("file %q: status = %d, want 400; body: %s", file, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSkillGetRefusesNULInContent(t *testing.T) {
+	f := newSkillFixture(t)
+	// Valid UTF-8, but a NUL byte marks a binary file.
+	writeFile(t, filepath.Join(f.root, "skills", "plan", "data.bin"), []byte("abc\x00def"))
+	rec := f.get(t, "/skill/plan?file=data.bin")
+	if rec.Code != http.StatusUnsupportedMediaType || !strings.Contains(rec.Body.String(), "skill-file-not-text") {
+		t.Fatalf("status = %d, want 415 skill-file-not-text; body: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSkillGetHidesLinksToDotfiles(t *testing.T) {
+	f := newSkillFixture(t)
+	planDir := filepath.Join(f.root, "skills", "plan")
+	if err := os.Symlink(".secret", filepath.Join(planDir, "visible.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".git", filepath.Join(planDir, "cfg")); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"visible.md", "cfg/config"} {
+		rec := f.get(t, "/skill/plan?file="+file)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "skill-file-not-found") {
+			t.Errorf("file %q: status = %d, want 404 skill-file-not-found; body: %s", file, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "hidden") {
+			t.Errorf("file %q: response leaks a dotfile", file)
+		}
+	}
+	got := decodeSkillDetail(t, f.get(t, "/skill/plan"))
+	if slices.Contains(got.Files, "visible.md") {
+		t.Fatalf("files = %v, want the link to a dotfile left out", got.Files)
+	}
+}
+
+func TestSkillGetRefusesTraversingName(t *testing.T) {
+	f := newSkillFixture(t)
+	// Escaped forms reach the handler as a name, which is no skill's.
+	for _, name := range []string{"%2e%2e", "plan%2F..", "%2E%2E%2Fplan", "..%2Fplan"} {
+		rec := f.get(t, "/skill/"+name)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "skill-not-found") {
+			t.Errorf("name %q: status = %d, want 404 skill-not-found; body: %s", name, rec.Code, rec.Body.String())
+		}
+		f.assertNoHostPath(t, rec)
+	}
+	// A literal ".." never reaches the skill route: the router redirects
+	// to the cleaned path, which is the city itself.
+	rec := f.get(t, "/skill/..")
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusTemporaryRedirect || loc != cityURL(f.state, "") {
+		t.Fatalf("name \"..\": status = %d location = %q, want a redirect to the city; body: %s", rec.Code, loc, rec.Body.String())
 	}
 }
