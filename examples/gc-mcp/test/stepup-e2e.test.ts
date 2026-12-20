@@ -34,7 +34,8 @@ describe("step-up ON: tool listing", () => {
     const writes = tools.filter((t: any) => t.annotations?.destructiveHint === true);
     expect(writes.length).toBeGreaterThan(0);
     for (const t of writes) expect(t.description, t.name).toMatch(new RegExp(`${LOCKED_WRITE_HINT.replace(/[.?]/g, "\\$&")}$`));
-    const unhinted = tools.filter((t: any) => !STEPUP_TOOLS.includes(t.name)).map((t: any) => (t.description?.endsWith(LOCKED_WRITE_HINT) ? { ...t, description: t.description.slice(0, -LOCKED_WRITE_HINT.length) } : t));
+    // gcw-lfhh4: spawn_session is a write tool listed whenever writes are on; it carries the hint above, and the baseline predates it.
+    const unhinted = tools.filter((t: any) => !STEPUP_TOOLS.includes(t.name) && t.name !== "spawn_session").map((t: any) => (t.description?.endsWith(LOCKED_WRITE_HINT) ? { ...t, description: t.description.slice(0, -LOCKED_WRITE_HINT.length) } : t));
     expect(digestTools(unhinted)).toBe(WRITES_ON_WRITE_BASELINE);
     const unlock = tools.find((t: any) => t.name === "unlock");
     expect(unlock.annotations.readOnlyHint).toBeUndefined();

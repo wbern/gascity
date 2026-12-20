@@ -17,7 +17,7 @@ import { SendMarkers } from "./reply-state.js";
 import { SendJournal } from "./send-journal.js";
 import { ReplyStateError } from "./private-json.js";
 import { QUESTION_DISMISS, QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQuestion, optionNamed, readPending, spokenOptions, type Pending } from "./pending.js";
-import { MAX_TITLE, SPAWN_POLL_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, readOutcome, validAlias, validTemplate, validateTemplates, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
+import { MAX_TITLE, SPAWN_POLL_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, readOutcome, sessionNewCommand, validAlias, validTemplate, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
 import type { SpawnAttempt } from "./send-journal.js";
 import type { Clock } from "./tools.js";
 export { SendMarkers } from "./reply-state.js";
@@ -192,13 +192,18 @@ export interface WriteConfig {
   replayWindowMs?: number;    // default 60 s
   provenance?: boolean;       // default FALSE (GC_MCP_PROVENANCE): true prefixes session messages, mail bodies and bead descriptions with PROVENANCE_FORMAT
   domainWrites?: boolean;     // default TRUE (GC_MCP_DOMAIN_WRITES): false hides and refuses mail_send, mail_reply, mail_mark_read, bead_create, bead_sling
-  spawnTemplates?: string[];  // GC_MCP_SPAWN_TEMPLATES: exact agent templates spawn_session may start; empty or unset = the tool is not listed and refuses
+  spawnDeny?: string[];       // GC_MCP_SPAWN_DENY: template patterns spawn_session never starts; empty by default (anything gc session new accepts, minus the read and write lists)
   confirm?: (ctx: ConfirmCtx) => Promise<Confirmation>;
 }
 export interface WriteCtx { client: string; principal?: string; fam?: string; scopes: string[]; grant?: string }   // grant: client id + token family, always set over HTTP (MCP tasks belong to it)
 export interface WriteResult { text: string; structured: Record<string, unknown> }
 /** spawn_session's read policy (access.ts readVerdict over the session the template would start) and its clock for the bounded outcome read. */
-export interface SpawnOpts { readable: (ref: SessionRef) => { ok: true } | { ok: false; reason: string }; clock: Clock }
+/**
+ * resolve: what the person said, to one template `gc session new` accepts (agent_info's matcher and read policy), or the spoken
+ * refusal (no match, ambiguous with candidates, unreadable, lookup failed). The gate calls it after the scope checks and audits it.
+ */
+export type SpawnResolution = { template: string } | { refusal: { text: string; structured: Record<string, unknown> } };
+export interface SpawnOpts { readable: (ref: SessionRef) => { ok: true } | { ok: false; reason: string }; clock: Clock; resolve: (said: string) => Promise<SpawnResolution> }
 type SpawnLog = (result: string, ok: boolean, more?: { session?: string; request_id?: string }) => void;
 
 /** The fields of an accepted domain write's API response that are passed on: ids, and mail's notify and dedup outcome (gcw-5vp0x). */
@@ -228,7 +233,7 @@ export class WriteGate {
   readonly markers: SendMarkers;
   private journal?: SendJournal;
   private spawnLog: SendJournal;          // the journal, or a memory-only one when no journal file is set: a spawn's key is always kept
-  private spawnTemplates: string[];
+  private spawnDeny: string[];
   constructor(private gc: GcClient, private cfg: WriteConfig, private audit: (e: AuditEvent) => void, private nowMs: () => number = Date.now, markers?: SendMarkers) {
     this.deny = validatePatterns(cfg.deny ?? DEFAULT_WRITE_DENY, "write deny list");
     this.allow = cfg.allow?.length ? validatePatterns(cfg.allow, "write allow list") : undefined;
@@ -238,7 +243,7 @@ export class WriteGate {
     this.markers = markers ?? new SendMarkers();
     this.journal = cfg.journalFile ? new SendJournal(cfg.journalFile, nowMs) : undefined;
     this.spawnLog = this.journal ?? new SendJournal(undefined, nowMs);
-    this.spawnTemplates = validateTemplates(cfg.spawnTemplates ?? [], "spawn templates");
+    this.spawnDeny = validatePatterns(cfg.spawnDeny ?? [], "spawn deny list");
   }
 
   /** Writes are on: enabled by config and the WRITES_DISABLED kill switch is absent. Reads are never affected by it. */
@@ -456,11 +461,9 @@ export class WriteGate {
     try{return await attempt;}finally{this.domainPending.delete(digest);}
   }
 
-  /** spawn_session is on: writes are active and at least one template is allowlisted (GC_MCP_SPAWN_TEMPLATES). */
-  get spawnActive(): boolean { return this.active && this.spawnTemplates.length > 0; }
 
   /**
-   * spawn_session: starts a session from an allowlisted agent template (create-session, kind agent), then reads the request's outcome for at most
+   * spawn_session: starts what gc session new <template> accepts (create-session, kind agent), then reads the request's outcome for at most
    * SPAWN_WAIT_MS. With request_id alone it only re-checks a spawn this caller started: nothing is POSTed.
    */
   spawn(ctx: WriteCtx, a: SpawnArgs, o: SpawnOpts): Promise<WriteResult> {
@@ -475,25 +478,33 @@ export class WriteGate {
 
   private async startSpawn(ctx: WriteCtx, a: SpawnArgs, o: SpawnOpts): Promise<WriteResult> {
     const said = (v: unknown) => (typeof v === "string" ? clip(redactText(v), 64) : undefined);
-    const template = validTemplate(a.template) ? a.template : undefined, alias = validAlias(a.alias) ? a.alias : undefined;
+    const asked = validTemplate(a.template) ? a.template : undefined, alias = validAlias(a.alias) ? a.alias : undefined;
     const message = typeof a.message === "string" ? a.message : "", title = typeof a.title === "string" ? a.title : undefined;
-    const log = this.spawnLogger(ctx, template ?? said(a.template), alias ?? said(a.alias), message);
+    let log = this.spawnLogger(ctx, asked ?? said(a.template), alias ?? said(a.alias), message);
     const refuse = (reason: string, text: string, more: Record<string, unknown> = {}): WriteResult => { log(reason, false); return { text: clip(text, 280), structured: { sent: false, reason, ...more } }; };
     // 1. input shape (the tool schema already limits these; this is the second wall)
-    if (!template) return refuse("bad_input", "Say which agent template to start, by its exact qualified name. Nothing was started.");
+    if (!asked) return refuse("bad_input", "Say which agent template to start. Nothing was started.");
     if (a.alias !== undefined && !alias) return refuse("bad_alias", "Gas City would refuse that alias: letters, digits, dot, dash and underscore, at most 64 characters. Nothing was started.");
     if (a.title !== undefined && (title === undefined || !title.trim() || title.length > MAX_TITLE || CONTROL.test(title))) return refuse("bad_input", `The title must be 1 to ${MAX_TITLE} characters of plain text. Nothing was started.`);
     if (a.message !== undefined && (typeof a.message !== "string" || !message.trim() || message.length > MAX_WRITE_TEXT || CONTROL.test(message))) return refuse("bad_input", `The message must be 1 to ${MAX_WRITE_TEXT} characters of plain text. Nothing was started.`);
-    const body = { kind: "agent", name: template, ...(alias ? { alias } : {}), ...(title !== undefined ? { title } : {}), ...(a.message !== undefined ? { message: this.cfg.provenance ? this.label(ctx, message) : message } : {}) };
-    if (Buffer.byteLength(JSON.stringify(body), "utf8") > MAX_WRITE_BYTES) return refuse("bad_input", "That request is too large to send; make the message shorter. Nothing was started.");
     // 2. scope, enable flag and kill switch
     if (!ctx.scopes.includes(WRITE_SCOPE)) return refuse("no_write_scope", "This connection only has read access. Reconnect and grant the gc:write scope to start sessions.");
     if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.");
-    // 3. the template allowlist, then the read and write lists over the session it would start: never start what may not be read or written
-    if (!this.spawnTemplates.length) return refuse("spawn_disabled", "Starting sessions is switched off by the owner.");
+    // 3. what the person said -> one template gc session new accepts (agent_info's matcher and read policy), the owner's optional
+    //    do-not-start list, then the read and write lists over the session it would start: never start what may not be read or written
+    const found = await o.resolve(asked);
+    if ("refusal" in found) {
+      const st = found.refusal.structured;
+      return refuse(typeof st.reason === "string" ? st.reason : st.ambiguous === true ? "ambiguous_template" : "unknown_template", found.refusal.text,
+        Array.isArray(st.candidates) ? { candidates: st.candidates, hidden_candidates: st.hidden_candidates } : {});
+    }
+    const template = found.template;
+    log = this.spawnLogger(ctx, template, alias, message);
+    const body = { kind: "agent", name: template, ...(alias ? { alias } : {}), ...(title !== undefined ? { title } : {}), ...(a.message !== undefined ? { message: this.cfg.provenance ? this.label(ctx, message) : message } : {}) };
+    if (Buffer.byteLength(JSON.stringify(body), "utf8") > MAX_WRITE_BYTES) return refuse("bad_input", "That request is too large to send; make the message shorter. Nothing was started.");
     const ref: SessionRef = { id: "", template, agent_name: template, ...(alias ? { alias } : {}) };
     const name = spokenName(ref);
-    if (!this.spawnTemplates.includes(template)) return refuse("template_not_allowed", `${name} is not on the list of templates I may start, so nothing was started.`);
+    if (this.spawnDeny.some((p) => globMatch(p, template))) return refuse("spawn_denied", `${name} is on the do-not-start list, so nothing was started.`);
     const readable = o.readable(ref);
     if (!readable.ok) return refuse(readable.reason, readable.reason === "denied_session" ? `${name} is on the protected list, so I will not start it.` : `${name} is not on the list of agents I may read, so I will not start it.`);
     const perm = this.permits(ref);
@@ -509,10 +520,14 @@ export class WriteGate {
     // Security conditions refuse; everything else succeeds with an FYI (William, 2026-12-20). A failed read only marks the state unknown.
     let suspended: boolean | undefined;
     try { suspended = (await this.gc.get<{ suspended?: unknown }>("/status"))?.suspended === true; } catch { suspended = undefined; }
+    // Every started answer names the gc command that does the same, so the tool stays transparent with the CLI.
+    const cli = sessionNewCommand(template, alias, title);
     const withCityState = (r: WriteResult): WriteResult => {
-      if (r.structured.sent !== true || suspended === false) return r;
-      if (suspended === undefined) return { text: r.text, structured: { ...r.structured, city_suspended_unknown: true } };
-      return { text: `${r.text} FYI the city is suspended, so ${name} will not start working until you resume it.`, structured: { ...r.structured, city_suspended: true } };
+      if (r.structured.sent !== true) return r;
+      const same = { text: `${r.text} Same as: ${cli}.`, structured: { ...r.structured, cli_equivalent: cli } };
+      if (suspended === false) return same;
+      if (suspended === undefined) return { text: same.text, structured: { ...same.structured, city_suspended_unknown: true } };
+      return { text: `${same.text} FYI the city is suspended, so ${name} will not start working until you resume it.`, structured: { ...same.structured, city_suspended: true } };
     };
     // 5. the same request again within the replay window (clients retry): re-check it, or re-send it under its journaled key if its response was lost
     const grant = this.grant(ctx);

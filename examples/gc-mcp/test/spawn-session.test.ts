@@ -19,7 +19,6 @@ const T0 = 1_800_000_000_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 const WHO = { client: "Claude (owner client)", principal: "client-a", scopes: ["gc:read", WRITE_SCOPE] };
 const READER = { client: "Claude (owner client)", principal: "client-a", scopes: ["gc:read"] };
-const TEMPLATES = ["lab/helper", "lab/pool", "lab/pool-1", "lab/ghost", "lab/secret"];
 const AGENTS = {
   total: 4,
   items: [
@@ -89,7 +88,7 @@ function fixture(o: Opts = {}) {
   }) as unknown as typeof fetch;
   const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl });
   const markers = o.markers ?? new SendMarkers({ now: () => clock.t });
-  const gate = new WriteGate(gc, { enabled: true, controlDir: tmp(), spawnTemplates: TEMPLATES, ...(o.journalFile ? { journalFile: o.journalFile } : {}), ...o.cfg }, (e) => audit.push(e), () => clock.t, markers);
+  const gate = new WriteGate(gc, { enabled: true, controlDir: tmp(), ...(o.journalFile ? { journalFile: o.journalFile } : {}), ...o.cfg }, (e) => audit.push(e), () => clock.t, markers);
   const d: Deps = { gc, mailAgent: "human", now: () => new Date(clock.t), writes: gate, markers, clock, ...o.deps };
   const tools = (who = WHO) => buildTools(d, who);
   const spawn = (args: Record<string, unknown>, who = WHO) => tools(who).find((t) => t.name === "spawn_session")!.handler(args);
@@ -107,14 +106,13 @@ describe("spawn_session: the transport", () => {
 });
 
 describe("spawn_session: listing", () => {
-  it("is listed for a gc:write token only when templates are configured; never for a read token", () => {
+  it("is listed like every other write tool: for a gc:write token whenever writes are on, never for a read token or with writes off", () => {
     const on = fixture();
     expect(on.tools().map((t) => t.name)).toContain("spawn_session");
     expect(on.tools(READER).map((t) => t.name)).not.toContain("spawn_session");
-    for (const spawnTemplates of [undefined, []]) {
-      const off = fixture({ cfg: { spawnTemplates } });
-      expect(off.tools().map((t) => t.name)).not.toContain("spawn_session");
-    }
+    const off = fixture({ cfg: { enabled: false } }).tools().map((t) => t.name);
+    expect(off).not.toContain("spawn_session");
+    expect(off).not.toContain("send_to_session");
   });
   it("describes itself in at most 420 characters (with the step-up hint too) and names no role", () => {
     const f = fixture({ deps: { stepup: new StepUp({ secret: Buffer.from("12345678901234567890"), now: () => T0, audit: () => {} }) } });
@@ -156,8 +154,8 @@ describe("spawn_session: created", () => {
   it("accepts a pool template (the pool's name) and refuses a pool instance name", async () => {
     const f = fixture();
     expect((await f.spawn({ template: "lab/pool" })).structured).toMatchObject({ sent: true, state: "created" });
-    const inst = await f.spawn({ template: "lab/pool-1" });
-    expect(inst.structured).toMatchObject({ sent: false, reason: "unknown_template" });
+    const inst = await f.spawn({ template: "lab/pool-1" });   // gc session new takes the pool's name, so an instance matches no template
+    expect(inst.structured).toMatchObject({ sent: false, reason: "no_agent" });
     expect(f.posts).toHaveLength(1);
   });
 
@@ -274,19 +272,49 @@ describe("spawn_session: a lost response is retried under the same key, never a 
 describe("spawn_session: refusals before anything is sent", () => {
   const refusedQuietly = (f: ReturnType<typeof fixture>) => { expect(f.posts).toHaveLength(0); expect(f.audit.at(-1)).toMatchObject({ kind: "write", intent: "spawn_session", ok: false }); };
 
-  it("a template outside GC_MCP_SPAWN_TEMPLATES", async () => {
+  it("GC_MCP_SPAWN_DENY: empty by default; a matching template is refused before anything is sent", async () => {
+    expect((await fixture().spawn({ template: "lab/secret" })).structured).toMatchObject({ sent: true, state: "created" });
+    const f = fixture({ cfg: { spawnDeny: ["lab/sec*"] } });
+    const r = await f.spawn({ template: "lab/secret" });
+    expect(r.structured).toMatchObject({ sent: false, reason: "spawn_denied" });
+    expect(r.text).toMatch(/do-not-start/);
+    refusedQuietly(f);
+    expect((await f.spawn({ template: "lab/helper" })).structured.sent).toBe(true);
+  });
+
+  it("a template gc session new would not accept (not configured): no match, nothing sent", async () => {
     const f = fixture();
-    const r = await f.spawn({ template: "lab/other" });
-    expect(r.structured).toMatchObject({ sent: false, reason: "template_not_allowed" });
-    expect(r.text.length).toBeLessThanOrEqual(280);
-    expect(f.reads.filter((x) => x.includes("/agents"))).toHaveLength(0);
+    expect((await f.spawn({ template: "lab/ghost" })).structured).toMatchObject({ sent: false, reason: "no_agent" });
     refusedQuietly(f);
   });
 
-  it("an allowlisted template that is not a configured agent", async () => {
+  it("resolves what the person said with agent_info's matcher: a unique part of the name starts that template", async () => {
     const f = fixture();
-    expect((await f.spawn({ template: "lab/ghost" })).structured).toMatchObject({ sent: false, reason: "unknown_template" });
+    const r = await f.spawn({ template: "helper", alias: "builder" });
+    expect(r.structured).toMatchObject({ sent: true, state: "created" });
+    expect(f.posts.map((x) => x.body.name)).toEqual(["lab/helper"]);
+    expect(f.audit.at(-1)).toMatchObject({ intent: "spawn_session", template: "lab/helper" });
+  });
+
+  it("an ambiguous name is refused with its candidates, and a name this server may not read is never offered", async () => {
+    const f = fixture({ deps: { readDeny: ["lab/secret"] } });
+    const r = await f.spawn({ template: "lab" });
+    expect(r.structured).toMatchObject({ sent: false, reason: "ambiguous_template", hidden_candidates: 1 });
+    expect(r.structured.candidates).toEqual(expect.arrayContaining(["lab/helper", "lab/pool"]));
+    expect(r.structured.candidates).not.toContain("lab/secret");
+    expect(r.text).not.toMatch(/secret/);
     refusedQuietly(f);
+    expect(f.audit.at(-1)).toMatchObject({ intent: "spawn_session", result: "ambiguous_template", ok: false });
+  });
+
+  it("every started answer states the gc command that does the same, in the text and as cli_equivalent", async () => {
+    const plain = await fixture().spawn({ template: "lab/helper", alias: "builder" });
+    expect(plain.structured.cli_equivalent).toBe("gc session new lab/helper --alias builder");
+    expect(plain.text).toContain("Same as: gc session new lab/helper --alias builder.");
+    const titled = await fixture().spawn({ template: "lab/helper", title: "Fix the login loop's redirect" });
+    expect(titled.structured.cli_equivalent).toBe(`gc session new lab/helper --title 'Fix the login loop'\\''s redirect'`);
+    const refused = await fixture({ cfg: { spawnDeny: ["lab/*"] } }).spawn({ template: "lab/helper" });
+    expect(refused.structured).not.toHaveProperty("cli_equivalent");
   });
 
   it("locked: the step-up refuses and no spawn is spent", async () => {

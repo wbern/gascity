@@ -16,10 +16,10 @@ export const validTemplate = (s: unknown): s is string => typeof s === "string" 
 export const validAlias = (s: unknown): s is string =>
   typeof s === "string" && s.length <= ALIAS_MAX && NAME.test(s) && s !== "human" && !s.startsWith("s-") && !/^gc-\d+$/.test(s);
 
-/** GC_MCP_SPAWN_TEMPLATES: exact qualified agent template names, no patterns. */
-export function validateTemplates(list: string[], what: string): string[] {
-  for (const t of list) if (!validTemplate(t)) throw new Error(`${what}: ${JSON.stringify(t).slice(0, 60)} is not a qualified agent template name (letters, digits and ._- in /-separated parts)`);
-  return list;
+/** The gc CLI command that starts the same session, quoted for a POSIX shell. A message has no `gc session new` flag; it is the first turn. */
+export function sessionNewCommand(template: string, alias?: string, title?: string): string {
+  const q = (v: string) => (/^[A-Za-z0-9._/:@-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
+  return ["gc session new", q(template), ...(alias ? ["--alias", q(alias)] : []), ...(title !== undefined ? ["--title", q(title)] : [])].join(" ");
 }
 
 export interface SpawnArgs { template?: unknown; alias?: unknown; title?: unknown; message?: unknown; request_id?: unknown }

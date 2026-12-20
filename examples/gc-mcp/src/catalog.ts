@@ -40,8 +40,8 @@ interface Policy { scopeRefusal(scope: unknown): ToolResult | undefined; readabl
 const agentNotFound = (ref: SessionRef): ToolResult => ({ text: clip(`No agent named ${spokenName(ref)} is configured.`, SPOKEN_MAX), structured: { found: false, reason: "agent_not_found", agent: ref.id } });
 
 /** The configured agents (GET /agents), each with its pool, and whether the list is whole. */
-interface Agents { refs: SessionRef[]; complete: boolean }
-async function readAgents(d: Deps): Promise<Agents> {
+export interface Agents { refs: SessionRef[]; complete: boolean }
+export async function readAgents(d: Deps): Promise<Agents> {
   const r: any = await d.gc.get("/agents");
   const refs = (Array.isArray(r?.items) ? r.items as any[] : []).filter((a) => typeof a?.name === "string" && a.name)
     .map((a) => agentRef(a.name, typeof a.pool === "string" ? a.pool : undefined));
@@ -50,7 +50,7 @@ async function readAgents(d: Deps): Promise<Agents> {
 }
 
 /** Resolve what a person SAID to one configured agent, the way sessions are resolved, then check this token may read it. */
-async function findAgent(d: Deps, who: WriteCtx | undefined, query: string, agents: Agents): Promise<{ hit: SessionRef } | { say: ToolResult }> {
+export async function findAgent(d: Deps, who: WriteCtx | undefined, query: string, agents: Agents): Promise<{ hit: SessionRef } | { say: ToolResult }> {
   const q = query.trim();
   const { refs } = agents;
   let hit: SessionRef | undefined;
@@ -72,6 +72,18 @@ async function findAgent(d: Deps, who: WriteCtx | undefined, query: string, agen
   const refused = refusal(d, who, hit);
   if (refused) return { say: refused };
   return { hit };
+}
+
+/**
+ * What `gc session new <template>` accepts: each configured agent's template (a pool's name, never a pool instance), resolved from
+ * what a person SAID with the same matcher and read policy as agent_info (spawn_session, gcw-lfhh4).
+ */
+export async function findTemplate(d: Deps, who: WriteCtx | undefined, query: string): Promise<{ hit: SessionRef } | { say: ToolResult }> {
+  let agents: Agents;
+  try { agents = await readAgents(d); }
+  catch (e) { return say("Gas City could not be reached to check that template, so nothing was started.", { found: false, reason: `lookup_failed:${e instanceof GcError ? e.status : "error"}` }); }
+  const templates = [...new Set(agents.refs.map((r) => r.template ?? r.id))].map((t) => agentRef(t));
+  return findAgent(d, who, query, { refs: templates, complete: agents.complete });
 }
 
 /** As many names as fit in `room` characters, then "and N more". */

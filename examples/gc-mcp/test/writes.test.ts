@@ -439,7 +439,7 @@ async function boot(over: Partial<AppOpts> = {}) {
   const audit = () => fs.readFileSync(path.join(dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   return { base, dir, sup, login, tools, call, rpc, audit, provider, res };
 }
-const WRITE_NAMES = ["respond_to_session", "send_to_session", "stop_turn", "mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling"];
+const WRITE_NAMES = ["respond_to_session", "send_to_session", "stop_turn", "mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling", "spawn_session"];
 // the MCP SDK answers an unknown tool with either a JSON-RPC error or a result flagged isError: both mean "not callable"
 const failed = (r: any) => !!(r.error || r.result?.isError);
 
