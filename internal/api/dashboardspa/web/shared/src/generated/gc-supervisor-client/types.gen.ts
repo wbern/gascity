@@ -236,10 +236,18 @@ export type AgentResponse = {
      * The agent session program's own status report (OSC 7501), present while the city's program_status switch is shadow or on and the reading is valid. Absent means the status is unknown, never idle.
      */
     program_status?: SessionProgramStatus;
+    /**
+     * The agent's prompt template, relative to the city root, or to the directory declaring the agent when the template is outside the city; never absolute. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent has none.
+     */
+    prompt_template?: string;
     provider?: string;
     rig?: string;
     running: boolean;
     session?: SessionInfo;
+    /**
+     * Names of the skills the agent receives, sorted, as GET /skills resolves them. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent receives none.
+     */
+    skills?: Array<string> | null;
     /**
      * Agent state: suspended, quarantined, stopped, working, waiting, idle, blocked or error. blocked and error come only from the session program's own status report, under the city's program_status switch on.
      */
@@ -2321,6 +2329,29 @@ export type ListBodySessionResponse = {
      * The list of items.
      */
     items: Array<SessionResponse> | null;
+    /**
+     * Cursor for the next page of results.
+     */
+    next_cursor?: string;
+    /**
+     * True when one or more backends failed and the list is incomplete.
+     */
+    partial?: boolean;
+    /**
+     * Human-readable errors from backends that failed during aggregation.
+     */
+    partial_errors?: Array<string> | null;
+    /**
+     * Total number of items matching the query.
+     */
+    total: number;
+};
+
+export type ListBodySkillResponse = {
+    /**
+     * The list of items.
+     */
+    items: Array<SkillResponse> | null;
     /**
      * Cursor for the next page of results.
      */
@@ -6108,6 +6139,76 @@ export type SessionWakeRefusedPayload = {
      * The wake_request metadata value that triggered this check (explicit).
      */
     wake_request: string;
+};
+
+export type SkillDetailResponse = {
+    /**
+     * The file's text, at most 64 KiB of it.
+     */
+    content: string;
+    /**
+     * The description field of the SKILL.md frontmatter, when present.
+     */
+    description?: string;
+    /**
+     * Path of the file in content, relative to the skill directory: SKILL.md unless the file query parameter named another.
+     */
+    file: string;
+    /**
+     * Regular files under the skill directory, SKILL.md included, relative to it and sorted. Dotfiles and dot directories are left out, and so is a symlink whose target is outside the skill directory. At most 200 entries.
+     */
+    files: Array<string> | null;
+    /**
+     * True when the skill directory holds more files than files lists.
+     */
+    files_truncated: boolean;
+    /**
+     * Skill name.
+     */
+    name: string;
+    /**
+     * Catalog the skill comes from, as in the skills list.
+     */
+    origin: string;
+    /**
+     * The skill's directory relative to the skills directory it was found in.
+     */
+    path: string;
+    /**
+     * Scope of the skill that was read, as in the skills list.
+     */
+    scope: string;
+    /**
+     * True when the file is longer than 64 KiB and content holds only its start.
+     */
+    truncated: boolean;
+};
+
+export type SkillResponse = {
+    /**
+     * Qualified names of the configured agents that receive this skill, after skill_include/skill_exclude and the provider's skill support are applied. Sorted; empty when no agent receives it.
+     */
+    agents: Array<string> | null;
+    /**
+     * The description field of the SKILL.md frontmatter, when present.
+     */
+    description?: string;
+    /**
+     * Skill name. A skill imported under a pack binding carries the binding as a prefix (core.gc-work).
+     */
+    name: string;
+    /**
+     * Catalog the skill comes from: city (the city pack's skills directory), the pack binding or bootstrap pack name that imported it, or agent (the agent's private skills directory).
+     */
+    origin: string;
+    /**
+     * The skill's directory relative to the skills directory it was found in. Never an absolute host path.
+     */
+    path: string;
+    /**
+     * Scope the row belongs to: city, rig:<rig> for a skill a rig's pack imports resolve differently from the city, or agent:<qualified agent name> for an agent's private skill. With the name it identifies the row, and GET /skill/{name}?scope= takes it as is.
+     */
+    scope: string;
 };
 
 export type SlingBatchSummary = {
@@ -22737,6 +22838,112 @@ export type CreateSessionResponses = {
 };
 
 export type CreateSessionResponse = CreateSessionResponses[keyof CreateSessionResponses];
+
+export type GetV0CityByCityNameSkillByNameData = {
+    body?: never;
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+        /**
+         * Skill name, as listed by GET /skills.
+         */
+        name: string;
+    };
+    query?: {
+        /**
+         * Scope of the skill to read (city, rig:<rig> or agent:<qualified agent name>). Without it the city skill of that name is read; a name that has no city skill is read from its only scope, and a name in several other scopes is refused as ambiguous.
+         */
+        scope?: string;
+        /**
+         * Path of a file to read instead of SKILL.md, relative to the skill directory and with / separators. A dotfile or a file under a dot directory reads as not found; a path that leaves the skill directory, directly or through a symlink, is refused.
+         */
+        file?: string;
+    };
+    url: '/v0/city/{cityName}/skill/{name}';
+};
+
+export type GetV0CityByCityNameSkillByNameErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorModel;
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Conflict
+     */
+    409: ErrorModel;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+};
+
+export type GetV0CityByCityNameSkillByNameError = GetV0CityByCityNameSkillByNameErrors[keyof GetV0CityByCityNameSkillByNameErrors];
+
+export type GetV0CityByCityNameSkillByNameResponses = {
+    /**
+     * OK
+     */
+    200: SkillDetailResponse;
+};
+
+export type GetV0CityByCityNameSkillByNameResponse = GetV0CityByCityNameSkillByNameResponses[keyof GetV0CityByCityNameSkillByNameResponses];
+
+export type GetV0CityByCityNameSkillsData = {
+    body?: never;
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+    };
+    query?: {
+        /**
+         * Qualified agent name. When set, only the skills that agent receives are listed.
+         */
+        agent?: string;
+    };
+    url: '/v0/city/{cityName}/skills';
+};
+
+export type GetV0CityByCityNameSkillsErrors = {
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+};
+
+export type GetV0CityByCityNameSkillsError = GetV0CityByCityNameSkillsErrors[keyof GetV0CityByCityNameSkillsErrors];
+
+export type GetV0CityByCityNameSkillsResponses = {
+    /**
+     * OK
+     */
+    200: ListBodySkillResponse;
+};
+
+export type GetV0CityByCityNameSkillsResponse = GetV0CityByCityNameSkillsResponses[keyof GetV0CityByCityNameSkillsResponses];
 
 export type PostV0CityByCityNameSlingData = {
     body: SlingInputBody;

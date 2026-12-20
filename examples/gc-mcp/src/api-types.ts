@@ -2312,6 +2312,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/city/{cityName}/skill/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get v0 city by city name skill by name
+         * @description One skill's SKILL.md, or with `file` another file of its directory, as UTF-8 text capped at 64 KiB (`truncated` marks a cut), together with the files of its directory (at most 200, dotfiles left out). `scope` picks the row when a name has several; without it the `city` row is read, or the name's only row, and a name in several non-city scopes is refused with 409 `ambiguous-reference`. An absolute `file`, one that leaves the skill directory, or one whose symlink resolves outside it is refused with 400; a file that is missing, a directory or a dotfile is 404 `skill-file-not-found`; a file that is not UTF-8 text is 415 `skill-file-not-text`.
+         */
+        get: operations["get-v0-city-by-city-name-skill-by-name"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v0/city/{cityName}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get v0 city by city name skills
+         * @description The skills the city's agents can receive, read from the skill directories on every request (never cached, so a SKILL.md edit shows at once). Each row is a skill name as one scope sees it. A name every scope resolves to the same directory is one `city` row; a rig whose own pack imports resolve a name to another directory, or that only they provide, adds a `rig:<rig>` row; an agent's private skills are rows of scope `agent:<qualified agent name>`. `agents` lists who receives each row, by the resolution the skill materializer uses: shared catalogs, then the agent's private skills, then skill_include/skill_exclude; an agent whose provider has no skill directory receives none. With `agent`, only the rows that agent receives are listed. Paths are relative to the skills directory the skill was found in, never absolute. A catalog that cannot be read leaves the list partial.
+         */
+        get: operations["get-v0-city-by-city-name-skills"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/city/{cityName}/sling": {
         parameters: {
             query?: never;
@@ -2748,10 +2788,14 @@ export interface components {
             pool_limits?: components["schemas"]["PoolLimits"];
             /** @description The agent session program's own status report (OSC 7501), present while the city's program_status switch is shadow or on and the reading is valid. Absent means the status is unknown, never idle. */
             program_status?: components["schemas"]["SessionProgramStatus"];
+            /** @description The agent's prompt template, relative to the city root, or to the directory declaring the agent when the template is outside the city; never absolute. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent has none. */
+            prompt_template?: string;
             provider?: string;
             rig?: string;
             running: boolean;
             session?: components["schemas"]["SessionInfo"];
+            /** @description Names of the skills the agent receives, sorted, as GET /skills resolves them. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent receives none. */
+            skills?: string[] | null;
             /** @description Agent state: suspended, quarantined, stopped, working, waiting, idle, blocked or error. blocked and error come only from the session program's own status report, under the city's program_status switch on. */
             state: string;
             suspended: boolean;
@@ -3778,6 +3822,9 @@ export interface components {
              * @example urn:gascity:error:session-conflict
              * @example urn:gascity:error:session-inactive
              * @example urn:gascity:error:session-not-found
+             * @example urn:gascity:error:skill-file-not-found
+             * @example urn:gascity:error:skill-file-not-text
+             * @example urn:gascity:error:skill-not-found
              * @example urn:gascity:error:sling-cross-rig
              * @example urn:gascity:error:sling-cross-store-route
              * @example urn:gascity:error:sling-missing-bead
@@ -4398,6 +4445,21 @@ export interface components {
         ListBodySessionResponse: {
             /** @description The list of items. */
             items: components["schemas"]["SessionResponse"][] | null;
+            /** @description Cursor for the next page of results. */
+            next_cursor?: string;
+            /** @description True when one or more backends failed and the list is incomplete. */
+            partial?: boolean;
+            /** @description Human-readable errors from backends that failed during aggregation. */
+            partial_errors?: string[] | null;
+            /**
+             * Format: int64
+             * @description Total number of items matching the query.
+             */
+            total: number;
+        };
+        ListBodySkillResponse: {
+            /** @description The list of items. */
+            items: components["schemas"]["SkillResponse"][] | null;
             /** @description Cursor for the next page of results. */
             next_cursor?: string;
             /** @description True when one or more backends failed and the list is incomplete. */
@@ -7345,6 +7407,42 @@ export interface components {
             template?: string;
             /** @description The wake_request metadata value that triggered this check (explicit). */
             wake_request: string;
+        };
+        SkillDetailResponse: {
+            /** @description The file's text, at most 64 KiB of it. */
+            content: string;
+            /** @description The description field of the SKILL.md frontmatter, when present. */
+            description?: string;
+            /** @description Path of the file in content, relative to the skill directory: SKILL.md unless the file query parameter named another. */
+            file: string;
+            /** @description Regular files under the skill directory, SKILL.md included, relative to it and sorted. Dotfiles and dot directories are left out, and so is a symlink whose target is outside the skill directory. At most 200 entries. */
+            files: string[] | null;
+            /** @description True when the skill directory holds more files than files lists. */
+            files_truncated: boolean;
+            /** @description Skill name. */
+            name: string;
+            /** @description Catalog the skill comes from, as in the skills list. */
+            origin: string;
+            /** @description The skill's directory relative to the skills directory it was found in. */
+            path: string;
+            /** @description Scope of the skill that was read, as in the skills list. */
+            scope: string;
+            /** @description True when the file is longer than 64 KiB and content holds only its start. */
+            truncated: boolean;
+        };
+        SkillResponse: {
+            /** @description Qualified names of the configured agents that receive this skill, after skill_include/skill_exclude and the provider's skill support are applied. Sorted; empty when no agent receives it. */
+            agents: string[] | null;
+            /** @description The description field of the SKILL.md frontmatter, when present. */
+            description?: string;
+            /** @description Skill name. A skill imported under a pack binding carries the binding as a prefix (core.gc-work). */
+            name: string;
+            /** @description Catalog the skill comes from: city (the city pack's skills directory), the pack binding or bootstrap pack name that imported it, or agent (the agent's private skills directory). */
+            origin: string;
+            /** @description The skill's directory relative to the skills directory it was found in. Never an absolute host path. */
+            path: string;
+            /** @description Scope the row belongs to: city, rig:<rig> for a skill a rig's pack imports resolve differently from the city, or agent:<qualified agent name> for an agent's private skill. With the name it identifies the row, and GET /skill/{name}?scope= takes it as is. */
+            scope: string;
         };
         SlingBatchSummary: {
             /** @description Container bead type, e.g. convoy. */
@@ -28509,6 +28607,162 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-v0-city-by-city-name-skill-by-name": {
+        parameters: {
+            query?: {
+                /** @description Scope of the skill to read (city, rig:<rig> or agent:<qualified agent name>). Without it the city skill of that name is read; a name that has no city skill is read from its only scope, and a name in several other scopes is refused as ambiguous. */
+                scope?: string;
+                /** @description Path of a file to read instead of SKILL.md, relative to the skill directory and with / separators. A dotfile or a file under a dot directory reads as not found; a path that leaves the skill directory, directly or through a symlink, is refused. */
+                file?: string;
+            };
+            header?: never;
+            path: {
+                /** @description City name. */
+                cityName: string;
+                /** @description Skill name, as listed by GET /skills. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-GC-Cache-Age-S"?: number;
+                    "X-GC-Cache-Refresh"?: "scheduled" | "paused" | "failing" | "rebuilding";
+                    "X-GC-Cache-Refresh-Interval-S"?: number;
+                    "X-GC-Index"?: number;
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDetailResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-v0-city-by-city-name-skills": {
+        parameters: {
+            query?: {
+                /** @description Qualified agent name. When set, only the skills that agent receives are listed. */
+                agent?: string;
+            };
+            header?: never;
+            path: {
+                /** @description City name. */
+                cityName: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-GC-Cache-Age-S"?: number;
+                    "X-GC-Cache-Refresh"?: "scheduled" | "paused" | "failing" | "rebuilding";
+                    "X-GC-Cache-Refresh-Interval-S"?: number;
+                    "X-GC-Index"?: number;
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListBodySkillResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     "X-GC-Request-Id": components["headers"]["X-GC-Request-Id"];
                     [name: string]: unknown;

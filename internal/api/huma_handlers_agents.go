@@ -416,6 +416,8 @@ func (s *Server) agentByName(ctx context.Context, name string) (*IndexOutput[age
 		PackDerived:       packDerived,
 		Pack:              pack,
 		PoolLimits:        agentPoolLimits(agentCfg),
+		Skills:            agentSkillNames(cfg, &agentCfg),
+		PromptTemplate:    agentPromptTemplatePath(agentCfg, s.state.CityPath()),
 	}
 	if isMultiSessionAgent(agentCfg) {
 		resp.Pool = agentCfg.QualifiedName()

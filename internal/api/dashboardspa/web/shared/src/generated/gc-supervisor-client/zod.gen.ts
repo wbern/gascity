@@ -2328,10 +2328,12 @@ export const zAgentResponse = z.object({
     pool: z.string().optional(),
     pool_limits: zPoolLimits.optional(),
     program_status: zSessionProgramStatus.optional(),
+    prompt_template: z.string().optional(),
     provider: z.string().optional(),
     rig: z.string().optional(),
     running: z.boolean(),
     session: zSessionInfo.optional(),
+    skills: z.array(z.string()).nullish(),
     state: z.string(),
     suspended: z.boolean(),
     unavailable_reason: z.string().optional()
@@ -3605,6 +3607,36 @@ export const zSessionWakeRefusedPayload = z.object({
     session_name: z.string().optional(),
     template: z.string().optional(),
     wake_request: z.string()
+});
+
+export const zSkillDetailResponse = z.object({
+    content: z.string(),
+    description: z.string().optional(),
+    file: z.string(),
+    files: z.array(z.string()).nullable(),
+    files_truncated: z.boolean(),
+    name: z.string(),
+    origin: z.string(),
+    path: z.string(),
+    scope: z.string(),
+    truncated: z.boolean()
+});
+
+export const zSkillResponse = z.object({
+    agents: z.array(z.string()).nullable(),
+    description: z.string().optional(),
+    name: z.string(),
+    origin: z.string(),
+    path: z.string(),
+    scope: z.string()
+});
+
+export const zListBodySkillResponse = z.object({
+    items: z.array(zSkillResponse).nullable(),
+    next_cursor: z.string().optional(),
+    partial: z.boolean().optional(),
+    partial_errors: z.array(z.string()).nullish(),
+    total: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
 });
 
 export const zSlingBatchSummary = z.object({
@@ -12316,6 +12348,34 @@ export const zCreateSessionPath = z.object({
  * Accepted
  */
 export const zCreateSessionResponse = zAsyncAcceptedBody;
+
+export const zGetV0CityByCityNameSkillByNamePath = z.object({
+    cityName: z.string().min(1).regex(/\S/),
+    name: z.string().min(1).regex(/\S/)
+});
+
+export const zGetV0CityByCityNameSkillByNameQuery = z.object({
+    scope: z.string().optional(),
+    file: z.string().optional()
+});
+
+/**
+ * OK
+ */
+export const zGetV0CityByCityNameSkillByNameResponse = zSkillDetailResponse;
+
+export const zGetV0CityByCityNameSkillsPath = z.object({
+    cityName: z.string().min(1).regex(/\S/)
+});
+
+export const zGetV0CityByCityNameSkillsQuery = z.object({
+    agent: z.string().optional()
+});
+
+/**
+ * OK
+ */
+export const zGetV0CityByCityNameSkillsResponse = zListBodySkillResponse;
 
 export const zPostV0CityByCityNameSlingBody = zSlingInputBody;
 

@@ -309,8 +309,8 @@ func TestResolveAgentSkillsBranches(t *testing.T) {
 		a := &config.Agent{Name: "worker", Provider: "claude", SkillsDir: unreadable}
 		var buf strings.Builder
 		desired := ResolveAgentSkills(&shared, a, "", nil, &buf)
-		if !strings.Contains(buf.String(), "buildDesiredState: LoadAgentCatalog") {
-			t.Errorf("expected warn writer to mention LoadAgentCatalog, got %q", buf.String())
+		if got := buf.String(); !strings.HasPrefix(got, "LoadAgentCatalog ") || !strings.Contains(got, "(agent-local skills omitted)") {
+			t.Errorf("expected a caller-neutral LoadAgentCatalog warning, got %q", got)
 		}
 		if len(desired) != 1 || desired[0].Name != "plan" {
 			t.Fatalf("shared skills must survive an agent catalog failure, got %+v", desired)

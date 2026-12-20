@@ -53,6 +53,14 @@ func (sm *SupervisorMux) registerCityRoutes() {
 	cityGet(sm, "/config/validate", (*Server).humaHandleConfigValidate, errorStatuses(http.StatusNotFound))
 	cityGet(sm, "/config/defaults", (*Server).humaHandleConfigDefaults, errorStatuses(http.StatusNotFound))
 
+	// Skills — read-only catalog, computed from the config per request. An
+	// unknown query parameter is refused: a misspelled filter would
+	// otherwise widen the answer to every skill.
+	cityGet(sm, "/skills", (*Server).humaHandleSkillList, errorStatuses(http.StatusNotFound), describes(skillListDescription),
+		func(o *huma.Operation) { o.RejectUnknownQueryParameters = true })
+	cityGet(sm, "/skill/{name}", (*Server).humaHandleSkillGet, errorStatuses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusUnsupportedMediaType), describes(skillGetDescription),
+		func(o *huma.Operation) { o.RejectUnknownQueryParameters = true })
+
 	// Agents — read / CRUD. Agents can be addressed unqualified
 	// ({base}) or rig-qualified ({dir}/{base}); there is no third
 	// form, so two explicit routes cover every real case without a

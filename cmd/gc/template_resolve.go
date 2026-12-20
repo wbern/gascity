@@ -759,7 +759,11 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 			wsProvider = p.workspace.Provider
 		}
 		sharedCatalog := p.sharedSkillCatalogSnapshotForAgent(cfgAgent)
-		desired := materialize.ResolveAgentSkills(sharedCatalog, cfgAgent, wsProvider, p.providers, p.stderr)
+		var skillWarn strings.Builder
+		desired := materialize.ResolveAgentSkills(sharedCatalog, cfgAgent, wsProvider, p.providers, &skillWarn)
+		if skillWarn.Len() > 0 && p.stderr != nil {
+			fmt.Fprintf(p.stderr, "buildDesiredState: %s", skillWarn.String()) //nolint:errcheck // best-effort stderr
+		}
 		if len(desired) > 0 {
 			fpExtra = mergeSkillFingerprintEntries(fpExtra, desired)
 			if canonWorkDir != scopeRoot {
