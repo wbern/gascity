@@ -48,7 +48,16 @@ export type ReplyProbe = (task: ReplyTask) => Promise<ProbeOutcome>;
 
 /** The tool result a client sees, both as content and structured; the same shape createMcpServer gives every tool. */
 export function toCallToolResult(r: ToolResult): CallToolResult {
-  return { content: [{ type: "text", text: r.text }, ...(Object.keys(r.structured ?? {}).length ? [{ type: "text" as const, text: JSON.stringify(r.structured) }] : [])], structuredContent: r.structured };
+  return { content: contentBlocks(r), structuredContent: r.structured };
+}
+
+/** The spoken text first (omitted when empty: a silent wait window must not hand strict non-Tasks clients an empty text block),
+ *  then the structured content serialized as text. Never an empty array: with nothing at all, one empty text block remains. */
+export function contentBlocks(r: { text: string; structured: Record<string, unknown> }): { type: "text"; text: string }[] {
+  const blocks: { type: "text"; text: string }[] = [];
+  if (r.text !== "") blocks.push({ type: "text", text: r.text });
+  if (Object.keys(r.structured ?? {}).length) blocks.push({ type: "text", text: JSON.stringify(r.structured) });
+  return blocks.length ? blocks : [{ type: "text", text: r.text }];
 }
 
 const LOST = new Set(["unknown_handle", "reply_candidate_unavailable", "reply_cursor_unavailable", "conversation_unavailable"]);

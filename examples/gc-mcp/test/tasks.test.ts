@@ -337,8 +337,12 @@ describe("gcw-nlcd0: a deferred send is confirmed only as sent (William, 2026-12
       const r = await client.callTool({ name: "wait_for_reply", arguments: { handle, max_seconds: 2 } });
       expect(textOf(r)).not.toMatch(PENDING);
       expect(r.structuredContent).toMatchObject({ continue_wait: expect.any(Object) });
-      const line = firstLine(r);   // interim progress is labelled as progress; an empty window says nothing
-      expect(line === "" || /so far, progress rather than its answer/.test(line), line).toBe(true);
+      // interim progress is labelled as progress; an empty window says nothing: no spoken block at all, only the structured JSON
+      // (an empty text block is omitted, because strict non-Tasks clients are not verified to accept one)
+      const blocks = (r.content as { type: string; text: string }[]).map((c) => c.text);
+      expect(blocks).not.toContain("");
+      const spoken = blocks[0] === JSON.stringify(r.structuredContent) ? "" : firstLine(r);
+      expect(spoken === "" || /so far, progress rather than its answer/.test(spoken), spoken).toBe(true);
     } finally { await client.close(); }
   });
 
