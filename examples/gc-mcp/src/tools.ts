@@ -17,6 +17,7 @@ import { MAX_OPTION_CHARS } from "./pending.js";
 import { buildStepUpTools, LOCKED_WRITE_HINT, unlockState } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
 import { buildShellTool, type ShellGate } from "./shell-tools.js";
+import { buildExternalTools, type ExternalGate } from "./external.js";
 import { buildTaskTools, type GcTaskStore } from "./tasks.js";
 
 export interface ToolDef {
@@ -46,6 +47,7 @@ export interface Deps {
   clock?: Clock;                // tests inject a fake clock; production uses Date.now and setTimeout
   stepup?: StepUp;              // GC_MCP_STEPUP_TOTP=1: writes need a spoken-TOTP unlock; adds unlock, lock_now and unlock_status for gc:write tokens
   shell?: ShellGate;            // GC_MCP_SHELL=1 (needs step-up): adds run_command for gc:write tokens
+  external?: ExternalGate;      // GC_MCP_EXTERNAL_TMUX_SOCKETS (needs step-up): adds list/peek/send for the owner's tagged tmux sessions outside Gas City
   tasks?: GcTaskStore;          // MCP tasks (2026-07-28 clients that declare the extension); adds task_status
   // gcw-xbixf switches: each is ON unless false, and false leaves its tools exactly as they were (arguments, descriptions, behaviour).
   chatReads?: boolean;          // GC_MCP_CHAT_READS: latest_reply, read_more and read_session take mode (voice|chat) and max_chars
@@ -297,7 +299,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
   }
-  const gated = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : [])];
+  const gated = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who) : [])];
   // With step-up on, every write says to ask for the code first, so a locked client asks instead of failing its first write.
   const writes = d.stepup ? gated.map((t) => (t.isWrite ? { ...t, description: t.description + LOCKED_WRITE_HINT } : t)) : gated;
   return [...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])];
