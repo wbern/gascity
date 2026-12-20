@@ -38,7 +38,7 @@ describe("wait_for_reply: the turn's final answer, never its interim text (gcw-p
     for (let i = 0; i < 5; i++) {
       const r = await wait.handler({ handle: f.handle, max_seconds: 2 });
       expect(r.structured).toMatchObject({ interim: true, turn_complete: false, complete: false, completion: "not_proven" });
-      expect(r.text).toMatch(/still working/i);
+      expect(r.text).toMatch(/so far, progress rather than its answer/i);   // gcw-nlcd0 wording; still never the answer
       expect(r.text).not.toMatch(/ said after the send/);
       expect((r.structured as any).continue_wait).toEqual({ tool: "wait_for_reply", arguments: { handle: f.handle, max_seconds: 2 } });   // same boundary: never advance past interim text
     }

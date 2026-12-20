@@ -70,31 +70,47 @@ async function connect(b: Booted, token: string, o: { tasks?: boolean; modern?: 
 
 const textOf = (r: { content?: unknown }) => ((r.content as { type: string; text: string }[]) ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
+/** gcw-nlcd0: a send answers at once (never a task); its reply is followed with wait_for_reply, which is what becomes a task. */
+async function sendThenFollow(tasks: TasksClientExtension, text = "Run the tests") {
+  const sent = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text } });
+  if (sent.kind !== "result") throw new Error("send_to_session must answer at once, never with a task");
+  const handle = (sent.result.structuredContent as { handle: string }).handle;
+  return tasks.callTool({ name: "wait_for_reply", arguments: { handle } });
+}
+
 describe("a client that declares the tasks extension", () => {
-  it("send_to_session sends once, answers at once with a task, and tasks/get completes with the final answer when the turn ends", async () => {
+  it("send_to_session answers at once with the send, never a task, so a follow-up can go out while the agent works; wait_for_reply is the task", async () => {
     const a = agent();
     const b = await start(a);
     const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
     try {
       const t0 = a.clock.now();
-      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      const sent = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
       expect(a.clock.now() - t0).toBeLessThan(2_000);                    // accept, then work: no blocking wait in the first answer
+      expect(sent.kind).toBe("result");
+      if (sent.kind !== "result") return;
+      expect(sent.result.structuredContent).toMatchObject({ sent: true, handle: expect.any(String) });
+      expect(textOf(sent.result).split("\n")[0]).toBe("Sent to helper.");
+      // A follow-up right away, while the first turn runs: accepted at once too.
+      const followUp = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Also check the lint output" } });
+      expect(followUp.kind).toBe("result");
+      expect(a.s.posts).toHaveLength(2);
+      const out = await tasks.callTool({ name: "wait_for_reply", arguments: { handle: (sent.result.structuredContent as { handle: string }).handle } });
       expect(out.kind).toBe("task");
       if (out.kind !== "task") return;
       expect(out.task.pollIntervalMs).toBeGreaterThan(0);
       expect(out.task.pollIntervalMs).toBeLessThanOrEqual(30_000);
       expect(out.task.ttlMs).toBeGreaterThanOrEqual(3_600_000);
-      expect(a.s.posts).toHaveLength(1);                                 // the message went out exactly once
       const working = await tasks.get(out.task.taskId);
       expect(working.status).toBe("working");
-      expect(working.statusMessage).toMatch(/still working|reply from helper yet/i);   // wait_for_reply's own words
+      expect(working.statusMessage ?? "").not.toMatch(/still working|reply yet|will tell you/i);
       a.end();
       const done = await tasks.get(out.task.taskId);
       expect(done.status).toBe("completed");
       if (done.status !== "completed") return;
       expect(textOf(done.result)).toContain(FINAL);
       expect(done.result.structuredContent).toMatchObject({ turn_complete: true, page: FINAL });
-      expect(a.s.posts).toHaveLength(1);                                 // following the task never sends again
+      expect(a.s.posts).toHaveLength(2);                                 // following the task never sends again
     } finally { await client.close(); }
   });
 
@@ -103,12 +119,12 @@ describe("a client that declares the tasks extension", () => {
     const b = await start(a);
     const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
     try {
-      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      const out = await sendThenFollow(tasks);
       expect(out.kind).toBe("task");
       if (out.kind !== "task") return;
       const working = await tasks.get(out.task.taskId);
       expect(working.status).toBe("working");
-      expect(working.statusMessage).toMatch(/still working|reply from helper yet/i);
+      expect(working.statusMessage ?? "").not.toMatch(/bounded wait ended/);   // never the timed-out answer, whatever the runner speed
       a.end();
       const done = await tasks.get(out.task.taskId);
       expect(done.status).toBe("completed");
@@ -159,7 +175,7 @@ describe("a client that declares the tasks extension", () => {
     const b = await start(a);
     const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
     try {
-      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      const out = await sendThenFollow(tasks);
       if (out.kind !== "task") throw new Error("expected a task");
       await tasks.cancel(out.task.taskId);
       expect((await tasks.get(out.task.taskId)).status).toBe("cancelled");
@@ -174,7 +190,7 @@ describe("a client that declares the tasks extension", () => {
     const b = await start(a);
     const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
     try {
-      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      const out = await sendThenFollow(tasks);
       if (out.kind !== "task") throw new Error("expected a task");
       await expect(tasks.update(out.task.taskId, { x: { action: "accept" } } as any)).rejects.toMatchObject({ code: -32602 });
     } finally { await client.close(); }
@@ -188,7 +204,7 @@ describe("tasks belong to the OAuth grant and survive a restart", () => {
     const first = await start(a, {}, dir);
     const login = await first.login(CLAUDE, CB, "gc:read gc:write");
     const one = await connect(first, login.token.access_token);
-    const out = await one.tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+    const out = await sendThenFollow(one.tasks);
     if (out.kind !== "task") throw new Error("expected a task");
     const other = await connect(first, (await first.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
     await expect(other.tasks.get(out.task.taskId)).rejects.toMatchObject({ code: -32602 });
@@ -259,7 +275,7 @@ describe("task_status: a task's state without the tasks extension (after a clien
     const { client, tasks } = await connect(b, tok);
     const plain = await connect(b, tok, { tasks: false, modern: false });
     try {
-      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      const out = await sendThenFollow(tasks);
       if (out.kind !== "task") throw new Error("expected a task");
       const list = await plain.client.callTool({ name: "task_status", arguments: {} });
       expect((list.structuredContent as { tasks: { task_id: string; status: string }[] }).tasks).toEqual([expect.objectContaining({ task_id: out.task.taskId, status: "working" })]);
@@ -294,4 +310,61 @@ describe("tasks.json stays loadable", () => {
     expect(newest?.status).toBe("completed");                                   // the newest results survive
     if (newest?.status === "completed") expect(JSON.stringify(newest.result)).toContain(big);
   }, 30_000);
+});
+
+describe("gcw-nlcd0: a deferred send is confirmed only as sent (William, 2026-12-20)", () => {
+  const PENDING = /no (new )?reply|not (yet )?(replied|answered)|reply yet|will (tell|let) you|tell you when|still working|not yet verified/i;
+  const firstLine = (r: { content?: unknown }) => textOf(r).split("\n")[0];
+
+  it("send_to_session with wait and no final answer yet says only that it was sent; the structured result still carries continue_wait", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
+    try {
+      const r = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests", wait: 2 } });
+      expect(firstLine(r)).toBe("Sent to helper.");
+      expect(r.structuredContent).toMatchObject({ sent: true, continue_wait: expect.any(Object), send: { sent: true } });
+    } finally { await client.close(); }
+  });
+
+  it("wait_for_reply mid-turn speaks no pending-reply line: interim progress is labelled as progress, and an empty window is silent", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
+    try {
+      const ack = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      const handle = (ack.structuredContent as { handle: string }).handle;
+      const r = await client.callTool({ name: "wait_for_reply", arguments: { handle, max_seconds: 2 } });
+      expect(textOf(r)).not.toMatch(PENDING);
+      expect(r.structuredContent).toMatchObject({ continue_wait: expect.any(Object) });
+      const line = firstLine(r);   // interim progress is labelled as progress; an empty window says nothing
+      expect(line === "" || /so far, progress rather than its answer/.test(line), line).toBe(true);
+    } finally { await client.close(); }
+  });
+
+  it("send_to_session takes repeat, and the instructions allow follow-ups at any time while still never resending an unknown outcome", async () => {
+    const { INSTRUCTIONS } = await import("../src/instructions.js");
+    expect(INSTRUCTIONS).toMatch(/follow-up messages may go at any time/i);
+    expect(INSTRUCTIONS).toMatch(/never resend one whose outcome is unknown/i);
+    expect(INSTRUCTIONS).not.toMatch(/Never resend\./);
+    expect(INSTRUCTIONS).toMatch(/never that no reply has come yet/i);
+    const a = agent();
+    const b = await start(a);
+    const tok = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    const listed = await b.tools(tok);
+    const send = listed.find((t: any) => t.name === "send_to_session");
+    expect(Object.keys(send.inputSchema.properties)).toContain("repeat");
+    expect(send.description).not.toMatch(/still working|reply yet/i);
+    const wait = listed.find((t: any) => t.name === "wait_for_reply");
+    expect(wait.description).not.toMatch(/Never resend\./);
+    const { client } = await connect(b, tok, { tasks: false, modern: false });
+    try {
+      await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "continue" } });
+      const again = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "continue" } });
+      expect(firstLine(again)).toMatch(/not sent twice/);
+      const rep = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "continue", repeat: true } });
+      expect(rep.structuredContent, textOf(rep)).toMatchObject({ sent: true });
+      expect(a.s.posts).toHaveLength(2);
+    } finally { await client.close(); }
+  });
 });

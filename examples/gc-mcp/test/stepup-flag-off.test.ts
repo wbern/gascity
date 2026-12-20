@@ -13,6 +13,9 @@
 // gcw-lfhh4: spawn_session is listed for every gc:write token when writes are on, like the other write tools (no switch, by decision).
 // Every digest here is taken with it removed (listed() below), and the lists then hash exactly to the recorded digests; the gcw-lfhh4
 // test pins that it is the only addition, never reaches a read token, and records its own digest (schema and description).
+// Re-recorded for gcw-nlcd0: send_to_session's description (returns at once; follow-ups OK) and its new repeat argument, and
+// wait_for_reply's description (never resend an unknown outcome; follow-ups are fine). A tools/list diff against develop showed exactly
+// those three changes and nothing else (evidence in the PR).
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
@@ -20,36 +23,36 @@ import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtu
 const listed = async (token: string) => (await s!.tools(token)).filter((t: any) => t.name !== "spawn_session");
 
 const BASELINE = {
-  writesOffRead: "3d635d67cfb878baa44d4db3542d6161570e62e13cda059ad6e6876ff37ff1df",
-  writesOnRead: "3d635d67cfb878baa44d4db3542d6161570e62e13cda059ad6e6876ff37ff1df",
-  writesOnWrite: "fd3367b1214cbbc5c9bc2aa09edac95df8cacfc2967b8e58c91e7ac8819aea6f",
-  writesOnWriteChatgpt: "fd3367b1214cbbc5c9bc2aa09edac95df8cacfc2967b8e58c91e7ac8819aea6f",
+  writesOffRead: "533b84f8f5168336b06a1a69ed3d32b8682d36ea3b107ce58e83226d80d7e79b",
+  writesOnRead: "533b84f8f5168336b06a1a69ed3d32b8682d36ea3b107ce58e83226d80d7e79b",
+  writesOnWrite: "a0296d84a1dea7cbf0f9affde935a9282ae028b87c0bf432559dd66d6a1f59fb",
+  writesOnWriteChatgpt: "a0296d84a1dea7cbf0f9affde935a9282ae028b87c0bf432559dd66d6a1f59fb",
   spawnSessionTool: "c1643151ca4f44ee4c68c787fef334a295dde11c90062a936d546fad4b569875",   // gcw-lfhh4: spawn_session alone
 };
 // The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, byte for byte.
 const BEFORE_GCW_62LLZ = {
-  read: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
-  write: "03ef246b8bb928ac60e185e84cfb2b19f410ce6b76ac22eb4aad867078b2ed37",
+  read: "25c0ca6631777f00acd97d0c06ca498424c1a7270aaef5bc2bac18f3cf116b19",
+  write: "ee7f91eaedf447e22f0adc6f87eaf46d001bef125b77afce244f7acb1f51de1f",
 };
 // The lists before gcw-ijh0a: what its three switches set to 0 must still serve, byte for byte.
 const BEFORE_GCW_IJH0A = {
-  read: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
-  write: "bdde843f35864720651a2b026b00b8ca9e5d5669e5808294e90b61cb3670c8bd",
+  read: "25c0ca6631777f00acd97d0c06ca498424c1a7270aaef5bc2bac18f3cf116b19",
+  write: "7802713d7db9658cf7bf8b1a83adc73ed58156b816b735e219799aa88ccff86e",
 };
 // The lists before gcw-5vp0x: what GC_MCP_MAIL_NOTIFY=0 must still serve, byte for byte.
 const BEFORE_GCW_5VP0X = {
-  read: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
-  write: "552f87ddfdafefe7d5d7b88113ef109fac12444ca4edc3c6aba6f0bf14d6226a",
+  read: "25c0ca6631777f00acd97d0c06ca498424c1a7270aaef5bc2bac18f3cf116b19",
+  write: "a21cbb66599b5004e4dfd5f3ca8d6fbc930e6e1ae83ef934cf8fbcaed4678a6f",
 };
 // The lists before gcw-lads7 (37b16a9673): what GC_MCP_ANYTHING_BACK=0 must still serve, byte for byte.
 const BEFORE_GCW_LADS7 = {
-  read: "8f6d317cd60da0486e8b6ad820fef8d030490c64d368332f539723c8b2f32329",
-  write: "a88940b7a4f9a9bd0388d89ea7e3ba7a63eea181e54789ae0237b20e4dcc9632",
+  read: "1294772f05232c1f131c78d0d72f865b0f783d2692a3e12b48fa877a8627b894",
+  write: "0e9b9caf7a6f547a1f91b33adf2da0499738ba02e40b5558f61c7e286cfefd2f",
 };
 // The lists before gcw-xbixf (2c87d6823c): what all three of its switches set to 0 must still serve, byte for byte.
 const BEFORE_GCW_XBIXF = {
-  read: "dc367f7cb3067335560b90659e30dd31aa51d57351cb509675b4fc80e3eb2d64",
-  write: "c260f879af148e75d098a3ba7f486c555999833258829729d2f5a3b70d867519",
+  read: "cfc0e3c92b2e4a23064cb4e6f280b94acd8d801e8bacc705bf0268c1e75fdb38",
+  write: "4d8a5b737cab53216be0cc406abe2d98c4e3af00a8d0bb979fc66e9485ad472f",
 };
 
 let s: Booted | undefined;

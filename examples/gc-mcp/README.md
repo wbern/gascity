@@ -135,8 +135,12 @@ replies already reported, the same cursor again repeats the same answer, and the
 answer exactly as before; `GC_MCP_ANYTHING_BACK=0` restores them. Who counts as "you": the owner's static clients (the Claude client id and, when
 enabled, the ChatGPT one) share one scope, so a send from either is news for both; every dynamically registered client is a scope of its own: it is an app approved once under an
 unverified name, so two registered apps (even with the same name) never see each other's sends, and the owner's apps never see theirs.
-A repeated identical send within 60 seconds from the same client returns the first acknowledgement instead of sending twice (voice clients retry); each real send has its own
-idempotency key. Any `gc:read` token reads any session's replies (the default session only fills in an omitted name).
+A repeated identical send within 60 seconds from the same client is not sent twice (voice clients retry): the answer says so ("Already sent that ... Ask with
+repeat to send it again"); `repeat: true` sends it again on purpose, but never resends a message whose earlier outcome is unknown. Each real send has its own
+idempotency key. Follow-ups may go at any time (gcw-nlcd0): a `default` send to an agent whose turn is running goes as `follow_up` when the session supports it
+(read from `GET /session/{id}`, 2 s; queued for the turn's end) and the answer adds "FYI it is in the middle of a turn, so it reads this when that turn ends";
+`requested_intent` and `queued_for_turn_end` say so in the structured result. An explicit intent is never changed. A sent message is confirmed only as sent
+("Sent to X."): no "no reply yet", "will tell you" or "still working" line; an empty wait_for_reply window is silent and its structured continue_wait carries on. Any `gc:read` token reads any session's replies (the default session only fills in an omitted name).
 
 Simple connect (optional, `GC_MCP_ALLOW_DCR=1`): the server accepts dynamic client registration (RFC 7591), so Claude or ChatGPT needs only the server URL, then you type the owner
 passphrase: no client id, no redirect URI to copy. A registration is accepted ONLY if every redirect URI is an exact, canonical Claude callback, ChatGPT connector callback
@@ -147,9 +151,9 @@ for 90 days = forgotten, 8 kB request cap, names sanitised. The consent page sho
 `REVOKE_ALL` also removes every registered client. `GC_MCP_DCR_OPEN_REDIRECTS=1` (UNSAFE, off) lets any https redirect register; registered clients are then read-only. The static Claude and
 ChatGPT clients remain as a fallback.
 
-MCP tasks (2026-07-28 clients that declare `io.modelcontextprotocol/tasks` in a request's `_meta`, such as claude.ai): `send_to_session`
-answers at once with a task after an accepted send, and `wait_for_reply` with a handle answers with a task when one short look does not
-already hold the final answer. `tasks/get` follows the reply with wait_for_reply's own logic and completes with the turn's final message;
+MCP tasks (2026-07-28 clients that declare `io.modelcontextprotocol/tasks` in a request's `_meta`, such as claude.ai): `wait_for_reply` with
+a handle answers with a task when one short look does not already hold the final answer. `send_to_session` always answers at once with the
+send itself, never a task (gcw-nlcd0: a task held the send open until the reply arrived, which blocked follow-ups). `tasks/get` follows the reply with wait_for_reply's own logic and completes with the turn's final message;
 `tasks/cancel` stops following it and never interrupts the agent; `tasks/update` is refused (no task asks for input). Every gate and step-up
 decide before a task exists, and every other client gets exactly the old answers. Tasks belong to the OAuth grant, last 25 hours and are
 kept in `<state dir>/tasks.json` (private, like reply state). `task_status` reports them to any client after it stops tracking one.

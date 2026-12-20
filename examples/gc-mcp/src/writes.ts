@@ -40,6 +40,10 @@ export type Intent = (typeof INTENTS)[number];
 /** NO session is protected by default: the server has no opinion about whose agent is whose (gc3 is the owner's machine). An operator may set a list. */
 export const DEFAULT_WRITE_DENY: string[] = [];
 export const REPLAY_WINDOW_MS = 60_000;
+/** How long a send waits for the session detail that tells whether its turn is running (gcw-nlcd0); unreadable means a plain send. */
+export const TURN_PROBE_TIMEOUT_MS = 2_000;
+/** repeat: send an identical message again within the replay window on purpose (gcw-nlcd0). */
+export interface SubmitOpts { repeat?: boolean }
 const PATTERN = /^[A-Za-z0-9._:/*-]{1,128}$/;
 const ACTION = /^[a-z][a-z0-9_-]{0,31}$/;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -268,11 +272,19 @@ export class WriteGate {
   }
 
   /** Sends text; replyWords, the reply_words the text asks for, is kept with the send's handle (it sizes the handle's voice reply budget). */
-  submit(ctx: WriteCtx, session: string | undefined, text: string, intent: Intent = "default", replyWords?: number): Promise<WriteResult> {
-    return this.run(ctx, "submit", session, text, intent, async (id, key) => {
-      const r = (await this.gc.write("submit", id, { message: this.cfg.provenance ? this.label(ctx, text) : text, intent }, key)) as Record<string, unknown>;
+  submit(ctx: WriteCtx, session: string | undefined, text: string, intent: Intent = "default", replyWords?: number, opts: SubmitOpts = {}): Promise<WriteResult> {
+    return this.run(ctx, "submit", session, text, intent, async (id, key, sendIntent) => {
+      const r = (await this.gc.write("submit", id, { message: this.cfg.provenance ? this.label(ctx, text) : text, intent: sendIntent ?? intent }, key)) as Record<string, unknown>;
       return r;
-    }, undefined, replyWords);
+    }, undefined, replyWords, opts);
+  }
+
+  /** follow_up when the session's turn is running and it supports follow-ups (queued for the turn boundary), else undefined. */
+  private async followUpFor(id: string): Promise<Intent | undefined> {
+    try {
+      const d = await this.gc.get<{ turn?: { state?: unknown }; submission_capabilities?: { supports_follow_up?: unknown } }>(`/session/${encodeURIComponent(id)}`, {}, TURN_PROBE_TIMEOUT_MS);
+      return d?.turn?.state === "running" && d?.submission_capabilities?.supports_follow_up === true ? "follow_up" : undefined;
+    } catch { return undefined; }   // informational: an unreadable detail only means a plain send
   }
 
   respond(ctx: WriteCtx, session: string | undefined, action: string, text?: string, requestId?: string): Promise<WriteResult> {
@@ -674,7 +686,7 @@ export class WriteGate {
   }
 
   private async run(ctx: WriteCtx, kind: "submit" | "respond" | "stop" | DomainOp, query: string | undefined, preview: string, intent: Intent | undefined,
-    send: (id: string, key: string) => Promise<Record<string, unknown>>, extra?: { action: string; text?: string; requestId?: string }, replyWords?: number): Promise<WriteResult> {
+    send: (id: string, key: string, sendIntent?: Intent) => Promise<Record<string, unknown>>, extra?: { action: string; text?: string; requestId?: string }, replyWords?: number, opts: SubmitOpts = {}): Promise<WriteResult> {
     if(kind!=='submit'&&kind!=='respond'&&kind!=='stop')return this.runDomain(ctx,kind,query??'city',preview,send);
     const text = kind === "submit" ? preview : (extra?.text ?? "");
     const length = text.length;
@@ -716,25 +728,33 @@ export class WriteGate {
     // 5. a repeated identical send within the window (voice clients retry) returns the first acknowledgement instead of sending twice
     const now = this.nowMs();
     const windowMs = this.cfg.replayWindowMs ?? REPLAY_WINDOW_MS;
-    const rkey = crypto.createHash("sha256").update([this.grant(ctx), kind, hit.id, intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
+    // repeat (gcw-nlcd0): a fresh replay key, so the identical message is sent again on purpose; the durable unknown-outcome guard below still holds.
+    const repeat = kind === "submit" && opts.repeat === true;
+    const rkey = crypto.createHash("sha256").update([this.grant(ctx), kind, hit.id, intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text, repeat ? crypto.randomUUID() : ""].join("\u0000")).digest("hex");
     const requestDigest = crypto.createHash("sha256").update([this.grant(ctx), kind, query?.trim() ? normalize(query) : "$default", intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
     for (const [k, v] of this.replays) if (now - v.at > windowMs) this.replays.delete(k);
+    // The same message again within the window is answered with the first result; a sent one says it was not sent twice.
+    const replayText = (r: WriteResult) => kind === "submit" && r.structured.sent === true
+      ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : r.text;
     const seen = this.replays.get(rkey);
-    if (seen) { log("replayed", seen.res.structured.sent === true, hit.id); return { text: seen.res.text, structured: { ...seen.res.structured, replayed: true } }; }
+    if (seen) { log("replayed", seen.res.structured.sent === true, hit.id); return { text: replayText(seen.res), structured: { ...seen.res.structured, replayed: true } }; }
     const pending = this.sessionPending.get(rkey);
     if (pending) {
       const result = await pending;
       log("replayed", result.structured.sent === true, hit.id);
-      return { text: result.text, structured: { ...result.structured, replayed: true } };
+      return { text: replayText(result), structured: { ...result.structured, replayed: true } };
     }
     const durable = this.journal?.lookup(this.grant(ctx), rkey, requestDigest);
-    if (durable) {
+    if (durable && !(repeat && durable.outcome === "accepted")) {
       if (durable.session !== String(hit.id)) return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { handle: durable.handle, idempotency_key: durable.key, completion: "not_proven" });
       const accepted = durable.outcome === "accepted";
       log("replayed", accepted, hit.id);
       return { text: accepted ? "Gas City already accepted that message. Completion is still unverified." : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
     }
     const attempt = (async (): Promise<WriteResult> => {
+      // 5b. a default send to an agent mid-turn goes as follow_up where supported: queued for the turn boundary, never refused (gcw-nlcd0)
+      const auto = kind === "submit" && intent === "default" && hit.running !== false ? await this.followUpFor(String(hit.id)) : undefined;
+      const sendIntent: Intent | undefined = auto ?? intent;
       // 6. rate limit (a replay or a refusal above never spends it) and 7. the second-factor hook. With a hook installed (the step-up) the
       // hook goes first, so writes it refuses cannot use up the owner's writes; without one the order is as it always was.
       const rate = () => { const full = this.spend(ctx); return full ? refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full }) : undefined; };
@@ -752,9 +772,11 @@ export class WriteGate {
       const sentAt = this.nowMs();
       const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt, replyWords);
       this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
-      this.journal?.begin({ digest: rkey, requestDigest, client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
+      // A repeat is its own request: a separate journal entry (the earlier one stays, and still blocks resending an unknown outcome).
+      const journalDigest = repeat ? crypto.createHash("sha256").update(`${requestDigest}\u0000${rkey}`).digest("hex") : requestDigest;
+      this.journal?.begin({ digest: rkey, requestDigest: journalDigest, client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
       try {
-        const r = await send(String(hit.id), key);
+        const r = await send(String(hit.id), key, sendIntent);
         const requestId = typeof r.request_id === "string" ? redactText(r.request_id) : undefined;
         this.journal?.finish(this.grant(ctx), rkey, "accepted", requestId && REQUEST_ID.test(requestId) ? requestId : undefined);
         log("sent", true, hit.id);
@@ -762,10 +784,11 @@ export class WriteGate {
         const queued = hit.running === false ? " The session is not running; delivery is not confirmed." : "";
         const said = speakName(label);   // "crm/steve" is spoken "crm slash steve"
         const say = kind === "submit"
-          ? (intent === "interrupt_now" ? `Interrupted ${said} and sent your message.` : `Sent to ${said}${intent === "follow_up" ? " as a follow-up" : ""}.`) + queued + " Completion is not yet verified."
+          ? (intent === "interrupt_now" ? `Interrupted ${said} and sent your message.` : `Sent to ${said}${intent === "follow_up" ? " as a follow-up" : ""}.`) + queued
+            + (auto ? " FYI it is in the middle of a turn, so it reads this when that turn ends." : "")
           : kind === "stop" ? `Stopped what ${said} was doing. The session keeps running with its conversation.`
           : `Answered ${said} with "${clip(redactText(extra!.action === QUESTION_SELECT && extra!.text ? extra!.text : extra!.action), 80)}".`;
-        const out: WriteResult = { text: clip(say, 280), structured: { sent: true, session: hit.id, name: label, ...(kind === "submit" ? { intent } : { action: extra!.action }),
+        const out: WriteResult = { text: clip(say, 280), structured: { sent: true, session: hit.id, name: label, ...(kind === "submit" ? { intent: sendIntent, ...(auto ? { requested_intent: intent, queued_for_turn_end: true } : {}) } : { action: extra!.action }),
           handle, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven", marker: markerOf(sentAt), request_id: typeof r.request_id === "string" ? r.request_id : undefined, idempotency_key: key, status: typeof r.status === "string" ? r.status : "accepted" } };
         this.replays.set(rkey, { at: now, res: out });
         if (this.replays.size > 200) this.replays.delete(this.replays.keys().next().value as string);

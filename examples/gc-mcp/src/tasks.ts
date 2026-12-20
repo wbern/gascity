@@ -1,6 +1,7 @@
 // MCP Tasks for gc-mcp (gcw-1j6ex). A client that declares io.modelcontextprotocol/tasks in a request's _meta envelope (claude.ai on
-// protocol 2026-07-28) gets a task instead of a blocking answer from send_to_session and from a wait_for_reply that would block, and
-// follows it with tasks/get. Every other client gets exactly the old answers.
+// protocol 2026-07-28) gets a task instead of a blocking answer from a wait_for_reply that would block, and follows it with tasks/get.
+// send_to_session always answers at once (gcw-nlcd0): a task held the send open until the reply arrived, which blocked follow-ups.
+// Every other client gets exactly the old answers.
 //
 // The SDK's TasksExtension speaks the protocol (tasks/get|update|cancel, refusal for undeclared clients, principal binding); this
 // module is its TaskStore. A task's state is LAZY: tasks/get runs one short, non-blocking pass of the same reply logic wait_for_reply
@@ -179,8 +180,8 @@ export function taskRuntime(store: GcTaskStore): TaskRuntime {
 }
 
 /**
- * Runs a tool for a request that may take a task. Only send_to_session (an accepted send) and wait_for_reply (with a handle, and only
- * when one short look does not already hold the final answer) become tasks; every gate has run before a task exists.
+ * Runs a tool for a request that may take a task. Only wait_for_reply (with a handle, and only when one short look does not already
+ * hold the final answer) becomes a task; every gate has run before a task exists. send_to_session never does (gcw-nlcd0).
  */
 export async function runMaybeAsTask(t: ToolDef, args: Record<string, unknown>, ctx: ServerContext, tasks: TaskRuntime | undefined, who: WriteCtx | undefined): Promise<ToolResult | { task: CallToolResult }> {
   const declared = !!tasks && declaresTasksExtension(ctx) && !!who?.principal;
@@ -189,11 +190,7 @@ export async function runMaybeAsTask(t: ToolDef, args: Record<string, unknown>, 
     if ((r.structured as Record<string, unknown>).turn_complete === true || (r.structured as Record<string, unknown>).continue_wait === undefined) return r;
     return { task: await tasks!.extension.create(ctx, { context: { kind: "reply", handle: args.handle, client: who!.client, principal: who!.principal!, ack: r.text } satisfies ReplyTask }) };
   }
-  const r = await t.handler(args);
-  const s = r.structured as Record<string, unknown>;
-  if (declared && t.name === "send_to_session" && s.sent === true && typeof s.handle === "string")
-    return { task: await tasks!.extension.create(ctx, { context: { kind: "reply", handle: s.handle, client: who!.client, principal: who!.principal!, ack: r.text } satisfies ReplyTask }) };
-  return r;
+  return t.handler(args);
 }
 
 /** task_status: a task's state without the extension, for a client that stopped tracking it (Claude stops after 7 days). */

@@ -248,11 +248,12 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const writeTools: ToolDef[] = [
     {
       name: "send_to_session", title: "Say something to an agent", isWrite: true,
-      description: "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once: then use wait_for_reply for the answer. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
+      description: "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once; follow-ups OK; then wait_for_reply for answers. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
       inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional(),
         ...(replyWords ? { reply_words: z.number().int().min(REPLY_WORDS_MIN).max(REPLY_WORDS_MAX).optional().describe(REPLY_WORDS_HINT) } : {}),
         ...(sendWait ? { wait: z.number().int().min(1).max(MAX_WAIT_S).optional().describe(SEND_WAIT_HINT) } : {}),
-        ...(voiceLine ? { voice: z.boolean().optional().describe(VOICE_HINT) } : {}) },
+        ...(voiceLine ? { voice: z.boolean().optional().describe(VOICE_HINT) } : {}),
+        repeat: z.boolean().optional().describe("Send this exact message again even though it was just sent; without it, an identical send within a minute is not sent twice.") },
       annotations: WRITE_ANN,
       handler: async (a) => {
         const voice = voiceLine && a.voice === true;
@@ -262,11 +263,14 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         if (wait !== undefined && !(Number.isInteger(wait) && wait >= 1 && wait <= MAX_WAIT_S)) return { text: `wait must be a whole number of seconds from 1 to ${MAX_WAIT_S}, so nothing was sent.`, structured: { sent: false, reason: "bad_wait" } };
         const said = voice ? withVoiceLine(String(a.text)) : String(a.text);
         const text = n === undefined ? said : withReplyWords(said, n);
-        const sent = await gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default", n);
+        const sent = await gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default", n, { repeat: a.repeat === true });
         if (wait === undefined || sent.structured.sent !== true || typeof sent.structured.handle !== "string") return sent;
         // The same wait as wait_for_reply on the new handle: its result, with the send's own result under send.
         const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: wait });
-        return { text: waited.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
+        // Speak what the wait found only when it is an answer, a prompt or a problem; otherwise the send is confirmed only as sent (gcw-nlcd0).
+        const ws = waited.structured as Record<string, unknown>;
+        const pendingOnly = ws.found !== false && ws.wait_stopped !== true && ws.reply_available !== true && ws.turn_complete !== true;
+        return { text: pendingOnly ? sent.text : waited.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
       },
     },
     {
