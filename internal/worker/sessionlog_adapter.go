@@ -121,6 +121,9 @@ func (a SessionLogAdapter) TailMetaForProvider(provider, path string) (*sessionl
 	if sessionlog.ProviderFamily(provider) == "codex" {
 		return sessionlog.ExtractCodexTailMetaFromSearchPaths(a.SearchPaths, path)
 	}
+	if sessionlog.ProviderFamily(provider) == "antigravity" {
+		return sessionlog.ExtractAntigravityTailMetaFromSearchPaths(a.SearchPaths, path)
+	}
 	meta, err := a.TailMeta(path)
 	if err != nil || meta == nil {
 		return meta, err

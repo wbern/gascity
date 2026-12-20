@@ -60,6 +60,7 @@ func TestTurnSupportFor(t *testing.T) {
 		{"codex", TurnSupport{Start: TurnStartRecorded, End: TurnEndRecorded, Link: TurnLinkCorrelated}},
 		{"codex/tmux-cli", TurnSupport{Start: TurnStartRecorded, End: TurnEndRecorded, Link: TurnLinkCorrelated}},
 		{"gemini", TurnSupport{Start: TurnStartRecorded, End: TurnEndInferred, Link: TurnLinkCorrelated}},
+		{"antigravity", TurnSupport{Start: TurnStartRecorded, End: TurnEndInferred, Link: TurnLinkCorrelated}},
 		{"pi", TurnSupport{Start: TurnStartNone, End: TurnEndNone, Link: TurnLinkNone}},
 		{"kimi", TurnSupport{Start: TurnStartNone, End: TurnEndNone, Link: TurnLinkNone}},
 		{"", TurnSupport{Start: TurnStartNone, End: TurnEndNone, Link: TurnLinkNone}},
@@ -120,7 +121,7 @@ func TestScanTurnsResolvesClaudeSpellings(t *testing.T) {
 }
 
 func TestScanTurnsUnreadableFileIsAnError(t *testing.T) {
-	for _, provider := range []string{"claude", "codex", "gemini"} {
+	for _, provider := range []string{"claude", "codex", "gemini", "antigravity"} {
 		_, err := ScanTurns(provider, filepath.Join(t.TempDir(), "missing.jsonl"))
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("ScanTurns(%q) on a missing file: error = %v, want ErrNotExist", provider, err)
@@ -133,7 +134,7 @@ func TestScanTurnsEmptyTranscriptHasNoTurns(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, provider := range []string{"claude", "codex", "gemini"} {
+	for _, provider := range []string{"claude", "codex", "gemini", "antigravity"} {
 		got, err := ScanTurns(provider, path)
 		if err != nil {
 			t.Fatalf("ScanTurns(%q): %v", provider, err)
@@ -174,6 +175,7 @@ func TestScanTurnsIgnoresIdentifiersInDeliveredText(t *testing.T) {
 		{"codex", "codex", "started_complete.jsonl"},
 		{"gemini", "gemini", "chat.jsonl"},
 		{"gemini", "gemini", "chat.json"},
+		{"antigravity", "antigravity", "conversation.jsonl"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.family+"/"+tc.name, func(t *testing.T) {
@@ -241,6 +243,12 @@ func TestScanTurnsCountsSkippedRecords(t *testing.T) {
 			`{"id":"u1","timestamp":"2026-06-21T17:08:00.694Z","type":"user","content":"prompt"}`,
 			`{"id":["u1"],"type":"user"}`,
 			`{"id":"u2","timestamp":"","type":"user","content":"prompt"}`,
+		}},
+		{"antigravity", []string{
+			`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-20T10:00:00Z"}`,
+			`{"step_index":"1","source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE"}`,
+			`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"later"}`,
+			`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-20T10:01:00Z"}`,
 		}},
 	}
 	for _, tc := range cases {

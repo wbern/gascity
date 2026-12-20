@@ -96,6 +96,10 @@ var turnFamilies = map[string]turnFamily{
 		support: TurnSupport{Start: TurnStartRecorded, End: TurnEndInferred, Link: TurnLinkCorrelated},
 		format:  geminiTurnFormat{},
 	},
+	"antigravity": {
+		support: TurnSupport{Start: TurnStartRecorded, End: TurnEndInferred, Link: TurnLinkCorrelated},
+		format:  antigravityTurnFormat{},
+	},
 }
 
 // defaultTurnSupport is the row of every family the table does not list: no

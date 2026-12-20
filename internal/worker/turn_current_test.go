@@ -135,6 +135,54 @@ func TestCurrentTurnReadsCodexTranscripts(t *testing.T) {
 	}
 }
 
+// An Antigravity session reads idle once its trajectory log records the
+// turn's end, and running while the turn has no end, however often its TUI
+// repaints the terminal.
+func TestCurrentTurnReadsAntigravityTranscripts(t *testing.T) {
+	cases := []struct {
+		name  string
+		lines []string
+		want  func(t *testing.T) runtime.TurnHistory
+	}{
+		{
+			name:  "ended",
+			lines: []string{agyUserInput(0, "2026-12-20T10:00:00Z"), agyToolStep(1, "2026-12-20T10:00:03Z"), agyFinalReply(2, "2026-12-20T10:00:09Z")},
+			want: func(t *testing.T) runtime.TurnHistory {
+				return runtime.TurnHistory{Recent: []runtime.EndedTurn{
+					{TurnID: "0", StartedAt: mustTurnTime(t, "2026-12-20T10:00:00Z"), EndedAt: mustTurnTime(t, "2026-12-20T10:00:09Z"), Status: runtime.TurnStatusCompleted},
+				}}
+			},
+		},
+		{
+			name: "running",
+			lines: []string{
+				agyUserInput(0, "2026-12-20T10:00:00Z"), agyFinalReply(1, "2026-12-20T10:00:09Z"),
+				agyUserInput(2, "2026-12-20T10:05:00Z"), agyToolStep(3, "2026-12-20T10:05:04Z"),
+			},
+			want: func(t *testing.T) runtime.TurnHistory {
+				return runtime.TurnHistory{
+					Current:      runtime.TurnState{TurnID: "2"},
+					CurrentStart: mustTurnTime(t, "2026-12-20T10:05:00Z"),
+					Recent: []runtime.EndedTurn{
+						{TurnID: "0", StartedAt: mustTurnTime(t, "2026-12-20T10:00:00Z"), EndedAt: mustTurnTime(t, "2026-12-20T10:00:09Z"), Status: runtime.TurnStatusCompleted},
+					},
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			idle := newIdleScript()
+			clock := newManualTurnClock(time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
+			s := newTurnSession(t, profiled(runtime.ProfileTmux, idle), "antigravity", "")
+			s.handle.turns.timing = clock.timing()
+			path := s.writeTranscript(t, "antigravity", tc.lines...)
+			ageTranscript(t, path, clock.now().Add(-time.Second))
+			assertCurrentTurn(t, s.handle, clock.now(), tc.want, nil)
+		})
+	}
+}
+
 // A transcript whose window, cut off by the scan budget, holds no turn record
 // is unavailable (X11 I8), never idle.
 func TestCurrentTurnStartBeyondBudgetIsUnavailable(t *testing.T) {
