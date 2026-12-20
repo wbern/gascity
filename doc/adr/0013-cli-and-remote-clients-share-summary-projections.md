@@ -37,7 +37,7 @@ can drift.
 | --- | --- | --- | --- | --- |
 | `briefing` | `examples/gc-mcp/src/briefing.ts` (`buildBriefingTools`, handler at the `briefing` tool): fans out over `/status`, `/sessions`, `/pending`, gates, `/events?type=bead.closed`, `/mail?status=unread`, `/beads?status=in_progress`, then ranks and phrases; mail flagging is `isFlaggedMail` (`briefing.ts:87`) and finished-work filtering is `AUTOMATED_TITLE` (`briefing.ts:94`) | none; the nearest are `gc status` (`cmd/gc/cmd_citystatus.go`, `cmdCityStatus`) and `gc ready` (`cmd/gc/cmd_ready.go`, `cmdReady`) | none as a unit; the parts are `GET /status`, `/pending`, `/events`, `/mail`, `/beads` (`internal/api/supervisor_city_routes.go`) | `GET /v0/city/{cityName}/summary/briefing` (facts only, see Decision 1) |
 | `what_is_working_on` | handler in `examples/gc-mcp/src/briefing.ts` (`briefing.ts:351`); it calls `deriveState` and `stateSource`, which are defined in `examples/gc-mcp/src/voice.ts:70,79` and only imported by `briefing.ts:10`. Reads `/session/{id}`, `/pending`, `/session/{id}/pending`, `/bead/{id}` | `gc session list` and `gc session peek` (`cmd/gc/cmd_session.go`) show sessions but derive no state | `GET /session/{id}`, `/session/{id}/pending`, `/pending`, `/bead/{id}` | `GET /v0/city/{cityName}/session/{id}/summary` (facts only; singular `/session/{id}` matches `supervisor_city_routes.go:404`) |
-| `session_state` (the busy / idle / waiting tool described at `examples/gc-mcp/src/voice.ts:186`) | `examples/gc-mcp/src/voice.ts` (`buildVoiceTools`, handler `session_state`): the same `deriveState` over `/session/{id}` and `/session/{id}/pending`; `deriveState` also serves `anything-back.ts:115` and `turnState` | `gc session peek` | `GET /session/{id}`, `/session/{id}/pending`, `/session/{id}/turn` | the same session facts operation as `what_is_working_on` |
+| `session_state` (the busy / idle / waiting tool described at `examples/gc-mcp/src/voice.ts:186`) | `examples/gc-mcp/src/voice.ts` (`buildVoiceTools`, handler `session_state`): the same `deriveState` over `/session/{id}` and `/session/{id}/pending`; `deriveState` also serves `anything-back.ts:115` and `turnState` | `gc session peek` | `GET /session/{id}`, `/session/{id}/pending` | the same session facts operation as `what_is_working_on` |
 | `whats_new` | `examples/gc-mcp/src/tools.ts` (`whats_new`): pages `/events` up to three times and counts by type | `gc events` (`cmd/gc/cmd_events.go`) | `GET /events?since=` | none; it stays a client-side count over `/events` (see Decision 5) |
 | `city_status` | `examples/gc-mcp/src/tools.ts` (`city_status`): reads `/status` and `/usage`, joins the counts into one line | `gc status` (`cmd/gc/cmd_citystatus.go`; `snapshotFromStatusView` projects `api.StatusView`) | `GET /status` (`humaHandleStatus`, `StatusBody`), `GET /usage` | none; `StatusBody` already returns the structured facts |
 | `ready_work` (adjacent) | `examples/gc-mcp/src/tools.ts:193` (`ready_work`) | `gc ready` (`cmd/gc/cmd_ready.go`) | gc-mcp calls `GET /beads/ready/summary` (`humaHandleBeadReadySummary`); the one-reader endpoint is `GET /work/ready` | none; see below |
@@ -63,8 +63,9 @@ derivation live only in TypeScript.
 1. **One domain package would own summary facts, and Go returns raw facts
    only.** A package (provisionally `internal/summary`, see Open questions)
    assembles typed observed facts from the existing domain packages (`beads`,
-   `mail`, `session`, `events`): for mail, sender, subject, await type and
-   timestamps; for a session, `program_status`, turn state, lifecycle state,
+   `mail`, `session`, `events`): for mail, sender, subject and timestamps; for
+   decisions (gate beads), the gate's `await_type`, status and title; for a
+   session, `program_status`, turn state, lifecycle state,
    activity, running flag and pending-interaction facts; for finished work, the
    bead's id, title, type and closed time. It performs no ranking, no flagging,
    no filtering by heuristic, no state classification and no rendering, and
@@ -87,7 +88,7 @@ derivation live only in TypeScript.
    which mail is worth interrupting for (`isFlaggedMail` matches the role names
    `mayor` and `owner` and phrases such as "decision needed"), which finished
    beads are noise (`AUTOMATED_TITLE`), how needs-owner-first items rank, and
-   whether a session is "stuck" (`deriveState` matches `strand|fail|error|stuck`
+   whether a session is "stuck" (`deriveState` matches `strand|fail|error|crash|stuck|quarantin|dead`
    in the raw state). Moving any of these into Go would put a role name in Go,
    which `AGENTS.md` forbids, and a judgment call in Go, which the Primitive
    Test rejects. `whats_new` stays a client-side count over `/events`, and
