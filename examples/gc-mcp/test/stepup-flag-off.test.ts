@@ -13,6 +13,11 @@
 // gcw-lfhh4: spawn_session is listed for every gc:write token when writes are on, like the other write tools (no switch, by decision).
 // Every digest here is taken with it removed (listed() below), and the lists then hash exactly to the recorded digests; the gcw-lfhh4
 // test pins that it is the only addition, never reaches a read token, and records its own digest (schema and description).
+// Re-recorded for gcw-nlcd0: send_to_session's description (returns at once; follow-ups OK) and its new repeat argument, and
+// wait_for_reply's description (never resend an unknown outcome; follow-ups are fine). A tools/list diff against develop showed exactly
+// those three changes and nothing else (evidence in the PR).
+// Re-recorded again for the gcw-nlcd0 review (Fable #349 nit 8): task_status's description no longer names send_to_session; a tools/list
+// diff against a6569ee027 showed that as the only change, for read and write tokens.
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
@@ -20,36 +25,36 @@ import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtu
 const listed = async (token: string) => (await s!.tools(token)).filter((t: any) => t.name !== "spawn_session");
 
 const BASELINE = {
-  writesOffRead: "3d635d67cfb878baa44d4db3542d6161570e62e13cda059ad6e6876ff37ff1df",
-  writesOnRead: "3d635d67cfb878baa44d4db3542d6161570e62e13cda059ad6e6876ff37ff1df",
-  writesOnWrite: "fd3367b1214cbbc5c9bc2aa09edac95df8cacfc2967b8e58c91e7ac8819aea6f",
-  writesOnWriteChatgpt: "fd3367b1214cbbc5c9bc2aa09edac95df8cacfc2967b8e58c91e7ac8819aea6f",
+  writesOffRead: "eb473e4463c1675ca1adea9cdb30ba2937f4b1cf79b151d7b8533273dfd64b5e",
+  writesOnRead: "eb473e4463c1675ca1adea9cdb30ba2937f4b1cf79b151d7b8533273dfd64b5e",
+  writesOnWrite: "4f3057347ddc90cd64f76be3f83b722d4596c6e705ca634e23ae5b173f9c8837",
+  writesOnWriteChatgpt: "4f3057347ddc90cd64f76be3f83b722d4596c6e705ca634e23ae5b173f9c8837",
   spawnSessionTool: "c1643151ca4f44ee4c68c787fef334a295dde11c90062a936d546fad4b569875",   // gcw-lfhh4: spawn_session alone
 };
 // The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, byte for byte.
 const BEFORE_GCW_62LLZ = {
-  read: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
-  write: "03ef246b8bb928ac60e185e84cfb2b19f410ce6b76ac22eb4aad867078b2ed37",
+  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
+  write: "aab3bec5b339bf4d72e5cb7640eb737168497e729e1f62decf2b85b1dbdc3ef3",
 };
 // The lists before gcw-ijh0a: what its three switches set to 0 must still serve, byte for byte.
 const BEFORE_GCW_IJH0A = {
-  read: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
-  write: "bdde843f35864720651a2b026b00b8ca9e5d5669e5808294e90b61cb3670c8bd",
+  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
+  write: "7153c6706d3e899103a83ac17a21273e24ed7683e662475902ed7b9cc79a2395",
 };
 // The lists before gcw-5vp0x: what GC_MCP_MAIL_NOTIFY=0 must still serve, byte for byte.
 const BEFORE_GCW_5VP0X = {
-  read: "1faaccdce32a3a394e7e8eaaff95b6d2d5dbaec1660b3a8d45f2fbe21ece0b62",
-  write: "552f87ddfdafefe7d5d7b88113ef109fac12444ca4edc3c6aba6f0bf14d6226a",
+  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
+  write: "92546fd0a7546a261cb94de8e4f75d004bea0def26d2379383ca10cffc04a274",
 };
 // The lists before gcw-lads7 (37b16a9673): what GC_MCP_ANYTHING_BACK=0 must still serve, byte for byte.
 const BEFORE_GCW_LADS7 = {
-  read: "8f6d317cd60da0486e8b6ad820fef8d030490c64d368332f539723c8b2f32329",
-  write: "a88940b7a4f9a9bd0388d89ea7e3ba7a63eea181e54789ae0237b20e4dcc9632",
+  read: "e45a85431a48f5da7e40b667a858af45146f22c1082e43cf6638246442a35578",
+  write: "19914837b6285b46853b22e6d717195bb8f775bf861fdee667eb21293abd9d2f",
 };
 // The lists before gcw-xbixf (2c87d6823c): what all three of its switches set to 0 must still serve, byte for byte.
 const BEFORE_GCW_XBIXF = {
-  read: "dc367f7cb3067335560b90659e30dd31aa51d57351cb509675b4fc80e3eb2d64",
-  write: "c260f879af148e75d098a3ba7f486c555999833258829729d2f5a3b70d867519",
+  read: "022f4a69f8f20bb2945d6bee33e15fc889854adc29f4972cb0db118ac4f119dd",
+  write: "f2366c4c6578da3a6809eb72464f934e7393576e75b41a18c5f83475ac5c6659",
 };
 
 let s: Booted | undefined;

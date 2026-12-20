@@ -183,7 +183,7 @@ describe("idempotent resend: a voice client that retries does not send twice", (
     w.clock.t += 20_000;
     const b = await gate.submit(W, "steve", "please run the build");
     expect(w.posts().length).toBe(1);
-    expect(b.text).toBe(a.text);
+    expect(b.text).toBe("Already sent that to crm slash steve moments ago, so it was not sent twice. Ask with repeat to send it again.");   // gcw-nlcd0
     expect(b.structured).toMatchObject({ sent: true, replayed: true, marker: (a.structured as any).marker, idempotency_key: (a.structured as any).idempotency_key });
     expect(w.events.map((e) => e.result)).toEqual(["sent", "replayed"]);
   });
@@ -448,14 +448,15 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     const other = await w.tool(d, { client: "Claude (owner client)", scopes: ["gc:read"] }, "wait_for_reply").handler({ max_seconds: 2 });
     expect(other.structured).toMatchObject({ complete: false });
   });
-  it("with no reply it returns 'still working' within the bound (default 10 s; 15 s with the switch off) and polls a bounded number of times", async () => {
+  it("with no reply it says nothing (gcw-nlcd0: no pending-reply line) within the bound (default 10 s; 15 s with the switch off) and polls a bounded number of times", async () => {
     const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
     await gate.submit(W, undefined, "do something long");
     const before = w.calls.length;
     const r = await w.tool(d, W, "wait_for_reply").handler({});
     expect(r.structured).toMatchObject({ complete: false, page: "" });
     expect((r.structured as any).fetches).toBeLessThanOrEqual(3);                        // the transcript is read at most 3 times per wait
-    expect(r.text).toMatch(/No new reply/);
+    expect(r.text).toBe("");   // gcw-nlcd0: an empty window is silent; continue_wait carries on
+    expect((r.structured as any).continue_wait).toBeDefined();
     expect((r.structured as any).waited_ms).toBeLessThanOrEqual(15_000);
     const during = w.calls.slice(before);
     expect(during.filter((c) => c.path.endsWith("/transcript")).length).toBeLessThanOrEqual(3);          // big reads: at most 3
@@ -794,8 +795,8 @@ describe("send_to_session reply_words (GC_MCP_REPLY_WORDS): one plain line askin
     // The gcw-ijh0a send_to_session switches (wait, voice) are off on both sides: this test isolates reply_words.
     const others = { sendWait: false, voiceLine: false };
     const on = w.tool(w.mk({}, others).d, W, "send_to_session"), off = w.tool(w.mk({}, { replyWords: false, ...others }).d, W, "send_to_session");
-    expect(Object.keys(off.inputShape)).toEqual(["session", "text", "intent"]);
-    expect(Object.keys(on.inputShape)).toEqual(["session", "text", "intent", "reply_words"]);
+    expect(Object.keys(off.inputShape)).toEqual(["session", "text", "intent", "repeat"]);   // repeat: gcw-nlcd0
+    expect(Object.keys(on.inputShape)).toEqual(["session", "text", "intent", "reply_words", "repeat"]);
     expect(off.description).not.toMatch(/reply_words/);
     expect(on.description).toBe(off.description);   // already at the 420-character limit: the argument carries its own description
     expect((on.inputShape.reply_words as any).description).toBe("Adds one line asking the agent to answer in at most this many words (5-500). A request only; nothing is cut.");
