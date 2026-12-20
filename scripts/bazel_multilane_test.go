@@ -270,8 +270,12 @@ var multiLaneCommands = map[string]string{
 }
 
 // multiLaneUnitLocalTargets: mode local's unit lane reads its patterns from
-// this file (//... minus //cmd/gc/..., which runs in lane unit-gc).
+// this file (//... minus //cmd/gc/..., which runs in lane unit-gc, except
+// gc_productmetrics_testhook_test, whose gotags build a second gc_test).
 const multiLaneUnitLocalTargets = ".github/bazel/unit-local.targets"
+
+// multiLaneUnitGCLocalTargets: lane unit-gc's patterns, the complement.
+const multiLaneUnitGCLocalTargets = ".github/bazel/unit-gc-local.targets"
 
 // multiLaneCommandFor is a lane's cmd in a mode. Mode local (one hosted
 // runner, no cache) splits //cmd/gc/... out of unit into unit-gc
@@ -280,6 +284,9 @@ const multiLaneUnitLocalTargets = ".github/bazel/unit-local.targets"
 func multiLaneCommandFor(name, mode string) string {
 	if mode == "local" && name == "unit" {
 		return "test --config=ci --keep_going --target_pattern_file=" + multiLaneUnitLocalTargets
+	}
+	if mode == "local" && name == "unit-gc" {
+		return "test --config=ci --keep_going --target_pattern_file=" + multiLaneUnitGCLocalTargets
 	}
 	return multiLaneCommands[name]
 }
@@ -2046,15 +2053,19 @@ func TestBazelSplitStrictLaneGates(t *testing.T) {
 	}
 }
 
-// TestBazelUnitLocalTargetsSplitGCTest: mode local's unit pattern file is
-// exactly //... minus //cmd/gc/..., so unit and unit-gc together test
-// what unit alone tests in every other mode, and nothing twice.
+// TestBazelUnitLocalTargetsSplitGCTest: mode local's unit and unit-gc
+// pattern files are exact complements, so the two lanes together test what
+// unit alone tests in every other mode, and nothing twice. The productmetrics
+// variant stays in unit: its gotags compile a second gc_test, and unit-gc
+// already builds the plain one (gci-sn3kwr).
 func TestBazelUnitLocalTargetsSplitGCTest(t *testing.T) {
+	const pm = "//cmd/gc:gc_productmetrics_testhook_test"
 	got := strings.Fields(readFile(t, repoRoot(t), multiLaneUnitLocalTargets))
-	if want := []string{"//...", "-//cmd/gc/..."}; !reflect.DeepEqual(got, want) {
+	if want := []string{"//...", "-//cmd/gc/...", pm}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%s patterns %v, want %v", multiLaneUnitLocalTargets, got, want)
 	}
-	if !strings.HasSuffix(multiLaneCommands["unit-gc"], " //cmd/gc/...") {
-		t.Errorf("unit-gc cmd %q must test exactly //cmd/gc/...", multiLaneCommands["unit-gc"])
+	got = strings.Fields(readFile(t, repoRoot(t), multiLaneUnitGCLocalTargets))
+	if want := []string{"//cmd/gc/...", "-" + pm}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s patterns %v, want %v", multiLaneUnitGCLocalTargets, got, want)
 	}
 }
