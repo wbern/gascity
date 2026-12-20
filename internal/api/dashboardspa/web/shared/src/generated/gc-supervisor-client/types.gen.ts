@@ -249,7 +249,7 @@ export type AgentResponse = {
      */
     skills?: Array<string> | null;
     /**
-     * True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills, as the skill materializer gives the agent none. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete.
+     * True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills here, while the skill materializer keeps its last-good cached copy of it, so a running session can hold skills this list lacks. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete.
      */
     skills_partial?: boolean;
     /**

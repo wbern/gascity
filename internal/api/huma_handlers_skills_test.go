@@ -717,6 +717,39 @@ func TestSkillGetRefusesLinksTheSkillDirCannotFollow(t *testing.T) {
 	}
 }
 
+func TestSkillGetFileUnderAFileIsNotFound(t *testing.T) {
+	f := newSkillFixture(t)
+	// A path component that is a file fails with ENOTDIR, not ENOENT.
+	for _, file := range []string{"SKILL.md/x", "references/guide.md/more.md"} {
+		rec := f.get(t, "/skill/plan?file="+file)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "skill-file-not-found") {
+			t.Errorf("file %q: status = %d, want 404 skill-file-not-found; body: %s", file, rec.Code, rec.Body.String())
+		}
+		f.assertNoHostPath(t, rec)
+	}
+}
+
+func TestSkillGetRefusesSymlinkLoop(t *testing.T) {
+	f := newSkillFixture(t)
+	planDir := filepath.Join(f.root, "skills", "plan")
+	for name, target := range map[string]string{"self.md": "self.md", "ping.md": "pong.md", "pong.md": "ping.md"} {
+		if err := os.Symlink(target, filepath.Join(planDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"self.md", "ping.md", "self.md/x"} {
+		rec := f.get(t, "/skill/plan?file="+file)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid-request") {
+			t.Errorf("file %q: status = %d, want 400 invalid-request; body: %s", file, rec.Code, rec.Body.String())
+		}
+		f.assertNoHostPath(t, rec)
+	}
+	got := decodeSkillDetail(t, f.get(t, "/skill/plan"))
+	if want := []string{"SKILL.md", "references/guide.md"}; !slices.Equal(got.Files, want) {
+		t.Fatalf("files = %v, want %v: a looping link is not listed", got.Files, want)
+	}
+}
+
 func TestSkillGetRefusesNULInFile(t *testing.T) {
 	f := newSkillFixture(t)
 	for _, file := range []string{"SKILL.md\x00", "references/\x00guide.md", "\x00"} {

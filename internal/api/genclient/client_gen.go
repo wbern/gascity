@@ -2305,7 +2305,7 @@ type AgentResponse struct {
 	// Skills Names of the skills the agent receives, sorted, as GET /skills resolves them. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent receives none.
 	Skills *[]string `json:"skills,omitempty"`
 
-	// SkillsPartial True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills, as the skill materializer gives the agent none. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete.
+	// SkillsPartial True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills here, while the skill materializer keeps its last-good cached copy of it, so a running session can hold skills this list lacks. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete.
 	SkillsPartial *bool `json:"skills_partial,omitempty"`
 
 	// State Agent state: suspended, quarantined, stopped, working, waiting, idle, blocked or error. blocked and error come only from the session program's own status report, under the city's program_status switch on.
