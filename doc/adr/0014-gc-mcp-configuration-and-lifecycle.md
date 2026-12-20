@@ -56,9 +56,13 @@ service name.
   vocabulary into the SDK. Gas City today has a generic `[[service]]`
   declaration (`internal/config/service.go`) and no per-product sections.
 - Upstream alignment: gc-mcp is a fork contribution being ported to
-  `gastownhall/gascity` (task text cites #10137 to #10139; **not verified**:
-  `gh` was unauthenticated in this session, so their current state is
-  unknown). Anything that edits `internal/config` or `cmd/gc` core widens the
+  `gastownhall/gascity`. Checked against the GitHub API on 2026-12-20,
+  #10137 ("feat(contrib): gc-mcp, a read-only MCP server over the supervisor
+  API"), #10138 (`wait_for_reply`, chat-sized reply pages) and #10139
+  (`briefing`, `what_is_working_on`) are all open and unmerged. So the
+  upstream gc-mcp is **read-only**: the write, step-up and `run_command`
+  knob classes (W, U, and the write-adjacent A/T rows) exist only in this
+  fork. Anything that edits `internal/config` or `cmd/gc` core widens the
   upstream diff.
 - Safety asymmetry (epic rule): security settings refuse, non-security
   settings warn. Start-up already validates strictly (typos in a 0/1 switch
@@ -125,7 +129,7 @@ default on), **S** secret or secret reference.
 | `GC_MCP_STEPUP_MAX_SECONDS` | U | 14400 |
 | `GC_MCP_SHELL` | U | off; `1` adds `run_command`, needs step-up |
 | `GC_MCP_SHELL_CWD` | U | home directory; absolute existing directory |
-| `GC_MCP_DEFAULT_SESSION` | T | unset; plain session name |
+| `GC_MCP_DEFAULT_SESSION` | B | unset; plain session name (a string, not a 0/1 toggle) |
 | `GC_MCP_CHAT_READS` | T | on |
 | `GC_MCP_WAIT_DEFAULT_10S` | T | on (`0` = 15 s) |
 | `GC_MCP_REPLY_WORDS` | T | on |
@@ -134,10 +138,15 @@ default on), **S** secret or secret reference.
 | `GC_MCP_SEND_WAIT` | T | on |
 | `GC_MCP_VOICE_LINE` | T | on |
 | `GC_MCP_CATALOG` | T | on |
-| `GC_MCP_GUIDE_PROFILE` | T | unset; must match a verified profile, city and host |
+| `GC_MCP_GUIDE_PROFILE` | B | unset; string, must match a verified profile, city and host (not a 0/1 toggle) |
 
 Only the three **S** rows are secret material or references to it. Everything
 else is policy and can be shown to the operator and to gc.
+
+Two file-based controls are not env knobs but change posture at run time and
+belong in any effective-config view: `WRITES_DISABLED` (state dir; switches
+writes off for the next request, `main.ts`) and `STEPUP_LOCK` (state dir;
+drops all step-up elevations, `stepup.ts`).
 
 ## Options
 
@@ -185,8 +194,8 @@ display it with provenance.
   schema docs (`docs/reference/schema/*`, `TestOpenAPISpecInSync`-class
   generated artifacts) and the field-sync patch/override plumbing. Upstream
   has no per-product sections, so this is unlikely to be accepted and would be
-  a permanent fork delta against AGENTS.md "keep `upstream/main` easy to
-  merge".
+  a permanent fork delta against the rule "Keep `upstream/main` easy to merge"
+  (`engdocs/contributors/fork-integration.md:28`).
 - **Security**: the config becomes remotely readable by anyone who can read
   the API. The policy is not secret, but a typo-tolerant TOML decode must fail
   closed, and the bootstrap split means two places still hold settings.
@@ -199,15 +208,18 @@ display it with provenance.
 
 Ship gc-mcp as a pack that declares a `[[service]]` (`kind = "proxy_process"`,
 `internal/config/service.go`). The controller starts, health-checks (`health_path`),
-restarts and stops it; `gc service list` and `GET /v0/services` show it;
-`gc service` lifecycle replaces `gc-mcp-ctl.sh`. Policy lives in a
-pack-owned, secret-free config file consumed by gc-mcp (env remains an
-override, so existing deployments keep working).
+restarts and stops it; `gc service list` and
+`GET /v0/city/{cityName}/services` show it. Policy lives in a pack-owned,
+secret-free config file consumed by gc-mcp (env remains an override, so
+existing deployments keep working). `gc service` today offers only `list`,
+`doctor <name>` and `restart <name>` (`cmd/gc/cmd_service.go`), so it covers
+the *restart and inspect* part of `gc-mcp-ctl.sh`, not start, stop, enable or
+rollback; those verbs are a gap (below) and install/rollback stay with infra.
 
 | Class | Where it lives |
 | --- | --- |
 | N | pack config file; the listener is the service's (see gaps) |
-| B | derived: city and state root come from `GC_CITY` runtime env and `GC_SERVICE_STATE_ROOT`, replacing `GC_MCP_CITY` / `GC_MCP_STATE_DIR` |
+| B | derived: city and state root come from the service runtime env (`GC_CITY`, `GC_SERVICE_STATE_ROOT`), replacing `GC_MCP_CITY` / `GC_MCP_STATE_DIR`. `GC_CITY` is a city **path** (`internal/citylayout/runtime.go`) while `GC_MCP_CITY` is a city **name** the API route takes, so gc-mcp needs an explicit path-to-name mapping (for example the basename or a lookup in the supervisor's city list) |
 | A, W, R, U, T | pack config file (`gc-mcp.toml`), parsed and validated by gc-mcp, same fail-closed rules |
 | S | `$GC_SERVICE_SECRETS_DIR` (0700, the sanctioned home for pack credentials), referenced by path; never in `city.toml` or the pack file |
 | lifecycle | controller-owned: `gc service`, health probe, restart with the city |
@@ -215,24 +227,43 @@ override, so existing deployments keep working).
 - **gc visibility**: the service (name, state, URL, visibility) is visible
   with no new schema. The *knobs* are not in `gc config show` unless gc-mcp
   also serves a secret-free effective-config view (see Decision); that view is
-  the part that makes the transparency goal real.
+  the part that makes the transparency goal real. Nothing in `gc service`
+  fetches a document from a service (`doctor` shows status only), so reading
+  that view needs `curl` against `/svc/<name>/...` or a new CLI surface. A new
+  surface is an SDK addition and must pass the Primitive Test
+  (`engdocs/contributors/primitive-test.md`); it is a decision below.
 - **`gc mcp` clash**: avoided: the pack name, service name and file are free
   of the `mcp` noun.
-- **Upstream**: best. No core schema change; a pack plus an `examples/` move.
-  The existing generic `[[service]]` is exactly the sanctioned extension
-  point.
+- **Upstream**: best for the *read-only* server, which is all upstream has
+  (#10137 to #10139 are open and read-only). No core schema change; a pack
+  plus an `examples/` move, and the existing generic `[[service]]` is the
+  sanctioned extension point. The fork-only write, step-up and shell knobs
+  cannot ride in that upstream pack; they need a fork overlay (a fork-owned
+  pack layer or config file the upstream pack ignores). The split is a
+  decision below.
 - **Security**: smallest new surface. Secrets use the existing 0700 secrets
   directory; policy is not exposed by a generic config read.
 - **Zero-roles / Primitive Test**: clean. The SDK gains nothing gc-mcp
   specific; gc-mcp is configuration plus a binary.
-- Known gaps to close before this is real (checked in
-  `internal/workspacesvc/proxy_process.go`): `ServiceProcessConfig` has only
+- Known gaps to close before this is real. Lifecycle verbs: `gc service` has
+  no `start`, `stop`, `enable` or `rollback`, so either it gains them (SDK
+  surface, Primitive Test) or infra keeps them and wraps `gc service restart`.
+  Ingress and process model (checked in `internal/workspacesvc/proxy_process.go`): `ServiceProcessConfig` has only
   `command` and `health_path`, with no per-service env; the service is handed
   a unix socket (`GC_SERVICE_SOCKET`) and mounted under `/svc/{name}`, whereas
   gc-mcp binds TCP and needs its own OAuth issuer URL. gc-mcp already supports
   an issuer path prefix (`GC_MCP_PUBLIC_URL` path), so the mount is plausible,
   but a socket-listen mode is new work in gc-mcp, and the reverse-proxy hop in
   the runbook (nginx to a pinned private IP) changes shape.
+- **Ingress gap (security)**: `serviceRequestAllowed`
+  (`internal/api/handler_services.go`) returns not-found for non-loopback
+  callers and demands an `X-GC-Request` header on mutating methods unless the
+  service sets `publish_mode = "direct"`. MCP and OAuth are POST-heavy and
+  remote, so a remote gc-mcp behind `/svc/<name>` needs either
+  `publish_mode = "direct"` (the supervisor listener becomes part of the
+  public path, with its guards relaxed for that service) or a separate edge
+  that injects the header (the runbook's nginx would have to be trusted to do
+  so). Neither is free; which one is a security decision, below.
 
 ## Decision
 
@@ -240,8 +271,9 @@ override, so existing deployments keep working).
 transparency mechanism.** We will:
 
 1. Make gc-mcp a pack-declared `proxy_process` service, supervised by the
-   controller, and retire `gc-mcp-ctl.sh` lifecycle verbs in favor of
-   `gc service`.
+   controller (restart and health on top of `gc service doctor|restart`).
+   Start, stop, install and rollback stay in `gas-city-infra` until `gc
+   service` gains those verbs.
 2. Move all non-secret settings (classes N, A, W, R, U, T, and the derivable
    part of B) into a pack-owned `gc-mcp.toml`; keep `GC_MCP_*` as an override
    for one release so existing hosts do not break.
@@ -250,9 +282,13 @@ transparency mechanism.** We will:
    view.
 4. Have gc-mcp expose a read-only, secret-free effective-config document
    (every knob above, its value, and whether it came from file, env or
-   default), reachable through the service mount, and surfaced in `gc` by the
-   existing `gc service` surface. This gives the `gc config explain`-style
-   provenance of (b) without a core schema.
+   default), reachable through the service mount. The view includes the
+   file-based kill switches that override env at run time (`WRITES_DISABLED`
+   and `STEPUP_LOCK` in the state dir, `main.ts`, `stepup.ts`), shown as
+   present or absent. Reading it from `gc` is initially `curl` against
+   `/svc/<name>/...`; a `gc service` verb for it is a separate SDK decision.
+   This gives the `gc config explain`-style provenance of (b) without a core
+   schema.
 
 Reject (b) for now: it duplicates (c)'s visibility at the price of a permanent
 upstream delta and a product schema in the SDK. Keep (a) as the fallback for
@@ -266,7 +302,7 @@ hosts that do not run the controller-supervised service.
 | Config file | `gc-mcp.toml` inside the pack | file name only; not a `city.toml` section |
 | Section if (b) is ever taken | `[remote_gateway]` | same word, same meaning |
 | CLI | none new; use `gc service ...` | avoids a second `gc mcp`-like noun |
-| Env prefix | `GC_MCP_*` unchanged | agent sessions already export `GC_CITY` as a path; the prefix stays as the documented override |
+| Env prefix | `GC_MCP_*` unchanged | the prefix stays as the documented override; note `GC_CITY` is a path and `GC_MCP_CITY` a name |
 
 `gc mcp` keeps its meaning (projected catalog). The runbook and README should
 add a one-line "not to be confused with" note pointing each at the other.
@@ -307,11 +343,20 @@ additive.
 6. Is a core `ServiceProcessConfig` env field (the smallest SDK change that
    helps every pack service) acceptable to propose upstream, or must it stay
    a pack-level convention?
+7. Does `gc service` gain `start` and `stop` (and a way to read a service's
+   effective-config document), or does `gas-city-infra` keep them? Each
+   addition is an SDK change that must pass the Primitive Test.
+8. Ingress for a remote service: `publish_mode = "direct"`, or a separate
+   edge that injects `X-GC-Request`? Either puts the supervisor listener, or a
+   trusted proxy, in the OAuth/MCP request path.
+9. Do the fork-only write, step-up and shell knobs live in the upstreamable
+   pack, or in a fork overlay, given upstream gc-mcp is read-only?
 
 ## Consequences
 
 **Positive:**
-- gc can show, start, stop and health-check gc-mcp like any other service.
+- gc can show, health-check and restart gc-mcp like any other service
+  (start, stop and rollback stay with infra until `gc service` gains them).
 - One effective-config view makes the server's posture reproducible.
 - No product schema in `internal/config`; upstream diff stays small.
 
@@ -335,5 +380,8 @@ additive.
   `internal/config/service.go`, `internal/workspacesvc/proxy_process.go`
 - External, not in this repo: `gas-city-infra` `scripts/gc-mcp-deploy.sh`,
   `scripts/gc-mcp-ctl.sh`
-- Upstream contribution status, cited as `gastownhall/gascity` #10137 to
-  #10139: unverified here.
+- Upstream contribution status: `gastownhall/gascity` #10137, #10138 and
+  #10139, open and unmerged as of 2026-12-20.
+- `internal/api/handler_services.go` (`serviceRequestAllowed`),
+  `cmd/gc/cmd_service.go`, `engdocs/contributors/fork-integration.md`,
+  `engdocs/contributors/primitive-test.md`
