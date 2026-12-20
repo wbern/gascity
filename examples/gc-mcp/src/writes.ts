@@ -203,7 +203,8 @@ export interface WriteResult { text: string; structured: Record<string, unknown>
  */
 export type SpawnResolution = { template: string; configured: string[]; complete: boolean } | { refusal: { text: string; structured: Record<string, unknown> } };
 /** A supervisor answer to a create POST that proves nothing about whether it started: keep the key and treat the outcome as unknown. */
-const spawnInFlight = (e: GcError): boolean => e.status === 408 || e.status === 429 || (e.status === 409 && e.code === "idempotency-in-flight");
+const spawnInFlight = (e: GcError): boolean => e.status === 408 || e.status === 429 || (e.status === 409 && e.code === "idempotency-in-flight")
+  || (e.status === 422 && e.code === "idempotency-mismatch");   // the key exists server-side: whatever it started, forgetting it could start another
 export interface SpawnOpts { readable: (ref: SessionRef) => { ok: true } | { ok: false; reason: string }; clock: Clock; resolve: (said: string) => Promise<SpawnResolution> }
 type SpawnLog = (result: string, ok: boolean, more?: { session?: string; request_id?: string }) => void;
 
@@ -525,12 +526,12 @@ export class WriteGate {
     if (inflight) { const r = await inflight; return withCityState({ text: r.text, structured: { ...r.structured, replayed: true } }); }
     const attempt = (async (): Promise<WriteResult> => {
       const earlier = this.spawnLog.spawnRetry(grant, rkey, this.nowMs() - (this.cfg.replayWindowMs ?? REPLAY_WINDOW_MS));
-      if (earlier?.outcome === "accepted") return this.followSpawn(ctx, earlier, o, log, true);
-      if (earlier && earlier.since >= this.nowMs() - SPAWN_KEY_TTL_MS) return this.postSpawn(ctx, earlier, body, o, log, true);
-      if (earlier) {   // unconfirmed, and the supervisor may have forgotten its key: re-sending could start a second session
-        this.spawnLog.drop(earlier.client, earlier.digest);
+      if (earlier?.outcome === "accepted") return this.followSpawn(ctx, earlier, o, log, true);   // a read only: no POST
+      if (earlier && earlier.since < this.nowMs() - SPAWN_KEY_TTL_MS) {   // unconfirmed, and the supervisor may have forgotten its key
+        this.dropSpawn(earlier);
         return refuse("outcome_unknown_stale", `I never learned whether the earlier request to start ${name} landed, and it is too old to re-send safely. Check list_sessions; ask again only if it is not there.`);
       }
+      // Every POST below, a re-send under the journaled key included, passes the same rails as a first send.
       // 6. the write buckets, the same ones send_to_session spends (no stricter spawn bucket), and 7. the second-factor hook, in send_to_session's order
       const rate = (): WriteResult | undefined => {
         const full = this.spend(ctx);
@@ -543,6 +544,7 @@ export class WriteGate {
       if (!c.allow) return refuse(c.code ?? "confirmation_refused", c.say ?? `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was started.`);
       if (this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.");
+      if (earlier) return this.postSpawn(ctx, earlier, body, o, log, true, c.onSent);   // the unconfirmed request again, under its own key
       // 8. a fresh Idempotency-Key, journaled before the POST
       const key = crypto.randomUUID(), since = this.nowMs(), digest = crypto.createHash("sha256").update(`${rkey}\u0000${key}`).digest("hex");
       this.spawnLog.beginSpawn({ digest, requestDigest: rkey, client: grant, operation: "spawn", template, ...(alias ? { alias } : {}), ...(title !== undefined ? { title } : {}), withMessage: a.message !== undefined, key, since, expiresAt: since + SPAWN_TRACK_MS });
@@ -550,6 +552,11 @@ export class WriteGate {
     })();
     this.sessionPending.set(rkey, attempt);
     try { return withCityState(await attempt); } finally { this.sessionPending.delete(rkey); }
+  }
+
+  /** Forgets a spawn entry if it is still journaled (a concurrent re-check may already have dropped it). */
+  private dropSpawn(e: SpawnAttempt): void {
+    if (this.spawnLog.spawnByDigest(e.client, e.digest)) this.spawnLog.drop(e.client, e.digest);
   }
 
   /** GET /status, informational only: true or false, or undefined when it could not be read in SPAWN_STATUS_TIMEOUT_MS. */
@@ -581,14 +588,14 @@ export class WriteGate {
     catch (err) {
       if (err instanceof ReplyStateError) throw err;
       if (err instanceof GcError && err.status >= 400 && err.status < 500 && !spawnInFlight(err)) {
-        this.spawnLog.drop(e.client, e.digest);
+        this.dropSpawn(e);
         log("spawn_refused", false);
         const detail = clip(redactText(err.message), 120);
         return { text: clip(`Gas City refused to start ${name}: ${detail}.`, 280), structured: { sent: false, reason: "spawn_refused", status: err.status, ...(err.code ? { code: err.code } : {}), detail } };
       }
       this.spawnLog.updateSpawn(e.client, e.digest, { outcome: "unknown" });
       log("outcome_unknown", false);
-      return { text: clip(`I could not confirm that Gas City got the request to start ${name}. Ask again the same way within 30 minutes: it re-sends the same request, so it cannot start twice.`, 280),
+      return { text: clip(`I could not confirm that Gas City got the request to start ${name}. Ask again the same way within 25 minutes: it re-sends the same request, so it will not start twice unless Gas City restarted in between. If unsure, check list_sessions first.`, 280),
         structured: { sent: false, reason: "outcome_unknown", status: err instanceof GcError ? err.status : 0, template: e.template, idempotency_key: e.key, completion: "not_proven" } };
     }
     const requestId = typeof r.request_id === "string" && REQUEST_ID.test(r.request_id) ? r.request_id : undefined;
@@ -646,7 +653,7 @@ export class WriteGate {
       }
       case "failed": {
         // Terminal: forget it, so the same request again starts fresh instead of replaying this failure.
-        this.spawnLog.drop(e.client, e.digest);
+        this.dropSpawn(e);
         log("spawn_failed", false, more);
         const why = clip(redactText(out.message || out.code), 160).replace(/[.\s]+$/, "");
         return { text: clip(`Gas City could not start ${name}: ${why}.`, 280),

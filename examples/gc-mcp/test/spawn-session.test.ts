@@ -463,7 +463,7 @@ describe("spawn_session: review fixes on #345 (Fable, 2026-12-20)", () => {
     expect((await other.spawn({ template: "lab/helper", alias: "scout" })).structured).toMatchObject({ sent: false, reason: "spawn_refused", status: 409 });
   });
 
-  it("2. an unknown outcome is re-sent under its key for as long as the supervisor keeps keys (30 min), not just 60 s; after that it is never blindly re-sent", async () => {
+  it("2. an unknown outcome is re-sent under its key within the supervisor's key lifetime (25 min with margin), not just 60 s; after that it is never blindly re-sent", async () => {
     const f = fixture({ loseFirstResponse: true });
     expect((await f.spawn({ template: "lab/helper", alias: "scout" })).structured.reason).toBe("outcome_unknown");
     f.clock.t = T0 + 5 * 60_000;
@@ -472,16 +472,19 @@ describe("spawn_session: review fixes on #345 (Fable, 2026-12-20)", () => {
     expect(new Set(f.posts.map((x) => x.key)).size).toBe(1);
     const g = fixture({ loseFirstResponse: true });
     await g.spawn({ template: "lab/helper", alias: "scout" });
-    g.clock.t = T0 + 31 * 60_000;
+    g.clock.t = T0 + 26 * 60_000;
     const stale = await g.spawn({ template: "lab/helper", alias: "scout" });
     expect(stale.structured).toMatchObject({ sent: false, reason: "outcome_unknown_stale" });
     expect(stale.text).toMatch(/list_sessions/);
     expect(g.posts).toHaveLength(1);
   });
 
-  it("2b. the unknown-outcome answer promises only what holds: the same request again within 30 minutes", async () => {
+  it("2b. the unknown-outcome answer promises only what holds: within 25 minutes, and not across a Gas City restart", async () => {
     const r = await fixture({ loseFirstResponse: true }).spawn({ template: "lab/helper" });
-    expect(r.text).toMatch(/within 30 minutes/);
+    expect(r.text).toMatch(/within 25 minutes/);
+    expect(r.text).toMatch(/restart/);
+    expect(r.text).not.toMatch(/cannot start twice/);
+    expect(r.text.length).toBeLessThanOrEqual(280);
   });
 
   it("3. a spoken name reaches the matcher (the matcher's own query rule), and the RESOLVED template is what is checked and sent", async () => {
@@ -515,7 +518,7 @@ describe("spawn_session: review fixes on #345 (Fable, 2026-12-20)", () => {
   });
 
   it("6. a title with a tab, newline, carriage return, line separator or bidi control is refused, so the command never spans lines", async () => {
-    for (const title of ["a\tb", "a\nb", "a\rb", "a\u2028b", "a\u202Eb", "a\u2066b"]) {
+    for (const title of ["a\tb", "a\nb", "a\rb", "a\u0085b", "a\u2028b", "a\u202Eb", "a\u2066b"]) {
       const f = fixture();
       expect((await f.spawn({ template: "lab/helper", title })).structured, JSON.stringify(title)).toMatchObject({ sent: false, reason: "bad_input" });
       expect(f.posts).toHaveLength(0);
@@ -534,6 +537,56 @@ describe("spawn_session: review fixes on #345 (Fable, 2026-12-20)", () => {
     const f = fixture();
     await f.spawn({ template: "lab/helper" });
     expect(f.reads.filter((x) => x.endsWith("/agents"))).toHaveLength(1);
+  });
+});
+
+describe("spawn_session: review round 2 on #345 (Fable, 2026-12-20)", () => {
+  it("R1. a re-send passes the confirm/step-up hook again: locked after a lost response, the same request is refused and nothing is POSTed", async () => {
+    let allow = true;
+    const f = fixture({ loseFirstResponse: true, cfg: { confirm: async () => ({ allow }) } });
+    expect((await f.spawn({ template: "lab/helper", alias: "scout" })).structured.reason).toBe("outcome_unknown");
+    allow = false;   // lock_now, or the unlock expired
+    const retry = await f.spawn({ template: "lab/helper", alias: "scout" });
+    expect(retry.structured).toMatchObject({ sent: false, reason: "confirmation_refused" });
+    expect(f.posts).toHaveLength(1);
+    allow = true;    // unlocked again: the re-send still uses the journaled key
+    expect((await f.spawn({ template: "lab/helper", alias: "scout" })).structured).toMatchObject({ sent: true, state: "created", replayed: true });
+    expect(new Set(f.posts.map((x) => x.key)).size).toBe(1);
+  });
+
+  it("R1b. a re-send spends the write bucket like any write", async () => {
+    const f = fixture({ loseFirstResponse: true, cfg: { perMinute: 1, globalPerMinute: 1 } });
+    expect((await f.spawn({ template: "lab/helper" })).structured.reason).toBe("outcome_unknown");
+    expect((await f.spawn({ template: "lab/helper" })).structured).toMatchObject({ sent: false, reason: "rate_limited" });
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it("R1c. a re-send after the kill switch is set is refused with nothing POSTed", async () => {
+    const dir = tmp();
+    const f = fixture({ loseFirstResponse: true, cfg: { controlDir: dir } });
+    expect((await f.spawn({ template: "lab/helper" })).structured.reason).toBe("outcome_unknown");
+    fs.writeFileSync(path.join(dir, "WRITES_DISABLED"), "");
+    expect(f.tools().map((t) => t.name)).not.toContain("spawn_session");   // hidden like every write tool
+    // Straight at the gate too, with a resolver that WOULD resolve: the kill switch still refuses before any re-send.
+    const opts = { readable: () => ({ ok: true as const }), clock: f.clock, resolve: async () => ({ template: "lab/helper", configured: ["lab/helper"], complete: true }) };
+    expect((await f.gate.spawn(WHO, { template: "lab/helper" }, opts)).structured).toMatchObject({ sent: false, reason: "writes_disabled" });
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it("R3. a 422 idempotency-mismatch proves the key exists: kept as outcome unknown, never forgotten", async () => {
+    const f = fixture({ postError: { status: 422, code: "idempotency-mismatch" } });
+    expect((await f.spawn({ template: "lab/helper" })).structured).toMatchObject({ sent: false, reason: "outcome_unknown", status: 422 });
+    await f.spawn({ template: "lab/helper" });
+    expect(new Set(f.posts.map((x) => x.key)).size).toBe(1);
+  });
+
+  it("R4. two concurrent re-checks of a failed spawn both answer the failure; forgetting it twice never throws", async () => {
+    const f = fixture({ outcome: "failed", readyAfterMs: 40_000 });
+    expect((await f.spawn({ template: "lab/helper" })).structured.state).toBe("pending");
+    f.clock.t = T0 + 60_000;
+    const [a, b] = await Promise.all([f.spawn({ request_id: "req-1" }), f.spawn({ request_id: "req-1" })]);
+    expect(a.structured.reason).toBe("spawn_failed");
+    expect(b.structured.reason).toBe("spawn_failed");
   });
 });
 

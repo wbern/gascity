@@ -61,9 +61,12 @@ when `GET /status` could not be read). It goes through the same rails as `send_t
 (`GC_MCP_WRITE_PER_MINUTE`, `GC_MCP_WRITE_GLOBAL_PER_MINUTE`; no separate spawn bucket), the kill switch, and one audit line (client tag, template, alias, request id,
 new session id, outcome). The rule for spawn_session and later write tools: a security condition (step-up, `GC_MCP_SPAWN_DENY`, the configured-agent check, the
 read and write lists) refuses; any other condition succeeds and says what the caller should know in a short FYI. Each call has a fresh
-Idempotency-Key kept in the private send journal. While a spawn's outcome is unconfirmed (a lost response, a 408 or 429, or a 409 `idempotency-in-flight`), the same
-request again within 30 minutes (the supervisor's key lifetime) re-sends that same key, so the supervisor answers `replayed: true` and never starts a second session;
-after 30 minutes it is never re-sent blindly: the answer says to check `list_sessions` first. A retry of an accepted spawn within 60 s only re-checks it. The create is asynchronous, so the tool then reads `get-request-outcome` for at most 12 s:
+Idempotency-Key kept in the private send journal. While a spawn's outcome is unconfirmed (a lost response, a 408 or 429, a 409 `idempotency-in-flight` or a 422
+`idempotency-mismatch`), the same request again within 25 minutes (a margin under the supervisor's 30 minute key lifetime) re-sends that same key, so the
+supervisor answers `replayed: true` instead of starting a second session. That key cache is in memory, so a supervisor or city restart in between can forget it;
+the answer says so and suggests `list_sessions`. Every re-send passes the same rails as a first send (write buckets, step-up and confirmation hook, kill switch),
+so a lock after a lost response stops it. After 25 minutes it is never re-sent blindly: the answer says to check `list_sessions` first. A retry of an accepted
+spawn within 60 s only re-checks it. The create is asynchronous, so the tool then reads `get-request-outcome` for at most 12 s:
 `request.result.session.create` returns the session id and alias, plus (when `message` was given) a send handle from before the POST, so `wait_for_reply` gets the first
 answer; `request.failed` is one sentence with its redacted error message (and `error_code` in the structured output), and is forgotten so the same request again
 starts fresh; still pending returns `request_id` and a continuation `spawn_session{request_id}` that only re-checks.
