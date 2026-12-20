@@ -21,7 +21,12 @@ type adoptionResult struct {
 	Adopted        int
 	AlreadyHadBead int
 	Skipped        int // sessions that failed bead creation
-	Total          int // total running sessions
+	// Foreign counts running sessions that match no configured agent and
+	// carry no GC_CITY_PATH naming this city (e.g. a dev server an agent
+	// started with a plain `tmux new-session` on gc's socket). They are left
+	// alone: no bead, no identity stamp, and they do not fail the barrier.
+	Foreign int
+	Total   int // total running sessions
 	// Details records per-session info for dry-run display.
 	Details []adoptionDetail
 }
@@ -159,6 +164,25 @@ func runAdoptionBarrier(
 				HasBead:     true,
 			})
 			continue
+		}
+
+		// A session that matches no configured agent is adopted only when it
+		// proves it is this city's runtime (GC_CITY_PATH == cityPath), the
+		// same provenance fence the ownerless-runtime reaper uses. Adopting
+		// an unmarked session would hand it to the reconciler as an orphan,
+		// which drains it and kills a runtime gc never started (gci-dcwai6).
+		// A session this city did start (e.g. a removed agent's) still
+		// carries GC_CITY_PATH and is adopted so it can be cleaned up.
+		if !isConfigAgent {
+			if prov := runtimeCityProvenanceOf(sp, sessionName, cityPath); prov != runtimeCityOurs {
+				reason := "no readable GC_CITY_PATH"
+				if prov == runtimeCityForeign {
+					reason = "GC_CITY_PATH names another city"
+				}
+				fmt.Fprintf(stderr, "adoption barrier: %s matches no configured agent and %s: foreign runtime, not adopted\n", sessionName, reason) //nolint:errcheck
+				result.Foreign++
+				continue
+			}
 		}
 
 		detail := adoptionDetail{SessionName: sessionName}

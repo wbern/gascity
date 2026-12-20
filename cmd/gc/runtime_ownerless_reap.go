@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -126,12 +125,11 @@ const (
 // client attached.
 func classifyOwnerlessRuntime(sp runtime.Provider, cityPath, name, ownerID string, now time.Time, grace time.Duration) ownerlessVerdict {
 	v := ownerlessVerdict{name: name, ownerID: ownerID}
-	city, err := sp.GetMeta(name, "GC_CITY_PATH")
-	switch {
-	case err != nil || strings.TrimSpace(city) == "":
+	switch runtimeCityProvenanceOf(sp, name, cityPath) {
+	case runtimeCityUnreadable:
 		v.reason = ownerlessCityUnreadable
 		return v
-	case filepath.Clean(strings.TrimSpace(city)) != filepath.Clean(cityPath):
+	case runtimeCityForeign:
 		v.reason = ownerlessCityForeign
 		return v
 	}
