@@ -16,7 +16,7 @@ const SESSIONS = { total: 2, items: [
   { id: "gc2-wisp-old", state: "active", alias: "oldtimer", template: "lab/oldtimer", running: true },
 ] };
 
-interface Detail { turn?: string; followUp?: boolean; unreadable?: boolean; loseFirstPost?: boolean; losePosts?: number[]; transcriptFails?: boolean }
+interface Detail { turn?: string; followUp?: boolean; unreadable?: boolean; loseFirstPost?: boolean; losePosts?: number[]; transcriptFails?: boolean; vanishAfterPost?: boolean; abortSessionsRead?: "always" | "afterPost" }
 function supervisor(detail: Detail = {}) {
   const posts: { path: string; body: any; key: string }[] = [];
   const reads: string[] = [];
@@ -30,7 +30,10 @@ function supervisor(detail: Detail = {}) {
       return Response.json({ request_id: `req-${posts.length}`, status: "accepted" }, { status: 202 });
     }
     reads.push(p);
-    if (p.endsWith("/sessions")) return Response.json(SESSIONS);
+    if (p.endsWith("/sessions") && (detail.abortSessionsRead === "always" || (detail.abortSessionsRead === "afterPost" && posts.length))) {
+      const e = new Error("The operation was aborted"); e.name = "AbortError"; throw e;   // GcClient maps this to a read timeout
+    }
+    if (p.endsWith("/sessions")) return Response.json(detail.vanishAfterPost && posts.length ? { total: 0, items: [] } : SESSIONS);
     if (p.endsWith("/transcript")) return detail.transcriptFails ? Response.json({ status: 500, detail: "transcript store down" }, { status: 500 }) : Response.json({ format: "conversation", turns: [] });
     if (/\/session\/gc2-wisp-[a-z]+$/.test(p)) {
       if (detail.unreadable) return Response.json({ status: 500, detail: "boom" }, { status: 500 });
@@ -175,6 +178,46 @@ describe("send_to_session with wait speaks problems, never swallows them (Fable 
     const r = await tools.find((x) => x.name === "send_to_session")!.handler({ session: "builder", text: "Run the tests", wait: 2 });
     expect(r.text).not.toBe("Sent to builder.");
     expect(r.structured).toMatchObject({ sent: true, error: true });
+  });
+
+  it("F4: a wait that cannot find the session any more (found:false, no reason) is spoken, not swallowed as 'Sent to X.'", async () => {
+    const { buildTools } = await import("../src/tools.js");
+    const { SendMarkers } = await import("../src/reply-state.js");
+    const sup = supervisor({ vanishAfterPost: true });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-fuv-")); dirs.push(dir);
+    const markers = new SendMarkers({});
+    const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl });
+    const g = new WriteGate(gc, { enabled: true, controlDir: dir }, () => {}, () => Date.now(), markers);
+    let t = Date.now();
+    const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
+    const tools = buildTools({ gc, mailAgent: "human", now: () => new Date(), writes: g, markers, clock } as any, W as any);
+    const r = await tools.find((x) => x.name === "send_to_session")!.handler({ session: "builder", text: "Run the tests", wait: 2 });
+    expect(sup.posts).toHaveLength(1);
+    expect(r.structured).toMatchObject({ sent: true, found: false });
+    expect(r.text).not.toBe("Sent to builder.");
+  });
+
+  it("N3: a read timeout says the message was sent only when a send preceded the wait (a handle)", async () => {
+    const { buildTools } = await import("../src/tools.js");
+    const { SendMarkers } = await import("../src/reply-state.js");
+    const toolsFor = (detail: Detail) => {
+      const sup = supervisor(detail);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-fut-")); dirs.push(dir);
+      const markers = new SendMarkers({});
+      const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl });
+      const g = new WriteGate(gc, { enabled: true, controlDir: dir }, () => {}, () => Date.now(), markers);
+      let t = Date.now();
+      const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
+      return buildTools({ gc, mailAgent: "human", now: () => new Date(), writes: g, markers, clock } as any, W as any);
+    };
+    const noSend = await toolsFor({ abortSessionsRead: "always" }).find((x) => x.name === "wait_for_reply")!.handler({ session: "builder", max_seconds: 2 });
+    expect(noSend.structured).toMatchObject({ reason: "read_timeout" });
+    expect(noSend.text).toBe("Gas City did not answer the read in time, so the reply could not be checked.");
+    const tools = toolsFor({ abortSessionsRead: "afterPost" });
+    const sent = await tools.find((x) => x.name === "send_to_session")!.handler({ session: "builder", text: "Run the tests" });
+    const after = await tools.find((x) => x.name === "wait_for_reply")!.handler({ handle: sent.structured.handle, max_seconds: 2 });
+    expect(after.structured).toMatchObject({ reason: "read_timeout" });
+    expect(after.text).toMatch(/The message itself was sent; do not send it again\.$/);
   });
 
   it("the served guide never tells the model to announce a pending reply", async () => {

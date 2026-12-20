@@ -270,7 +270,7 @@ export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitAr
     });
     // The wait's own deadline is silent like an empty window (gcw-nlcd0); a read that timed out is a problem and is said as one.
     const timedOut = (): ToolResult => ({
-      text: clock.now() >= deadline ? "" : "Gas City did not answer the read in time, so the reply could not be checked. The message itself was sent; do not send it again.",
+      text: clock.now() >= deadline ? "" : `Gas City did not answer the read in time, so the reply could not be checked.${a.handle ? " The message itself was sent; do not send it again." : ""}`,
       structured: { found: false, complete: false, completion: "not_proven", reply_available: false,
         reason: clock.now() >= deadline ? "wait_deadline" : "read_timeout", waited_ms: clock.now() - start, handle: a.handle,
         ...(a.handle ? { continue_wait: continuation({ handle: a.handle }, a.after_reply_id) } : {}) },
