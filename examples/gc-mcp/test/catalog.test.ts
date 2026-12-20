@@ -331,6 +331,14 @@ describe("agent_info", () => {
     expect(r2.text).toMatch(/may be incomplete/);
     expect(r2.structured).toMatchObject({ skills_partial: true });
   });
+  it("the partial note survives a long answer, within the spoken limit", async () => {
+    const skills = Array.from({ length: 40 }, (_, i) => `pack-${i}.a-rather-long-skill-name-${i}`);
+    const long = { ...BUILDER, skills, skills_partial: true, description: "d".repeat(200), provider: "provider-with-a-long-name", model: "m".repeat(150) };
+    const { tool } = fixture((p) => (p === "/agent/rig-a/builder" ? { body: long } : undefined));
+    const r = await tool("agent_info").handler({ name: "builder" });
+    spoken(r.text);
+    expect(r.text).toMatch(/skill list may be incomplete\./);
+  });
   it("a complete skill list says skills_partial false", async () => {
     const { tool } = fixture();
     const r = await tool("agent_info").handler({ name: "builder" });
@@ -418,6 +426,40 @@ describe("catalog read policy, tightened", () => {
     const r = await tool("agent_info").handler({ name: "builder" });
     expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
   });
+  it("agent_info: a refusal from a session's denied alias names the agent only, never the alias or the session", async () => {
+    const owned = [
+      { ...SESSIONS.items[0], alias: "quiet-one" },                                                       // the record's session
+      { ...SESSIONS.items[0], id: "gc-s9", session_name: "s-builder-old", alias: "quiet-one" },           // by agent_name
+      { ...SESSIONS.items[0], id: "gc-s8", session_name: "s-builder-old", alias: "quiet-one", agent_name: "" },  // by template, no agent_name
+    ];
+    for (const [i, sess] of owned.entries()) {
+      const items = i === 0 ? [sess, SESSIONS.items[1]] : [SESSIONS.items[0], sess, SESSIONS.items[1]];
+      const { tool } = fixture(withSessions(items), { readDeny: ["quiet-one"] });
+      const r = await tool("agent_info").handler({ name: "builder" });
+      expect(r.structured, String(i)).toMatchObject({ allowed: false, reason: "denied_session", name: "rig a builder" });
+      expect(JSON.stringify(r), String(i)).not.toMatch(/quiet|s-builder|gc-s[0-9]/);
+    }
+  });
+  it("agent_info: a session with no agent_name whose template is the agent protects it with a denied alias", async () => {
+    const legacy = { ...SESSIONS.items[0], id: "gc-s8", session_name: "s-builder-old", alias: "quiet-one", agent_name: "" };
+    const { tool } = fixture(withSessions([SESSIONS.items[0], legacy, SESSIONS.items[1]]), { readDeny: ["quiet-one"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+    const other = fixture(withSessions([SESSIONS.items[0], { ...legacy, agent_name: "rig-a/other" }, SESSIONS.items[1]]), { readDeny: ["quiet-one"] });
+    expect((await other.tool("agent_info").handler({ name: "builder" })).structured).toMatchObject({ found: true, untrusted: true, name: "rig-a/builder" });
+  });
+  it("agent_info: a session running as the agent with a denied alias refuses before the agent record is read", async () => {
+    const other = { ...SESSIONS.items[0], id: "gc-s9", session_name: "s-builder-old", alias: "quiet-one" };
+    const { tool, calls } = fixture(withSessions([SESSIONS.items[0], other]), { readDeny: ["quiet-one"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+    expect(calls.some((c) => c.startsWith("/agent/"))).toBe(false);
+  });
+  it("agent_info: an agent list whose total exceeds its items is incomplete, so a partial name is not guessed", async () => {
+    const { tool } = fixture((p) => (p === "/agents" ? { body: { ...AGENTS, total: 3 } } : undefined));
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.structured).toMatchObject({ found: false, reason: "incomplete_agents" });
+  });
   it("agent_info: a protected alias on someone else's session does not refuse this agent", async () => {
     const { tool } = fixture(withSessions([SESSIONS.items[0], { ...SESSIONS.items[1], alias: "quiet-one" }]), { readDeny: ["quiet-one"] });
     const r = await tool("agent_info").handler({ name: "builder" });
@@ -436,7 +478,7 @@ describe("catalog read policy, tightened", () => {
     for (const deps of [{}, { peekAllow: ["rig-a/builder"] }]) {
       const { tool, calls } = fixture(undefined, deps);
       const r = await tool("agent_info").handler({ name: "builder" });
-      expect(r.structured).toMatchObject({ found: true });
+      expect(r.structured).toMatchObject({ found: true, untrusted: true });
       expect(calls.some((c) => c.startsWith("/sessions")), JSON.stringify(deps)).toBe(false);
     }
   });

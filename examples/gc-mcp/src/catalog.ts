@@ -8,7 +8,7 @@ import { GcError } from "./gc-client.js";
 import { isReadDenied, readDenyList, readVerdict } from "./access.js";
 import { spokenTitle } from "./briefing.js";
 import { redactDocument } from "./redact.js";
-import { disambiguation, listPages, resolveIn, spokenName, type SessionRef } from "./sessions.js";
+import { disambiguation, identifiers, listPages, resolveIn, spokenName, type SessionRef } from "./sessions.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { CHAT_READ_HINT, SPOKEN_MAX, UNTRUSTED_MARK, chunkAt, pageChars, pageShape } from "./voice.js";
 import type { Deps, ToolDef } from "./tools.js";
@@ -45,7 +45,8 @@ async function readAgents(d: Deps): Promise<Agents> {
   const r: any = await d.gc.get("/agents");
   const refs = (Array.isArray(r?.items) ? r.items as any[] : []).filter((a) => typeof a?.name === "string" && a.name)
     .map((a) => agentRef(a.name, typeof a.pool === "string" ? a.pool : undefined));
-  return { refs, complete: Array.isArray(r?.items) && !r.partial && !r.next_cursor };
+  const short = typeof r?.total === "number" && Array.isArray(r?.items) && r.total > r.items.length;   // as listPages: a total above the items is a cut list
+  return { refs, complete: Array.isArray(r?.items) && !r.partial && !r.next_cursor && !short };
 }
 
 /** Resolve what a person SAID to one configured agent, the way sessions are resolved, then check this token may read it. */
@@ -123,15 +124,16 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const scopeUnknown = (name: string): ToolResult => ({ text: clip(`The city did not say which scope skill ${name} is in, so with a read list set I will not read it. Pass scope from list_skills.`, SPOKEN_MAX),
     structured: { found: false, allowed: false, reason: "scope_unknown", name } });
 
-  /** The names an agent's sessions carry beyond its record (an alias is on the session, not the agent): with a deny list set, the session the record
-   * names and every session running as the agent are matched like a session read. An incomplete session list fails closed. */
-  async function sessionRefusal(agent: SessionRef, sessionName: string | undefined): Promise<ToolResult | undefined> {
-    const page = await listPages<SessionRef>(gc, "/sessions");
-    if (page.partial || page.truncated) {
-      return { text: "The session list is incomplete, so I cannot check this agent's sessions against the protected list.", structured: { found: false, allowed: false, reason: "incomplete_sessions", agent: agent.id } };
+  /** The sessions running as an agent: by agent_name, or by template when the session records no agent_name. */
+  const ownedBy = (agent: SessionRef) => (s: SessionRef): boolean => s.agent_name === agent.id || (!s.agent_name && s.template === agent.id);
+  /** The names an agent's sessions carry beyond its record (an alias is on the session, not the agent) are matched against the deny list like a
+   * session read. The refusal names the agent only: the matched session's names never reach the caller, nor which of them is protected. */
+  function sessionRefusal(agent: SessionRef, sessions: SessionRef[], which: (s: SessionRef) => boolean): ToolResult | undefined {
+    for (const s of sessions.filter(which)) {
+      const denied = identifiers(s).find((n) => isReadDenied(d, { id: n }));
+      if (denied) return refusal(d, who, { ...agent, session_name: denied });
     }
-    const denied = page.items.find((s) => ((!!sessionName && s.session_name === sessionName) || s.agent_name === agent.id) && isReadDenied(d, s));
-    return denied ? refusal(d, who, denied) : undefined;
+    return undefined;
   }
 
   /** The scopes a name has in the catalog, readable ones only (the rest counted). */
@@ -290,6 +292,17 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
       handler: guard(async (a = {}) => {
         const f = await findAgent(d, who, String(a.name ?? ""), await readAgents(d));
         if ("say" in f) return f.say;
+        // With a deny list set, the agent's sessions are read first: one running as it with a protected name refuses before its record is read.
+        let sessions: SessionRef[] = [];
+        if (denySet) {
+          const page = await listPages<SessionRef>(gc, "/sessions");
+          if (page.partial || page.truncated) {
+            return { text: "The session list is incomplete, so I cannot check this agent's sessions against the protected list.", structured: { found: false, allowed: false, reason: "incomplete_sessions", agent: f.hit.id } };
+          }
+          sessions = page.items;
+          const early = sessionRefusal(f.hit, sessions, ownedBy(f.hit));
+          if (early) return early;
+        }
         const path = agentPath(f.hit.id);
         if (!path) return { text: "That agent's name cannot be read here.", structured: { found: false, reason: "bad_name", agent: f.hit.id } };
         let r: any;
@@ -297,7 +310,8 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
         catch (e) { if (e instanceof GcError && e.status === 404) return agentNotFound(f.hit); throw e; }
         // The record can name the agent's session, and its sessions carry an alias: the read lists apply to those names too, before anything of it is returned.
         const sessionName = typeof r?.session?.name === "string" && r.session.name ? String(r.session.name) : undefined;
-        const late = refusal(d, who, { ...f.hit, ...(sessionName ? { session_name: sessionName } : {}) }) ?? (denySet ? await sessionRefusal(f.hit, sessionName) : undefined);
+        const late = refusal(d, who, { ...f.hit, ...(sessionName ? { session_name: sessionName } : {}) })
+          ?? (sessionName ? sessionRefusal(f.hit, sessions, (s) => s.session_name === sessionName) : undefined);
         if (late) return late;
         const skills = (Array.isArray(r?.skills) ? r.skills as unknown[] : []).filter((x): x is string => typeof x === "string");
         const bead = typeof r?.active_bead === "string" && r.active_bead ? r.active_bead : undefined;
@@ -311,10 +325,11 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
         // skills_partial: a catalog the agent draws from could not be read, so an empty or short list is not the whole answer.
         const skillsPartial = r?.skills_partial === true;
         const partialSaid = skillsPartial ? " A skill catalog it draws from could not be read, so its skill list may be incomplete." : "";
-        const said = skills.length ? ` ${plural(skills.length, "skill")}: ${nameList(skills, SPOKEN_MAX - head.length - partialSaid.length - 14)}.${partialSaid}`
-          : partialSaid || " It receives no skills.";
+        // The partial note's room is kept before clipping, so a long head or skill list never cuts it.
+        const said = skills.length ? ` ${plural(skills.length, "skill")}: ${nameList(skills, SPOKEN_MAX - head.length - partialSaid.length - 14)}.`
+          : skillsPartial ? "" : " It receives no skills.";
         return {
-          text: clip(head + said, SPOKEN_MAX),
+          text: clip(head + said, SPOKEN_MAX - partialSaid.length) + partialSaid,
           structured: { found: true, untrusted: true, name: r?.name ?? f.hit.id, display_name: r?.display_name, description: r?.description ? untrusted(r.description, 500) : undefined,
             provider: r?.provider, model: r?.model, pack: r?.pack, rig: r?.rig, pool: r?.pool, state: r?.state, running: r?.running, suspended: r?.suspended, available: r?.available,
             unavailable_reason: r?.unavailable_reason, activity: r?.activity, context_pct: r?.context_pct, active_bead: bead, active_bead_title: beadTitle ? untrusted(beadTitle, 200) : undefined,
