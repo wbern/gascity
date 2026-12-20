@@ -17,7 +17,7 @@ import { SendMarkers } from "./reply-state.js";
 import { SendJournal } from "./send-journal.js";
 import { ReplyStateError } from "./private-json.js";
 import { QUESTION_DISMISS, QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQuestion, optionNamed, readPending, spokenOptions, type Pending } from "./pending.js";
-import { MAX_TITLE, SPAWN_PER_WINDOW, SPAWN_POLL_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, SPAWN_WINDOW_MS, readOutcome, validAlias, validTemplate, validateTemplates, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
+import { MAX_TITLE, SPAWN_POLL_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, readOutcome, validAlias, validTemplate, validateTemplates, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
 import type { SpawnAttempt } from "./send-journal.js";
 import type { Clock } from "./tools.js";
 export { SendMarkers } from "./reply-state.js";
@@ -193,7 +193,6 @@ export interface WriteConfig {
   provenance?: boolean;       // default FALSE (GC_MCP_PROVENANCE): true prefixes session messages, mail bodies and bead descriptions with PROVENANCE_FORMAT
   domainWrites?: boolean;     // default TRUE (GC_MCP_DOMAIN_WRITES): false hides and refuses mail_send, mail_reply, mail_mark_read, bead_create, bead_sling
   spawnTemplates?: string[];  // GC_MCP_SPAWN_TEMPLATES: exact agent templates spawn_session may start; empty or unset = the tool is not listed and refuses
-  spawnPerWindow?: number;    // GC_MCP_SPAWN_PER_10_MINUTES: spawns per principal per 10 minutes, default 3, on top of the write buckets
   confirm?: (ctx: ConfirmCtx) => Promise<Confirmation>;
 }
 export interface WriteCtx { client: string; principal?: string; fam?: string; scopes: string[]; grant?: string }   // grant: client id + token family, always set over HTTP (MCP tasks belong to it)
@@ -229,7 +228,6 @@ export class WriteGate {
   readonly markers: SendMarkers;
   private journal?: SendJournal;
   private spawnLog: SendJournal;          // the journal, or a memory-only one when no journal file is set: a spawn's key is always kept
-  private spawnLimiter: RateLimiter;      // per principal, on top of the write buckets
   private spawnTemplates: string[];
   constructor(private gc: GcClient, private cfg: WriteConfig, private audit: (e: AuditEvent) => void, private nowMs: () => number = Date.now, markers?: SendMarkers) {
     this.deny = validatePatterns(cfg.deny ?? DEFAULT_WRITE_DENY, "write deny list");
@@ -241,7 +239,6 @@ export class WriteGate {
     this.journal = cfg.journalFile ? new SendJournal(cfg.journalFile, nowMs) : undefined;
     this.spawnLog = this.journal ?? new SendJournal(undefined, nowMs);
     this.spawnTemplates = validateTemplates(cfg.spawnTemplates ?? [], "spawn templates");
-    this.spawnLimiter = new RateLimiter(cfg.spawnPerWindow ?? SPAWN_PER_WINDOW, SPAWN_WINDOW_MS, nowMs);
   }
 
   /** Writes are on: enabled by config and the WRITES_DISABLED kill switch is absent. Reads are never affected by it. */
@@ -501,30 +498,34 @@ export class WriteGate {
     if (!readable.ok) return refuse(readable.reason, readable.reason === "denied_session" ? `${name} is on the protected list, so I will not start it.` : `${name} is not on the list of agents I may read, so I will not start it.`);
     const perm = this.permits(ref);
     if (!perm.ok) return refuse(perm.reason, perm.reason === "denied_session" ? `${name} is on the do-not-write list, so nothing was started.` : `${name} is not on the write allow list, so nothing was started.`);
-    // 4. a configured agent or pool of that name (GET /agents), in a city that is not suspended (GET /status)
+    // 4. a configured agent or pool of that name (GET /agents)
     try {
       if (!(await new Directory(this.gc).isTemplate(template))) return refuse("unknown_template", `${name} is not a configured agent or pool in this city, so nothing was started.`);
-      if ((await this.gc.get<{ suspended?: unknown }>("/status"))?.suspended === true) return refuse("city_suspended", "The city is suspended, so nothing was started. Resume it first.");
     } catch (e) {
       if (e instanceof DirectoryIncomplete) return refuse("agents_incomplete", "The agent list is incomplete, so I cannot check that template. Nothing was started.");
       return refuse(`lookup_failed:${e instanceof GcError ? e.status : "error"}`, "Gas City could not be reached to check that template, so nothing was started.");
     }
+    // A suspended city is not a security reason, so it never refuses: the session is started and the answer says why it will not work yet.
+    // Security conditions refuse; everything else succeeds with an FYI (William, 2026-12-20). A failed read only marks the state unknown.
+    let suspended: boolean | undefined;
+    try { suspended = (await this.gc.get<{ suspended?: unknown }>("/status"))?.suspended === true; } catch { suspended = undefined; }
+    const withCityState = (r: WriteResult): WriteResult => {
+      if (r.structured.sent !== true || suspended === false) return r;
+      if (suspended === undefined) return { text: r.text, structured: { ...r.structured, city_suspended_unknown: true } };
+      return { text: `${r.text} FYI the city is suspended, so ${name} will not start working until you resume it.`, structured: { ...r.structured, city_suspended: true } };
+    };
     // 5. the same request again within the replay window (clients retry): re-check it, or re-send it under its journaled key if its response was lost
     const grant = this.grant(ctx);
     const rkey = crypto.createHash("sha256").update([grant, "spawn", template, alias ?? "", title ?? "", a.message === undefined ? "" : message].join("\u0000")).digest("hex");
     const inflight = this.sessionPending.get(rkey);
-    if (inflight) { const r = await inflight; return { text: r.text, structured: { ...r.structured, replayed: true } }; }
+    if (inflight) { const r = await inflight; return withCityState({ text: r.text, structured: { ...r.structured, replayed: true } }); }
     const attempt = (async (): Promise<WriteResult> => {
       const earlier = this.spawnLog.spawnRetry(grant, rkey, this.nowMs() - (this.cfg.replayWindowMs ?? REPLAY_WINDOW_MS));
       if (earlier) return earlier.outcome === "accepted" ? this.followSpawn(ctx, earlier, o, log, true) : this.postSpawn(ctx, earlier, body, o, log, true);
-      // 6. rate limits (the spawn bucket and the write buckets: all or none) and 7. the second-factor hook, in send_to_session's order
+      // 6. the write buckets, the same ones send_to_session spends (no stricter spawn bucket), and 7. the second-factor hook, in send_to_session's order
       const rate = (): WriteResult | undefined => {
-        const key = `client:${ctx.principal ?? ctx.client}`;
-        if (this.spawnLimiter.blocked(key)) return refuse("rate_limited", "Too many sessions started in the last ten minutes. Try again later.", { limit: "spawn" });
         const full = this.spend(ctx);
-        if (full) return refuse("rate_limited", "Too many actions in the last minute. Try again shortly.", { limit: full });
-        this.spawnLimiter.hit(key);
-        return undefined;
+        return full ? refuse("rate_limited", "Too many actions in the last minute. Try again shortly.", { limit: full }) : undefined;
       };
       if (!this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
       let c: Confirmation;
@@ -539,7 +540,7 @@ export class WriteGate {
       return this.postSpawn(ctx, this.spawnLog.spawnByDigest(grant, digest)!, body, o, log, false, c.onSent);
     })();
     this.sessionPending.set(rkey, attempt);
-    try { return await attempt; } finally { this.sessionPending.delete(rkey); }
+    try { return withCityState(await attempt); } finally { this.sessionPending.delete(rkey); }
   }
 
   /** POSTs the create under the spawn's own key. A 4xx proves nothing was started (the intent is dropped); anything else may have been accepted, so the key is kept for a retry. */

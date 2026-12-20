@@ -7,7 +7,7 @@ import { GcClient } from "./gc-client.js";
 import { createApp, listen } from "./app.js";
 import { validateChatgptRedirects, type ChatgptClientSpec } from "./oauth.js";
 import { DEFAULT_WRITE_DENY, validatePatterns, type WriteConfig } from "./writes.js";
-import { SPAWN_PER_WINDOW, validateTemplates } from "./spawn.js";
+import { validateTemplates } from "./spawn.js";
 import { validateExtraRedirects } from "./dcr.js";
 import { resolveCity } from "./city.js";
 import { resolveNetwork, resolveMcpPath, resolveIssuerPath, resolvePort } from "./netconfig.js";
@@ -86,12 +86,12 @@ if (process.env.GC_MCP_WRITES_ENABLED === "1") {
     const domainWrites = flag("GC_MCP_DOMAIN_WRITES", true);
     const perMinute = count("GC_MCP_WRITE_PER_MINUTE"), globalPerMinute = count("GC_MCP_WRITE_GLOBAL_PER_MINUTE");
     if (perMinute && globalPerMinute && globalPerMinute < perMinute) throw new Error("GC_MCP_WRITE_GLOBAL_PER_MINUTE must be at least GC_MCP_WRITE_PER_MINUTE");
-    // spawn_session (gcw-lfhh4): exact agent templates it may start; unset or empty = not listed. GC_MCP_SPAWN_PER_10_MINUTES: per principal, default 3.
-    const spawnTemplates = validateTemplates(csv(process.env.GC_MCP_SPAWN_TEMPLATES) ?? [], "GC_MCP_SPAWN_TEMPLATES"), spawnPerWindow = count("GC_MCP_SPAWN_PER_10_MINUTES");
-    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites, perMinute, globalPerMinute, provenance: flag("GC_MCP_PROVENANCE", false), spawnTemplates, spawnPerWindow };
+    // spawn_session (gcw-lfhh4): exact agent templates it may start; unset or empty = not listed. Spawns spend the same write buckets as send_to_session.
+    const spawnTemplates = validateTemplates(csv(process.env.GC_MCP_SPAWN_TEMPLATES) ?? [], "GC_MCP_SPAWN_TEMPLATES");
+    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites, perMinute, globalPerMinute, provenance: flag("GC_MCP_PROVENANCE", false), spawnTemplates };
   } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
   console.error(`gc-mcp: WRITES ENABLED (send_to_session, respond_to_session${writes.domainWrites ? ", mail_send, mail_reply, mail_mark_read, bead_create, bead_sling" : "; mail and bead writes OFF (GC_MCP_DOMAIN_WRITES=0)"}; scope gc:write; provenance label ${writes.provenance ? "ON" : "off"}). Kill switch: ${path.join(stateDir, "WRITES_DISABLED")}`);
-  if (writes.spawnTemplates?.length) console.error(`gc-mcp: spawn_session ON for ${writes.spawnTemplates.length} template(s), ${writes.spawnPerWindow ?? SPAWN_PER_WINDOW} per 10 minutes per client`);
+  if (writes.spawnTemplates?.length) console.error(`gc-mcp: spawn_session ON for ${writes.spawnTemplates.length} template(s), on the write rate limit`);
 }
 
 // Spoken-TOTP step-up: OFF unless GC_MCP_STEPUP_TOTP=1 (needs writes on and GC_MCP_TOTP_SECRET_FILE, a 0600 base32 file). With it on, every

@@ -265,7 +265,6 @@ mail send/reply, sling), so Claude and ChatGPT may ask the person before calling
 | `GC_MCP_WRITE_PER_MINUTE` | `20` | writes a minute for EACH OAuth client (by client id), 1 to 1000 |
 | `GC_MCP_WRITE_GLOBAL_PER_MINUTE` | `20` (or the per-client value if higher) | outer cap across all clients together, 1 to 1000, at least the per-client value |
 | `GC_MCP_SPAWN_TEMPLATES` | none | comma list of EXACT qualified agent template names `spawn_session` may start (no patterns). Unset or empty: the tool is not listed and tools/list is unchanged. Each call also needs the template configured in `GET /agents` (an agent or a pool, never a pool instance) and the session it would start to pass the read and write lists |
-| `GC_MCP_SPAWN_PER_10_MINUTES` | `3` | spawns per OAuth client per 10 minutes, 1 to 1000, on top of the write buckets (a refusal says `limit: spawn`) |
 | `GC_MCP_PROVENANCE` | `0` | `1` starts session messages, mail bodies and bead descriptions with `[via gc-mcp · <client name> · <client tag>]` (the tag is the audit's 8-hex OAuth client tag; the name is unverified). Only `0` or `1` |
 
 How the lists apply to mail and beads: the recipient is resolved the way the supervisor resolves it, and every name it can reach is tested.

@@ -3,8 +3,6 @@
 import { z } from "zod";
 import type { components } from "./api-types.js";
 
-export const SPAWN_PER_WINDOW = 3;            // spawns per principal per window (GC_MCP_SPAWN_PER_10_MINUTES): each one costs a provider process
-export const SPAWN_WINDOW_MS = 600_000;
 export const SPAWN_WAIT_MS = 12_000;          // the bounded outcome read; with the checks before it a call stays within ~15 s
 export const SPAWN_POLL_MS = 1_000;
 export const SPAWN_TRACK_MS = 3_600_000;      // how long a spawn's request stays re-checkable with spawn_session{request_id}

@@ -11,7 +11,7 @@ import { SendJournal } from "../src/send-journal.js";
 import { buildTools, type Deps } from "../src/tools.js";
 import { StepUp } from "../src/stepup.js";
 import { clientTag } from "../src/audit.js";
-import { SPAWN_PER_WINDOW, SPAWN_WAIT_MS, SPAWN_WINDOW_MS } from "../src/spawn.js";
+import { SPAWN_WAIT_MS } from "../src/spawn.js";
 import { WRITE_SCOPE, WriteGate, type WriteConfig } from "../src/writes.js";
 import * as F from "./fixtures/index.js";
 
@@ -34,7 +34,7 @@ const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-spawn
 afterAll(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
 type Outcome = "created" | "failed" | "unknown" | "pending";
-interface Opts { cfg?: Partial<WriteConfig>; deps?: Partial<Deps>; outcome?: Outcome; readyAfterMs?: number; loseFirstResponse?: boolean; postRefusal?: number; suspended?: boolean; journalFile?: string; markers?: SendMarkers }
+interface Opts { cfg?: Partial<WriteConfig>; deps?: Partial<Deps>; outcome?: Outcome; readyAfterMs?: number; loseFirstResponse?: boolean; postRefusal?: number; suspended?: boolean; statusFails?: boolean; journalFile?: string; markers?: SendMarkers }
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
 
 /** A supervisor that creates at most one session per Idempotency-Key (a retry gets the original 202, replayed:true) and answers the request outcome. */
@@ -64,7 +64,7 @@ function fixture(o: Opts = {}) {
       return json({ status: "accepted", request_id: c.requestId, event_cursor: "41", idempotency_key: key, ...(replayed ? { replayed: true } : {}) }, 202);
     }
     if (p.endsWith("/agents")) return json(AGENTS);
-    if (p.endsWith("/status")) return json({ ...F.status, suspended: !!o.suspended });
+    if (p.endsWith("/status")) return o.statusFails ? json({ status: 500, detail: "boom" }, 500) : json({ ...F.status, suspended: !!o.suspended });
     const req = /\/request\/([^/]+)$/.exec(p);
     if (req) {
       const c = created.find((x) => x.requestId === decodeURIComponent(req[1]));
@@ -295,8 +295,8 @@ describe("spawn_session: refusals before anything is sent", () => {
     const r = await f.spawn({ template: "lab/helper" });
     expect(r.structured).toMatchObject({ sent: false, reason: "not_unlocked" });
     refusedQuietly(f);
-    // The hook goes first, so locked attempts never use up the spawn bucket.
-    for (let i = 0; i <= SPAWN_PER_WINDOW; i++) expect((await f.spawn({ template: "lab/helper", alias: `a${i}` })).structured.reason).toBe("not_unlocked");
+    // The hook goes first, so locked attempts never use up the write bucket.
+    for (let i = 0; i <= 20; i++) expect((await f.spawn({ template: "lab/helper", alias: `a${i}` })).structured.reason).toBe("not_unlocked");
   });
 
   it("the confirm hook: refused, or it fails", async () => {
@@ -312,23 +312,14 @@ describe("spawn_session: refusals before anything is sent", () => {
     expect(seen).toEqual([{ client: WHO.client, principal: WHO.principal, session: "lab/helper", kind: "spawn", length: 5 }]);
   });
 
-  it("rate: the fourth spawn within ten minutes is refused, from its own bucket; later it works again", async () => {
-    const f = fixture();
-    for (let i = 0; i < SPAWN_PER_WINDOW; i++) expect((await f.spawn({ template: "lab/helper", alias: `a${i}` })).structured.state).toBe("created");
-    const fourth = await f.spawn({ template: "lab/helper", alias: "a9" });
-    expect(fourth.structured).toMatchObject({ sent: false, reason: "rate_limited", limit: "spawn" });
-    expect(f.posts).toHaveLength(SPAWN_PER_WINDOW);
-    expect(SPAWN_PER_WINDOW).toBe(3);
-    // Other writes are not blocked by the spawn bucket.
+  it("rate: spawn_session shares send_to_session's write bucket, with no stricter bucket of its own (William, 2026-12-20)", async () => {
+    const f = fixture({ cfg: { perMinute: 5, globalPerMinute: 5 } });
+    for (let i = 0; i < 4; i++) expect((await f.spawn({ template: "lab/helper", alias: `a${i}` })).structured.state).toBe("created");
+    // Four spawns and one send spend the five writes; the next write of either kind is refused by the same bucket.
     expect((await f.gate.submit(WHO, "old", "status?")).structured.sent).toBe(true);
-    f.clock.t = T0 + SPAWN_WINDOW_MS + 1;
-    expect((await f.spawn({ template: "lab/helper", alias: "a10" })).structured.state).toBe("created");
-  });
-
-  it("rate: the bucket size is configurable", async () => {
-    const f = fixture({ cfg: { spawnPerWindow: 1 } });
-    await f.spawn({ template: "lab/helper", alias: "a1" });
-    expect((await f.spawn({ template: "lab/helper", alias: "a2" })).structured).toMatchObject({ reason: "rate_limited", limit: "spawn" });
+    expect((await f.spawn({ template: "lab/helper", alias: "a9" })).structured).toMatchObject({ sent: false, reason: "rate_limited" });
+    expect((await f.gate.submit(WHO, "old", "again?")).structured).toMatchObject({ sent: false, reason: "rate_limited" });
+    expect(f.posts.filter((x) => x.path.endsWith("/sessions"))).toHaveLength(4);
   });
 
   it("the read policy: a template whose sessions this server may not read is never spawned", async () => {
@@ -361,12 +352,27 @@ describe("spawn_session: refusals before anything is sent", () => {
     expect(f.posts).toHaveLength(0);
   });
 
-  it("a suspended city: refused with its state", async () => {
+  it("a suspended city is not a security reason: the session is started, then an FYI says it will not work until resumed", async () => {
     const f = fixture({ suspended: true });
-    const r = await f.spawn({ template: "lab/helper" });
-    expect(r.structured).toMatchObject({ sent: false, reason: "city_suspended" });
-    expect(r.text).toMatch(/suspended/);
-    refusedQuietly(f);
+    const r = await f.spawn({ template: "lab/helper", alias: "builder" });
+    expect(r.structured).toMatchObject({ sent: true, state: "created", city_suspended: true });
+    expect(r.text).toMatch(/FYI.*suspended.*resume/i);
+    expect(f.posts).toHaveLength(1);
+  });
+
+  it("a city that is not suspended gets no FYI and no city_suspended flag", async () => {
+    const r = await fixture().spawn({ template: "lab/helper", alias: "builder" });
+    expect(r.structured.state).toBe("created");
+    expect(r.structured).not.toHaveProperty("city_suspended");
+    expect(r.text).not.toMatch(/FYI/);
+  });
+
+  it("the suspended check is informational: when /status cannot be read the session is still started, and the answer says the state is unknown", async () => {
+    const f = fixture({ statusFails: true });
+    const r = await f.spawn({ template: "lab/helper", alias: "builder" });
+    expect(r.structured).toMatchObject({ sent: true, state: "created", city_suspended_unknown: true });
+    expect(r.structured).not.toHaveProperty("city_suspended");
+    expect(f.posts).toHaveLength(1);
   });
 
   it("WRITES_DISABLED appearing while the confirm hook runs: nothing is POSTed", async () => {
