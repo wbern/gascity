@@ -258,7 +258,8 @@ rollback; those verbs are a gap (below) and install/rollback stay with infra.
 - **Ingress gap (security)**: `serviceRequestAllowed`
   (`internal/api/handler_services.go`) returns not-found for non-loopback
   callers and demands an `X-GC-Request` header on mutating methods unless the
-  service sets `publish_mode = "direct"`. MCP and OAuth are POST-heavy and
+  service sets `publish_mode = "direct"`; a request carrying `X-GC-Request`
+  also bypasses the loopback check. MCP and OAuth are POST-heavy and
   remote, so a remote gc-mcp behind `/svc/<name>` needs either
   `publish_mode = "direct"` (the supervisor listener becomes part of the
   public path, with its guards relaxed for that service) or a separate edge
@@ -321,8 +322,9 @@ add a one-line "not to be confused with" note pointing each at the other.
    add a unix-socket listen mode to gc-mcp and the issuer-prefix wiring.
    Cutover per host: stop the systemd/launchd unit, enable the service, run
    the same smoke the deploy script runs.
-4. **Retire**: `gas-city-infra` drops the start/stop verbs; `deploy/` becomes
-   the unsupervised fallback. Remove the env fallback only after every host
+4. **Retire**: only if `gc service` gains start/stop verbs (ratifier decision
+   7), `gas-city-infra` drops its start/stop verbs; otherwise infra keeps
+   them. Either way `deploy/` becomes the unsupervised fallback. Remove the env fallback only after every host
    reports "source: file" in its effective-config view.
 
 Rollback at each step is the previous step's launcher; steps 1 and 2 are
