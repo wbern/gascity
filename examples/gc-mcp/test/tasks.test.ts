@@ -1,7 +1,7 @@
 // MCP Tasks (gcw-1j6ex): a client that declares io.modelcontextprotocol/tasks in its per-request _meta (claude.ai on 2026-07-28) gets a
 // task from send_to_session and from a wait_for_reply that would block, then follows it with tasks/get until the agent's turn ends.
 // Every other client gets exactly the old answers. Through the real app: OAuth, the write gate and step-up all still apply.
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,11 +17,19 @@ const SECRET = Buffer.from("0123456789abcdefghij");
 
 const booted: Booted[] = [];
 const dirs: string[] = [];
-afterEach(() => { booted.splice(0).forEach((b) => b.close()); dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })); });
+afterEach(() => { vi.restoreAllMocks(); booted.splice(0).forEach((b) => b.close()); dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })); });
 
-/** A supervisor with one session whose turn runs until end() is called; the final message lands then. */
-function agent() {
+/**
+ * A supervisor with one session whose turn runs until end() is called; the final message lands then. lookupCostMs charges
+ * each session lookup that much wall time while the turn runs after the send, like a loaded runner or supervisor. It moves
+ * Date.now forward instead of sleeping, so no real time passes and no runner stall can change the outcome.
+ */
+function agent(o: { lookupCostMs?: number } = {}) {
   const s = { ended: false, endedAt: 0, posts: [] as { path: string; body: unknown }[] };
+  const realNow = Date.now.bind(Date);
+  let charged = 0;
+  if (o.lookupCostMs) vi.spyOn(Date, "now").mockImplementation(() => realNow() + charged);
+  const slow = () => { if (o.lookupCostMs && s.posts.length && !s.ended) charged += o.lookupCostMs; };
   const turns = () => [
     { role: "assistant", text: "an older answer", timestamp: new Date(Date.now() - 600_000).toISOString() },
     ...(s.posts.length ? [{ role: "assistant", text: INTERIM, timestamp: new Date(Date.now() - 100).toISOString() }] : []),
@@ -30,13 +38,17 @@ function agent() {
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     const p = new URL(url).pathname;
     if (init?.method === "POST") { s.posts.push({ path: p, body: init.body ? JSON.parse(String(init.body)) : undefined }); return Response.json({ request_id: `req-${s.posts.length}`, status: "accepted", id: "s1" }, { status: 202 }); }
-    if (p.endsWith("/sessions")) return Response.json({ total: 1, items: [{ id: "s1", alias: "helper", template: "helper", state: "active", running: true }] });
+    if (p.endsWith("/sessions")) { slow(); return Response.json({ total: 1, items: [{ id: "s1", alias: "helper", template: "helper", state: "active", running: true }] }); }
     if (p.endsWith("/transcript")) return Response.json({ id: "s1", format: "conversation", turns: turns() });
     if (/\/session\/s1$/.test(p)) return Response.json({ id: "s1", alias: "helper", state: "active", running: true, ...(s.ended ? { turn: { state: "ended" }, activity: "idle", last_active: new Date(s.endedAt).toISOString() } : { turn: { state: "running" }, activity: "working", last_active: new Date().toISOString() }) });
     return Response.json({});
   }) as unknown as typeof fetch;
   const end = () => { s.ended = true; s.endedAt = Date.now() + 1; };
-  return { s, end, deps: () => ({ gc: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl }), mailAgent: "human", now: () => new Date() }) };
+  // The wait's own clock advances only when it sleeps, so its bounded deadline (one second per tasks/get) never depends on runner
+  // speed. Send markers and transcript timestamps stay on real time.
+  let waited = Date.now();
+  const clock = { now: () => waited, sleep: async (ms: number) => { waited += ms; } };
+  return { s, end, clock, deps: () => ({ gc: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl }), mailAgent: "human", now: () => new Date(), clock }) };
 }
 
 async function start(a: ReturnType<typeof agent>, over: Record<string, unknown> = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-tasks-"))) {
@@ -64,9 +76,9 @@ describe("a client that declares the tasks extension", () => {
     const b = await start(a);
     const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
     try {
-      const t0 = Date.now();
+      const t0 = a.clock.now();
       const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
-      expect(Date.now() - t0).toBeLessThan(2_000);                       // accept, then work: no blocking wait in the first answer
+      expect(a.clock.now() - t0).toBeLessThan(2_000);                    // accept, then work: no blocking wait in the first answer
       expect(out.kind).toBe("task");
       if (out.kind !== "task") return;
       expect(out.task.pollIntervalMs).toBeGreaterThan(0);
@@ -86,6 +98,23 @@ describe("a client that declares the tasks extension", () => {
     } finally { await client.close(); }
   });
 
+  it("tasks/get keeps wait_for_reply's words when the probe's session lookup costs more than its one second of wall time (gcw-9z7ps)", async () => {
+    const a = agent({ lookupCostMs: 1_100 });
+    const b = await start(a);
+    const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    try {
+      const out = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      expect(out.kind).toBe("task");
+      if (out.kind !== "task") return;
+      const working = await tasks.get(out.task.taskId);
+      expect(working.status).toBe("working");
+      expect(working.statusMessage).toMatch(/still working|reply from helper yet/i);
+      a.end();
+      const done = await tasks.get(out.task.taskId);
+      expect(done.status).toBe("completed");
+    } finally { await client.close(); }
+  });
+
   it("wait_for_reply that would block answers with a task instead; one that already has the final answer answers directly", async () => {
     const a = agent();
     const b = await start(a);
@@ -96,9 +125,9 @@ describe("a client that declares the tasks extension", () => {
     await legacy.client.close();
     const { client, tasks } = await connect(b, tok);
     try {
-      const t0 = Date.now();
+      const t0 = a.clock.now();
       const out = await tasks.callTool({ name: "wait_for_reply", arguments: { handle, max_seconds: 15 } });
-      expect(Date.now() - t0).toBeLessThan(5_000);
+      expect(a.clock.now() - t0).toBeLessThan(5_000);                    // one short look, never the 15 s wait
       expect(out.kind).toBe("task");
       if (out.kind !== "task") return;
       a.end();
