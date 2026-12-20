@@ -164,20 +164,67 @@ func TestScanTurnsAntigravityTurns(t *testing.T) {
 			},
 		},
 		{
-			name: "model output with no turn open opens a self-started turn",
+			name: "model steps with no turn open start nothing",
 			lines: []string{
 				agyUser(0, "2026-12-20T10:00:00Z"),
 				agyReply(1, "2026-12-20T10:00:05Z"),
 				agyToolResult(2, "2026-12-20T10:01:00Z"),
+				agyReply(3, "2026-12-20T10:01:01Z"),
+			},
+			want: func(t *testing.T) TurnScan {
+				return TurnScan{Recent: []ScannedTurn{{
+					ID: "0", StartedAt: turnTime(t, "2026-12-20T10:00:00Z"),
+					EndedAt: turnTime(t, "2026-12-20T10:00:05Z"), Status: TurnStatusCompleted,
+				}}}
+			},
+		},
+		{
+			name: "steps trailing a cancel start nothing",
+			lines: []string{
+				agyUser(0, "2026-12-20T10:00:00Z"),
+				agyToolUse(1, "2026-12-20T10:00:02Z"),
+				agyCanceled(2, "2026-12-20T10:00:03Z"),
+				agyToolResult(3, "2026-12-20T10:00:04Z"),
+				agyStep(4, "SYSTEM_SDK", "EPHEMERAL_MESSAGE", "DONE", "2026-12-20T10:00:05Z", ""),
+			},
+			want: func(t *testing.T) TurnScan {
+				return TurnScan{Recent: []ScannedTurn{{
+					ID: "0", StartedAt: turnTime(t, "2026-12-20T10:00:00Z"),
+					EndedAt: turnTime(t, "2026-12-20T10:00:03Z"), Status: TurnStatusCancelled,
+				}}}
+			},
+		},
+		{
+			name: "bookkeeping, checkpoint and retried provider errors bear on no turn",
+			lines: []string{
+				agyStep(0, "SYSTEM_SDK", "EPHEMERAL_MESSAGE", "DONE", "2026-12-20T09:59:00Z", ""),
+				agyStep(1, "SYSTEM", "CHECKPOINT", "DONE", "2026-12-20T09:59:30Z", ""),
+				agyUser(2, "2026-12-20T10:00:00Z"),
+				agyStep(3, "SYSTEM", "ERROR_MESSAGE", "DONE", "2026-12-20T10:00:01Z", `"content":"API error (attempt 1): HTTP 503"`),
+				agyToolUse(4, "2026-12-20T10:00:04Z"),
+				agyStep(5, "SYSTEM_SDK", "EPHEMERAL_MESSAGE", "DONE", "2026-12-20T10:00:05Z", ""),
+			},
+			want: func(t *testing.T) TurnScan {
+				return TurnScan{Open: true, Current: ScannedTurn{ID: "2", StartedAt: turnTime(t, "2026-12-20T10:00:00Z")}}
+			},
+		},
+		{
+			name: "a turn's id is its opening step_index, whatever the order or repeats",
+			lines: []string{
+				agyUser(7, "2026-12-20T10:00:00Z"),
+				agyReply(3, "2026-12-20T10:00:05Z"),
+				agyUser(7, "2026-12-20T10:01:00Z"),
+				agyReply(8, "2026-12-20T10:01:05Z"),
+				agyUser(2, "2026-12-20T10:02:00Z"),
 			},
 			want: func(t *testing.T) TurnScan {
 				return TurnScan{
 					Open:    true,
-					Current: ScannedTurn{ID: "2", StartedAt: turnTime(t, "2026-12-20T10:01:00Z")},
-					Recent: []ScannedTurn{{
-						ID: "0", StartedAt: turnTime(t, "2026-12-20T10:00:00Z"),
-						EndedAt: turnTime(t, "2026-12-20T10:00:05Z"), Status: TurnStatusCompleted,
-					}},
+					Current: ScannedTurn{ID: "2", StartedAt: turnTime(t, "2026-12-20T10:02:00Z")},
+					Recent: []ScannedTurn{
+						{ID: "7", StartedAt: turnTime(t, "2026-12-20T10:01:00Z"), EndedAt: turnTime(t, "2026-12-20T10:01:05Z"), Status: TurnStatusCompleted},
+						{ID: "7", StartedAt: turnTime(t, "2026-12-20T10:00:00Z"), EndedAt: turnTime(t, "2026-12-20T10:00:05Z"), Status: TurnStatusCompleted},
+					},
 				}
 			},
 		},

@@ -121,7 +121,7 @@ func (a SessionLogAdapter) TailMetaForProvider(provider, path string) (*sessionl
 	if sessionlog.ProviderFamily(provider) == "codex" {
 		return sessionlog.ExtractCodexTailMetaFromSearchPaths(a.SearchPaths, path)
 	}
-	if sessionlog.ProviderFamily(provider) == "antigravity" {
+	if sessionlog.DerivesActivityFromTurns(provider) {
 		return sessionlog.ExtractAntigravityTailMetaFromSearchPaths(a.SearchPaths, path)
 	}
 	meta, err := a.TailMeta(path)
@@ -191,7 +191,7 @@ func (a SessionLogAdapter) TailActivityForProvider(provider, path string) (TailA
 	if sessionlog.IsACPCapturePath(path) {
 		return a.TailActivity(path)
 	}
-	if family := sessionlog.ProviderFamily(provider); family == "kimi" || family == "codex" {
+	if family := sessionlog.ProviderFamily(provider); family == "kimi" || family == "codex" || sessionlog.DerivesActivityFromTurns(provider) {
 		meta, err := a.TailMetaForProvider(provider, path)
 		return tailActivity(meta), err
 	}

@@ -17,8 +17,9 @@ import (
 //     delivery or a session's opening messages) while no turn is open opens
 //     one under its step_index. Further input steps before the turn's first
 //     model step join it.
-//   - A model step (source MODEL) continues the open turn; with none open it
-//     opens one, as a self-started turn begins.
+//   - A model step (source MODEL) continues the open turn. With none open it
+//     starts nothing: only an input wakes the agent. (3 of 3530 live logs
+//     hold such a step, each trailing a recorded end.)
 //   - A SYSTEM_MESSAGE after the turn's first model step continues the turn:
 //     Antigravity writes PreInvocation hook output before every model call.
 //   - A USER_INPUT after the turn's first model step starts a new turn,
@@ -27,6 +28,11 @@ import (
 //   - A PLANNER_RESPONSE that is DONE with no tool calls completes the turn;
 //     one that is CANCELED cancels it. A GENERIC step in ERROR is a failed
 //     tool step within the turn, not the turn's end.
+//
+// Other steps bear on no turn: SYSTEM_SDK EPHEMERAL_MESSAGE bookkeeping,
+// SYSTEM CHECKPOINT, and SYSTEM ERROR_MESSAGE, a provider error the agent
+// retries within the turn (mostly followed by more model work; it is text,
+// so its class is not read out of it).
 //
 // A turn that stops without either end (a killed agent, a step the log never
 // wrote) stays open, so the family's end is inferred: the worker's idle
@@ -162,10 +168,9 @@ func (f *antigravityTurnFold) addStep(p agyParsedStep) {
 			f.begin(step)
 		}
 	case agyStepModel:
-		if !l.open {
-			f.begin(step)
+		if l.open {
+			f.modelSeen = true
 		}
-		f.modelSeen = true
 	case agyStepCompleted, agyStepCancelled:
 		if !l.open {
 			return
