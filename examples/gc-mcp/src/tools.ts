@@ -10,6 +10,7 @@ import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.j
 import { buildVoiceTools, MAX_WAIT_S, waitForReply } from "./voice.js";
 import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
+import { buildCatalogTools } from "./catalog.js";
 import { readVerdict } from "./access.js";
 import { INTENTS, MAX_WRITE_TEXT, REPLY_WORDS_HINT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, VOICE_REPLY_WORDS, WRITE_SCOPE, validReplyWords, withReplyWords, withVoiceLine, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
 import { MAX_OPTION_CHARS } from "./pending.js";
@@ -58,6 +59,8 @@ export interface Deps {
   voiceReplyBudget?: boolean;   // GC_MCP_VOICE_REPLY_BUDGET: wait_for_reply returns a reply_words send's final reply whole when it fits clamp(reply_words*8, 280, 1200)
   sendWait?: boolean;           // GC_MCP_SEND_WAIT: send_to_session takes wait (1-20 s) and waits for the answer in the same call
   voiceLine?: boolean;          // GC_MCP_VOICE_LINE: send_to_session takes voice, one standard spoken-conversation line, reply_words 60 by default
+  // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
+  catalog?: boolean;            // GC_MCP_CATALOG: the skills catalog and one agent's configuration (src/catalog.ts)
   scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
 }
 
@@ -88,6 +91,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     ...buildTranscriptTools(d, who),
     ...buildApiReadTools(d, who),
     ...buildBriefingTools(d, who),
+    ...(d.catalog === false ? [] : buildCatalogTools(d, who)),
     {
       name: "city_status", title: "Quick health check of the city",
       description: "Use when the person wants a one-line health check of the whole city: agents running, work in progress, unread mail and spend today. For how are my agents doing, use briefing instead.",
