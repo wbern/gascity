@@ -2334,6 +2334,7 @@ export const zAgentResponse = z.object({
     running: z.boolean(),
     session: zSessionInfo.optional(),
     skills: z.array(z.string()).nullish(),
+    skills_partial: z.boolean().optional(),
     state: z.string(),
     suspended: z.boolean(),
     unavailable_reason: z.string().optional()

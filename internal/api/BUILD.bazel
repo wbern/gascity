@@ -246,7 +246,6 @@ go_library(
         "//internal/orderdispatch",
         "//internal/orders",
         "//internal/packman",
-        "//internal/pathutil",
         "//internal/pendingwatch",
         "//internal/processenv",
         "//internal/readywork",
