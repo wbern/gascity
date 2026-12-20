@@ -7,10 +7,11 @@ import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
-import { buildVoiceTools, MAX_WAIT_S, waitForReply } from "./voice.js";
+import { buildVoiceTools, MAX_WAIT_S, realClock, waitForReply } from "./voice.js";
+import { MAX_TEMPLATE, MAX_TITLE, SPAWN_AGENTS_TIMEOUT_MS } from "./spawn.js";
 import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
-import { buildCatalogTools } from "./catalog.js";
+import { buildCatalogTools, findTemplate } from "./catalog.js";
 import { readVerdict } from "./access.js";
 import { INTENTS, MAX_WRITE_TEXT, REPLY_WORDS_HINT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, VOICE_REPLY_WORDS, WRITE_SCOPE, validReplyWords, withReplyWords, withVoiceLine, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
 import { MAX_OPTION_CHARS } from "./pending.js";
@@ -281,6 +282,17 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       inputShape: { session: z.string().min(1).max(128).optional() },
       annotations: { destructiveHint: true, openWorldHint: false, idempotentHint: true },
       handler: async (a) => gate.stop(who, a.session === undefined ? undefined : String(a.session)),
+    },
+    // gcw-lfhh4: listed like every other write tool. It starts what gc session new <template> accepts, minus the read policy and GC_MCP_SPAWN_DENY.
+    {
+      name: "spawn_session", title: "Start a new agent session", isWrite: true as const,
+      description: "Use when the person asks to start a new agent session (like gc session new). template: the agent, by name or a unique part of it; optional alias, title and message (its first turn). Waits up to 12 s; returns the new session and the same gc command, plus a wait_for_reply handle when a message was given. Still starting: call again with only its request_id.",
+      inputShape: { template: z.string().min(1).max(MAX_TEMPLATE).optional().describe("The agent template to start, as gc session new takes it; a unique part of its name also works."), alias: z.string().min(1).max(64).optional(),
+        title: z.string().min(1).max(MAX_TITLE).optional(), message: z.string().min(1).max(MAX_WRITE_TEXT).optional(),
+        request_id: z.string().min(1).max(128).optional().describe("Only to re-check a start that was still pending; pass it alone.") },
+      annotations: WRITE_ANN,
+      handler: async (a: Record<string, unknown>) => gate.spawn(who, a, { readable: (ref) => readVerdict(d, who, ref), clock: d.clock ?? realClock,
+        resolve: async (said) => { const r = await findTemplate(d, who, said, SPAWN_AGENTS_TIMEOUT_MS); return "hit" in r ? { template: r.hit.id, configured: r.configured, complete: r.complete } : { refusal: r.say }; } }),
     },
   ];
   const domainMeta:Record<DomainOp,[string,string]>={

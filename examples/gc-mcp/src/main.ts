@@ -85,9 +85,13 @@ if (process.env.GC_MCP_WRITES_ENABLED === "1") {
     const domainWrites = flag("GC_MCP_DOMAIN_WRITES", true);
     const perMinute = count("GC_MCP_WRITE_PER_MINUTE"), globalPerMinute = count("GC_MCP_WRITE_GLOBAL_PER_MINUTE");
     if (perMinute && globalPerMinute && globalPerMinute < perMinute) throw new Error("GC_MCP_WRITE_GLOBAL_PER_MINUTE must be at least GC_MCP_WRITE_PER_MINUTE");
-    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites, perMinute, globalPerMinute, provenance: flag("GC_MCP_PROVENANCE", false) };
+    // spawn_session (gcw-lfhh4): starts what gc session new accepts, minus the read policy and these optional template patterns.
+    // Spawns spend the same write buckets as send_to_session.
+    const spawnDeny = validatePatterns(csv(process.env.GC_MCP_SPAWN_DENY) ?? [], "GC_MCP_SPAWN_DENY");
+    writes = { enabled: true, deny, allow, allowAttached: process.env.GC_MCP_WRITE_ALLOW_ATTACHED !== "0", controlDir: stateDir, domainWrites, perMinute, globalPerMinute, provenance: flag("GC_MCP_PROVENANCE", false), spawnDeny };
   } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
   console.error(`gc-mcp: WRITES ENABLED (send_to_session, respond_to_session${writes.domainWrites ? ", mail_send, mail_reply, mail_mark_read, bead_create, bead_sling" : "; mail and bead writes OFF (GC_MCP_DOMAIN_WRITES=0)"}; scope gc:write; provenance label ${writes.provenance ? "ON" : "off"}). Kill switch: ${path.join(stateDir, "WRITES_DISABLED")}`);
+  console.error(`gc-mcp: spawn_session ON (what gc session new accepts, minus the read policy${writes.spawnDeny?.length ? ` and GC_MCP_SPAWN_DENY ${writes.spawnDeny.join(",")}` : ""}), on the write rate limit`);
 }
 
 // Spoken-TOTP step-up: OFF unless GC_MCP_STEPUP_TOTP=1 (needs writes on and GC_MCP_TOTP_SECRET_FILE, a 0600 base32 file). With it on, every

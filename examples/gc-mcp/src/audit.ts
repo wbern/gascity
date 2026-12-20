@@ -22,6 +22,9 @@ export interface AuditEvent {
   target?: string;   // whom a write reaches: session id, mail recipient, sling target (rig-qualified), "mail:<id>"
   rig?: string;
   ref?: string;      // the mail message or bead the write acts on
+  template?: string;   // spawn_session: the agent template started
+  alias?: string;      // spawn_session: the alias asked for
+  request_id?: string; // spawn_session: the supervisor's request id for the create
   command?: string;  // run_command: the redacted command, in full (at most 8000 characters) only on its "started" line, else clipped. Its output is never audited
   command_sha256?: string;  // run_command: sha256 of the redacted command, to match a clipped line to its "started" line
 }

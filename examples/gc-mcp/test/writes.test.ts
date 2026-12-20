@@ -57,8 +57,8 @@ const R = { client: "Claude (owner client)", scopes: ["gc:read"] };
 // ---------------------------------------------------------------- the client: a fixed allowlist of POST operations
 describe("GcClient: the only mutations are the fixed write operations", () => {
   const mk = () => { const s = supervisor(); return { s, c: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: s.fetchImpl }) }; };
-  it("the allowlist contains exactly the eight approved writes", () => {
-    expect(Object.keys(WRITE_OPS).sort()).toEqual(["bead_create", "bead_sling", "mail_mark_read", "mail_reply", "mail_send", "respond", "stop", "submit"]);
+  it("the allowlist contains exactly the nine approved writes", () => {
+    expect(Object.keys(WRITE_OPS).sort()).toEqual(["bead_create", "bead_sling", "mail_mark_read", "mail_reply", "mail_send", "respond", "spawn", "stop", "submit"]);
     expect(WRITE_OPS.submit.operationId).toBe("submit-session");
     expect(WRITE_OPS.respond.operationId).toBe("respond-session");
   });
@@ -439,7 +439,7 @@ async function boot(over: Partial<AppOpts> = {}) {
   const audit = () => fs.readFileSync(path.join(dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   return { base, dir, sup, login, tools, call, rpc, audit, provider, res };
 }
-const WRITE_NAMES = ["respond_to_session", "send_to_session", "stop_turn", "mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling"];
+const WRITE_NAMES = ["respond_to_session", "send_to_session", "stop_turn", "mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling", "spawn_session"];
 // the MCP SDK answers an unknown tool with either a JSON-RPC error or a result flagged isError: both mean "not callable"
 const failed = (r: any) => !!(r.error || r.result?.isError);
 
