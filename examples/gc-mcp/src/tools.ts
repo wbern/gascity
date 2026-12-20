@@ -269,8 +269,9 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: wait });
         // Speak what the wait found only when it is an answer, a prompt or a problem; otherwise the send is confirmed only as sent (gcw-nlcd0).
         const ws = waited.structured as Record<string, unknown>;
-        const pendingOnly = ws.found !== false && ws.wait_stopped !== true && ws.reply_available !== true && ws.turn_complete !== true;
-        return { text: pendingOnly ? sent.text : waited.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
+        const answered = ws.reply_available === true || ws.turn_complete === true;
+        const problem = ws.error === true || ws.wait_stopped === true || (ws.reason !== undefined && ws.reason !== "wait_deadline");
+        return { text: answered || problem ? waited.text : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
       },
     },
     {

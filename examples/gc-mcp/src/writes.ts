@@ -234,6 +234,8 @@ export class WriteGate {
   private deny: string[];
   private allow?: string[];
   private sessionPending = new Map<string, Promise<WriteResult>>();
+  /** Base request (client, session, intent, text) -> when a send of it began; held while in flight or of unknown outcome, so a repeat waits. */
+  private unresolvedSends = new Map<string, number>();
   private domainPending = new Map<string, Promise<WriteResult>>();
   private replays = new Map<string, { at: number; res: WriteResult }>();
   readonly markers: SendMarkers;
@@ -730,7 +732,8 @@ export class WriteGate {
     const windowMs = this.cfg.replayWindowMs ?? REPLAY_WINDOW_MS;
     // repeat (gcw-nlcd0): a fresh replay key, so the identical message is sent again on purpose; the durable unknown-outcome guard below still holds.
     const repeat = kind === "submit" && opts.repeat === true;
-    const rkey = crypto.createHash("sha256").update([this.grant(ctx), kind, hit.id, intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text, repeat ? crypto.randomUUID() : ""].join("\u0000")).digest("hex");
+    const baseRkey = crypto.createHash("sha256").update([this.grant(ctx), kind, hit.id, intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
+    const rkey = repeat ? crypto.createHash("sha256").update(`${baseRkey}\u0000${crypto.randomUUID()}`).digest("hex") : baseRkey;
     const requestDigest = crypto.createHash("sha256").update([this.grant(ctx), kind, query?.trim() ? normalize(query) : "$default", intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
     for (const [k, v] of this.replays) if (now - v.at > windowMs) this.replays.delete(k);
     // The same message again within the window is answered with the first result; a sent one says it was not sent twice.
@@ -744,17 +747,19 @@ export class WriteGate {
       log("replayed", result.structured.sent === true, hit.id);
       return { text: replayText(result), structured: { ...result.structured, replayed: true } };
     }
+    // A repeat never goes while any earlier send of the same message (the original or a repeat) is in flight or has an unknown outcome:
+    // in memory for this process, and in the durable journal across restarts (Fable on #349).
+    for (const [k, at] of this.unresolvedSends) if (now - at > windowMs) this.unresolvedSends.delete(k);
+    if (repeat && (this.unresolvedSends.has(baseRkey) || this.journal?.unresolved(this.grant(ctx), requestDigest)))
+      return refuse("outcome_unknown_repeat", `An earlier send of that message to ${speakName(label)} has no confirmed outcome, so I did not send it again. Check its result first.`, hit.id);
     const durable = this.journal?.lookup(this.grant(ctx), rkey, requestDigest);
     if (durable && !(repeat && durable.outcome === "accepted")) {
       if (durable.session !== String(hit.id)) return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { handle: durable.handle, idempotency_key: durable.key, completion: "not_proven" });
       const accepted = durable.outcome === "accepted";
       log("replayed", accepted, hit.id);
-      return { text: accepted ? "Gas City already accepted that message. Completion is still unverified." : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
+      return { text: accepted ? (kind === "submit" ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : "Gas City already accepted that.") : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
     }
     const attempt = (async (): Promise<WriteResult> => {
-      // 5b. a default send to an agent mid-turn goes as follow_up where supported: queued for the turn boundary, never refused (gcw-nlcd0)
-      const auto = kind === "submit" && intent === "default" && hit.running !== false ? await this.followUpFor(String(hit.id)) : undefined;
-      const sendIntent: Intent | undefined = auto ?? intent;
       // 6. rate limit (a replay or a refusal above never spends it) and 7. the second-factor hook. With a hook installed (the step-up) the
       // hook goes first, so writes it refuses cannot use up the owner's writes; without one the order is as it always was.
       const rate = () => { const full = this.spend(ctx); return full ? refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full }) : undefined; };
@@ -764,6 +769,9 @@ export class WriteGate {
       catch { return refuse("confirmation_failed", "Owner confirmation could not be checked, so nothing was sent.", hit.id); }
       if (!c.allow) return refuse(c.code ?? "confirmation_refused", c.say ?? `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);
       if (this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
+      // 7b. after the gates, a default send to an agent mid-turn goes as follow_up where supported: queued for the turn boundary (gcw-nlcd0)
+      const auto = kind === "submit" && intent === "default" && hit.running !== false ? await this.followUpFor(String(hit.id)) : undefined;
+      const sendIntent: Intent | undefined = auto ?? intent;
       // The kill switch is checked here, the last await before the send: from this point to the POST nothing awaits, so a refusal
       // can never leave a marker or a pending journal intent behind for a send that did not happen.
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
@@ -774,21 +782,23 @@ export class WriteGate {
       this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
       // A repeat is its own request: a separate journal entry (the earlier one stays, and still blocks resending an unknown outcome).
       const journalDigest = repeat ? crypto.createHash("sha256").update(`${requestDigest}\u0000${rkey}`).digest("hex") : requestDigest;
-      this.journal?.begin({ digest: rkey, requestDigest: journalDigest, client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
+      this.journal?.begin({ digest: rkey, requestDigest: journalDigest, ...(repeat ? { base: requestDigest } : {}), client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
+      this.unresolvedSends.set(baseRkey, sentAt);   // until accepted or proven refused; an unknown outcome keeps it for the window
       try {
         const r = await send(String(hit.id), key, sendIntent);
         const requestId = typeof r.request_id === "string" ? redactText(r.request_id) : undefined;
         this.journal?.finish(this.grant(ctx), rkey, "accepted", requestId && REQUEST_ID.test(requestId) ? requestId : undefined);
+        this.unresolvedSends.delete(baseRkey);
         log("sent", true, hit.id);
         c.onSent?.();
         const queued = hit.running === false ? " The session is not running; delivery is not confirmed." : "";
         const said = speakName(label);   // "crm/steve" is spoken "crm slash steve"
         const say = kind === "submit"
           ? (intent === "interrupt_now" ? `Interrupted ${said} and sent your message.` : `Sent to ${said}${intent === "follow_up" ? " as a follow-up" : ""}.`) + queued
-            + (auto ? " FYI it is in the middle of a turn, so it reads this when that turn ends." : "")
+            + (auto ? " FYI it looks busy, so this is queued for when its current turn ends; one reply may answer both." : "")
           : kind === "stop" ? `Stopped what ${said} was doing. The session keeps running with its conversation.`
           : `Answered ${said} with "${clip(redactText(extra!.action === QUESTION_SELECT && extra!.text ? extra!.text : extra!.action), 80)}".`;
-        const out: WriteResult = { text: clip(say, 280), structured: { sent: true, session: hit.id, name: label, ...(kind === "submit" ? { intent: sendIntent, ...(auto ? { requested_intent: intent, queued_for_turn_end: true } : {}) } : { action: extra!.action }),
+        const out: WriteResult = { text: clip(say, 280), structured: { sent: true, session: hit.id, name: label, ...(kind === "submit" ? { intent: sendIntent, ...(auto ? { requested_intent: intent, queued_for_turn_end: true, reply_may_merge: true } : {}) } : { action: extra!.action }),
           handle, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven", marker: markerOf(sentAt), request_id: typeof r.request_id === "string" ? r.request_id : undefined, idempotency_key: key, status: typeof r.status === "string" ? r.status : "accepted" } };
         this.replays.set(rkey, { at: now, res: out });
         if (this.replays.size > 200) this.replays.delete(this.replays.keys().next().value as string);
@@ -799,6 +809,7 @@ export class WriteGate {
         const refused = await this.refusalOf(e, kind, String(hit.id), extra?.action);
         if (refused) {
           this.journal?.drop(this.grant(ctx), rkey);
+          this.unresolvedSends.delete(baseRkey);
           log(refused.reason, false, hit.id);
           return { text: refused.say(speakName(label)), structured: { sent: false, reason: refused.reason, session: hit.id, name: label,
             ...(refused.status ? { status: refused.status } : {}), ...(refused.detail ? { detail: refused.detail } : {}), ...(refused.pending ? { pending: refused.pending, untrusted: true } : {}) } };

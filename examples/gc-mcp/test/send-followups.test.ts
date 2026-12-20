@@ -9,27 +9,29 @@ import { GcClient } from "../src/gc-client.js";
 import { WRITE_SCOPE, WriteGate, type WriteConfig } from "../src/writes.js";
 
 /** No phrase that tells the person a reply has not come yet, that it will be reported, or that the agent is still working. */
-export const PENDING_PHRASE = /no (new )?reply|not (yet )?(replied|answered)|reply yet|will (tell|let) you|tell you when|still working|not yet verified/i;
+export const PENDING_PHRASE = /no (new )?reply|not (yet )?(replied|answered)|reply yet|will (tell|let) you|tell you when|still working|not yet verified|completion is (still )?unverified|completion is unknown/i;
 
 const SESSIONS = { total: 2, items: [
   { id: "gc2-wisp-bld", state: "active", alias: "builder", template: "lab/builder", running: true },
   { id: "gc2-wisp-old", state: "active", alias: "oldtimer", template: "lab/oldtimer", running: true },
 ] };
 
-interface Detail { turn?: string; followUp?: boolean; unreadable?: boolean; loseFirstPost?: boolean }
+interface Detail { turn?: string; followUp?: boolean; unreadable?: boolean; loseFirstPost?: boolean; losePosts?: number[]; transcriptFails?: boolean }
 function supervisor(detail: Detail = {}) {
   const posts: { path: string; body: any; key: string }[] = [];
   const reads: string[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     const p = new URL(url).pathname;
     if (init?.method === "POST") {
-      if (detail.loseFirstPost && posts.length === 0) { posts.push({ path: p, body: JSON.parse(String(init.body)), key: "lost" }); throw new TypeError("socket hang up"); }
+      const n = posts.length + 1;   // this POST's 1-based index
+      if ((detail.loseFirstPost && n === 1) || detail.losePosts?.includes(n)) { posts.push({ path: p, body: JSON.parse(String(init.body)), key: "lost" }); throw new TypeError("socket hang up"); }
       const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
       posts.push({ path: p, body: JSON.parse(String(init.body)), key: headers["idempotency-key"] });
       return Response.json({ request_id: `req-${posts.length}`, status: "accepted" }, { status: 202 });
     }
     reads.push(p);
     if (p.endsWith("/sessions")) return Response.json(SESSIONS);
+    if (p.endsWith("/transcript")) return detail.transcriptFails ? Response.json({ status: 500, detail: "transcript store down" }, { status: 500 }) : Response.json({ format: "conversation", turns: [] });
     if (/\/session\/gc2-wisp-[a-z]+$/.test(p)) {
       if (detail.unreadable) return Response.json({ status: 500, detail: "boom" }, { status: 500 });
       return Response.json({ id: p.split("/").at(-1), state: "active", running: true, ...(detail.turn ? { turn: { state: detail.turn } } : {}),
@@ -57,8 +59,8 @@ describe("send_to_session to a busy agent (gcw-nlcd0)", () => {
     const first = await g.submit(W, "builder", "Run the tests");
     const second = await g.submit(W, "builder", "Also check the lint output");
     for (const r of [first, second]) {
-      expect(r.structured).toMatchObject({ sent: true, intent: "follow_up", requested_intent: "default", queued_for_turn_end: true });
-      expect(r.text).toMatch(/^Sent to builder\. FYI it is in the middle of a turn, so it reads this when that turn ends\.$/);
+      expect(r.structured).toMatchObject({ sent: true, intent: "follow_up", requested_intent: "default", queued_for_turn_end: true, reply_may_merge: true });
+      expect(r.text).toBe("Sent to builder. FYI it looks busy, so this is queued for when its current turn ends; one reply may answer both.");
       expect(r.text).not.toMatch(PENDING_PHRASE);
     }
     expect(sup.posts.map((x) => x.body.intent)).toEqual(["follow_up", "follow_up"]);
@@ -122,7 +124,61 @@ describe("send_to_session to a busy agent (gcw-nlcd0)", () => {
     expect(first.structured.sent).not.toBe(true);
     const repeated = await g.submit(W, "builder", "deploy now", "default", undefined, { repeat: true });
     expect(repeated.structured.sent).not.toBe(true);
-    expect(repeated.text).toMatch(/unknown/i);
+    expect(repeated.structured.reason).toMatch(/^outcome_unknown/);
     expect(sup.posts).toHaveLength(1);
+  });
+
+  it("Fable #349 blocking: a repeat after a repeat whose outcome is unknown is refused, and nothing more is POSTed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-fuk-")); dirs.push(dir);
+    const { g, sup } = gate({ losePosts: [2] }, { journalFile: path.join(dir, "send-journal.json") });
+    expect((await g.submit(W, "builder", "deploy now")).structured.sent).toBe(true);
+    const lost = await g.submit(W, "builder", "deploy now", "default", undefined, { repeat: true });
+    expect(lost.structured.sent).not.toBe(true);
+    const again = await g.submit(W, "builder", "deploy now", "default", undefined, { repeat: true });
+    expect(again.structured).toMatchObject({ sent: false, reason: "outcome_unknown_repeat" });
+    expect(sup.posts).toHaveLength(2);
+  });
+
+  it("without a journal file a repeat after an unknown first send is refused too (in memory)", async () => {
+    const { g, sup } = gate({ loseFirstPost: true });
+    expect((await g.submit(W, "builder", "deploy now")).structured.sent).not.toBe(true);
+    const rep = await g.submit(W, "builder", "deploy now", "default", undefined, { repeat: true });
+    expect(rep.structured).toMatchObject({ sent: false, reason: "outcome_unknown_repeat" });
+    expect(sup.posts).toHaveLength(1);
+  });
+
+  it("after a restart, the journal's replay of an accepted send says it was not sent twice, with no completion line", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-fur-")); dirs.push(dir);
+    const journalFile = path.join(dir, "send-journal.json");
+    const one = gate({}, { journalFile });
+    expect((await one.g.submit(W, "builder", "ship it")).structured.sent).toBe(true);
+    const two = gate({}, { journalFile });   // a new process on the same journal
+    const r = await two.g.submit(W, "builder", "ship it");
+    expect(r.text).toMatch(/not sent twice/);
+    expect(r.text).not.toMatch(PENDING_PHRASE);
+    expect(two.sup.posts).toHaveLength(0);
+  });
+});
+
+describe("send_to_session with wait speaks problems, never swallows them (Fable #349)", () => {
+  it("a transcript read that fails during the wait is spoken as an error, not as 'Sent to X.'", async () => {
+    const { buildTools } = await import("../src/tools.js");
+    const { SendMarkers } = await import("../src/reply-state.js");
+    const sup = supervisor({ transcriptFails: true });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-fuw-")); dirs.push(dir);
+    const markers = new SendMarkers({});
+    const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl });
+    const g = new WriteGate(gc, { enabled: true, controlDir: dir }, () => {}, () => Date.now(), markers);
+    let t = Date.now();
+    const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
+    const tools = buildTools({ gc, mailAgent: "human", now: () => new Date(), writes: g, markers, clock } as any, W as any);
+    const r = await tools.find((x) => x.name === "send_to_session")!.handler({ session: "builder", text: "Run the tests", wait: 2 });
+    expect(r.text).not.toBe("Sent to builder.");
+    expect(r.structured).toMatchObject({ sent: true, error: true });
+  });
+
+  it("the served guide never tells the model to announce a pending reply", async () => {
+    const { GUIDE } = await import("../src/guide.js");
+    for (const [topic, g] of Object.entries(GUIDE)) for (const rule of g.rules) expect(rule, topic).not.toMatch(/(say|tell|announce)[^.]*(no reply|not replied|reply yet|will (tell|report))/i);
   });
 });

@@ -16,6 +16,8 @@
 // Re-recorded for gcw-nlcd0: send_to_session's description (returns at once; follow-ups OK) and its new repeat argument, and
 // wait_for_reply's description (never resend an unknown outcome; follow-ups are fine). A tools/list diff against develop showed exactly
 // those three changes and nothing else (evidence in the PR).
+// Re-recorded again for the gcw-nlcd0 review (Fable #349 nit 8): task_status's description no longer names send_to_session; a tools/list
+// diff against a6569ee027 showed that as the only change, for read and write tokens.
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
@@ -23,36 +25,36 @@ import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtu
 const listed = async (token: string) => (await s!.tools(token)).filter((t: any) => t.name !== "spawn_session");
 
 const BASELINE = {
-  writesOffRead: "533b84f8f5168336b06a1a69ed3d32b8682d36ea3b107ce58e83226d80d7e79b",
-  writesOnRead: "533b84f8f5168336b06a1a69ed3d32b8682d36ea3b107ce58e83226d80d7e79b",
-  writesOnWrite: "a0296d84a1dea7cbf0f9affde935a9282ae028b87c0bf432559dd66d6a1f59fb",
-  writesOnWriteChatgpt: "a0296d84a1dea7cbf0f9affde935a9282ae028b87c0bf432559dd66d6a1f59fb",
+  writesOffRead: "eb473e4463c1675ca1adea9cdb30ba2937f4b1cf79b151d7b8533273dfd64b5e",
+  writesOnRead: "eb473e4463c1675ca1adea9cdb30ba2937f4b1cf79b151d7b8533273dfd64b5e",
+  writesOnWrite: "4f3057347ddc90cd64f76be3f83b722d4596c6e705ca634e23ae5b173f9c8837",
+  writesOnWriteChatgpt: "4f3057347ddc90cd64f76be3f83b722d4596c6e705ca634e23ae5b173f9c8837",
   spawnSessionTool: "c1643151ca4f44ee4c68c787fef334a295dde11c90062a936d546fad4b569875",   // gcw-lfhh4: spawn_session alone
 };
 // The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, byte for byte.
 const BEFORE_GCW_62LLZ = {
-  read: "25c0ca6631777f00acd97d0c06ca498424c1a7270aaef5bc2bac18f3cf116b19",
-  write: "ee7f91eaedf447e22f0adc6f87eaf46d001bef125b77afce244f7acb1f51de1f",
+  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
+  write: "aab3bec5b339bf4d72e5cb7640eb737168497e729e1f62decf2b85b1dbdc3ef3",
 };
 // The lists before gcw-ijh0a: what its three switches set to 0 must still serve, byte for byte.
 const BEFORE_GCW_IJH0A = {
-  read: "25c0ca6631777f00acd97d0c06ca498424c1a7270aaef5bc2bac18f3cf116b19",
-  write: "7802713d7db9658cf7bf8b1a83adc73ed58156b816b735e219799aa88ccff86e",
+  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
+  write: "7153c6706d3e899103a83ac17a21273e24ed7683e662475902ed7b9cc79a2395",
 };
 // The lists before gcw-5vp0x: what GC_MCP_MAIL_NOTIFY=0 must still serve, byte for byte.
 const BEFORE_GCW_5VP0X = {
-  read: "25c0ca6631777f00acd97d0c06ca498424c1a7270aaef5bc2bac18f3cf116b19",
-  write: "a21cbb66599b5004e4dfd5f3ca8d6fbc930e6e1ae83ef934cf8fbcaed4678a6f",
+  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
+  write: "92546fd0a7546a261cb94de8e4f75d004bea0def26d2379383ca10cffc04a274",
 };
 // The lists before gcw-lads7 (37b16a9673): what GC_MCP_ANYTHING_BACK=0 must still serve, byte for byte.
 const BEFORE_GCW_LADS7 = {
-  read: "1294772f05232c1f131c78d0d72f865b0f783d2692a3e12b48fa877a8627b894",
-  write: "0e9b9caf7a6f547a1f91b33adf2da0499738ba02e40b5558f61c7e286cfefd2f",
+  read: "e45a85431a48f5da7e40b667a858af45146f22c1082e43cf6638246442a35578",
+  write: "19914837b6285b46853b22e6d717195bb8f775bf861fdee667eb21293abd9d2f",
 };
 // The lists before gcw-xbixf (2c87d6823c): what all three of its switches set to 0 must still serve, byte for byte.
 const BEFORE_GCW_XBIXF = {
-  read: "cfc0e3c92b2e4a23064cb4e6f280b94acd8d801e8bacc705bf0268c1e75fdb38",
-  write: "4d8a5b737cab53216be0cc406abe2d98c4e3af00a8d0bb979fc66e9485ad472f",
+  read: "022f4a69f8f20bb2945d6bee33e15fc889854adc29f4972cb0db118ac4f119dd",
+  write: "f2366c4c6578da3a6809eb72464f934e7393576e75b41a18c5f83475ac5c6659",
 };
 
 let s: Booted | undefined;

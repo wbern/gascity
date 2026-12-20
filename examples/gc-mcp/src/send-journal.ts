@@ -8,7 +8,8 @@ const common={
  key:z.string().uuid(),since:z.number().int().nonnegative(),expiresAt:z.number().int().positive(),
  outcome:z.enum(['pending','accepted','unknown']),requestId:z.string().regex(ID).optional(),
 };
-const attempt=z.object({...common,operation:z.enum(['submit','respond','stop']),session:z.string().regex(ID),handle:z.string().regex(HANDLE)}).strict();
+/** base: for a deliberate repeat (gcw-nlcd0), the request it repeats, so an unresolved repeat still blocks the next one. */
+const attempt=z.object({...common,operation:z.enum(['submit','respond','stop']),session:z.string().regex(ID),handle:z.string().regex(HANDLE),base:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
 /** A spawn: its template and alias, whether it carried a message, and once known the outcome cursor, the new session and its send handle. */
 const spawnAttempt=z.object({...common,operation:z.literal('spawn'),template:z.string().min(1).max(128),alias:z.string().min(1).max(64).optional(),title:z.string().min(1).max(200).optional(),withMessage:z.boolean(),
  cursor:z.string().regex(ID).optional(),session:z.string().regex(ID).optional(),handle:z.string().regex(HANDLE).optional()}).strict();
@@ -49,6 +50,10 @@ export class SendJournal{
  }
  lookup(client:string,digest:string,requestDigest:string):Attempt|undefined{
   this.prune();const e=this.entries.get(digest)??[...this.entries.values()].find(e=>e.client===client&&e.requestDigest===requestDigest);return e?.client===client&&e.operation!=='spawn'?{...e}:undefined;
+ }
+ /** Whether this client has an unexpired send of the same request (or a repeat of it) whose outcome is pending or unknown. */
+ unresolved(client:string,requestDigest:string):boolean{
+  this.prune();return [...this.entries.values()].some(e=>e.operation!=='spawn'&&e.client===client&&(e.requestDigest===requestDigest||e.base===requestDigest)&&e.outcome!=='accepted');
  }
  begin(e:Omit<Attempt,'outcome'|'requestId'>){
   this.prune();this.add(attempt.parse({...e,outcome:'pending'}));

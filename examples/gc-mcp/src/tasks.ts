@@ -199,7 +199,7 @@ export function buildTaskTools(store: GcTaskStore | undefined, who: WriteCtx & {
   const brief = (r: { taskId: string; status: string; statusMessage?: string; createdAt: number }) => ({ task_id: r.taskId, status: r.status, created_at: new Date(r.createdAt).toISOString(), status_message: r.statusMessage });
   return [{
     name: "task_status", title: "Check on a task",
-    description: "Use to check a task from send_to_session or wait_for_reply after your client stopped following it. No task_id lists this connection's tasks; with task_id, reports that task and, once the agent's turn ended, its final answer.",
+    description: "Use to check a task from wait_for_reply after your client stopped following it. No task_id lists this connection's tasks; with task_id, reports that task and, once the agent's turn ended, its final answer.",
     inputShape: { task_id: z.string().min(1).max(64).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     handler: async (a: { task_id?: string }) => {
@@ -212,7 +212,7 @@ export function buildTaskTools(store: GcTaskStore | undefined, who: WriteCtx & {
       if (!t) return { text: "No such task for this connection.", structured: { found: false, task_id: a.task_id } };
       const result = t.status === "completed" ? (t.result as CallToolResult) : undefined;
       const answer = result?.content?.find((c) => c.type === "text") as { text?: string } | undefined;
-      return { text: answer?.text ?? t.statusMessage ?? t.status,
+      return { text: answer?.text || t.statusMessage || t.status,
         structured: { found: true, task_id: t.taskId, status: t.status, status_message: t.statusMessage, ...(result ? { result: result.structuredContent } : {}) } };
     },
   }];

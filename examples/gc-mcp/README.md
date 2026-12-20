@@ -138,9 +138,11 @@ unverified name, so two registered apps (even with the same name) never see each
 A repeated identical send within 60 seconds from the same client is not sent twice (voice clients retry): the answer says so ("Already sent that ... Ask with
 repeat to send it again"); `repeat: true` sends it again on purpose, but never resends a message whose earlier outcome is unknown. Each real send has its own
 idempotency key. Follow-ups may go at any time (gcw-nlcd0): a `default` send to an agent whose turn is running goes as `follow_up` when the session supports it
-(read from `GET /session/{id}`, 2 s; queued for the turn's end) and the answer adds "FYI it is in the middle of a turn, so it reads this when that turn ends";
-`requested_intent` and `queued_for_turn_end` say so in the structured result. An explicit intent is never changed. A sent message is confirmed only as sent
-("Sent to X."): no "no reply yet", "will tell you" or "still working" line; an empty wait_for_reply window is silent and its structured continue_wait carries on. Any `gc:read` token reads any session's replies (the default session only fills in an omitted name).
+(read from `GET /session/{id}`, 2 s, after the rate limit and step-up; queued for the turn's end) and the answer adds "FYI it looks busy, so this is queued
+for when its current turn ends; one reply may answer both" (`requested_intent`, `queued_for_turn_end`, `reply_may_merge`): reply matching is by time, so two
+queued messages answered in one turn resolve both handles to that one reply. A repeat is refused while any earlier send of the same message is in flight
+or has an unknown outcome (in memory and in the durable journal). An explicit intent is never changed. A sent message is confirmed only as sent
+("Sent to X.") with no line saying a reply is pending or will be reported; an empty wait_for_reply window is silent and its structured continue_wait carries on. Any `gc:read` token reads any session's replies (the default session only fills in an omitted name).
 
 Simple connect (optional, `GC_MCP_ALLOW_DCR=1`): the server accepts dynamic client registration (RFC 7591), so Claude or ChatGPT needs only the server URL, then you type the owner
 passphrase: no client id, no redirect URI to copy. A registration is accepted ONLY if every redirect URI is an exact, canonical Claude callback, ChatGPT connector callback
