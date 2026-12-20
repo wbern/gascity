@@ -42,8 +42,8 @@ func ExtractAntigravityTailMetaFromSearchPaths(searchPaths []string, path string
 // budget bytes, to its newest step that bears on turns. A recorded end there
 // is "idle". Steps after an end that start nothing (a model step with no turn
 // open, bookkeeping) are passed over, as the turn fold ignores them. An input
-// or a model step of an open turn, no such step in the window, or a torn last
-// record is unknown (""). The read never goes back past the newest end.
+// or an undecodable record before the end leaves activity unknown ("").
+// Activity is also unknown if the window contains no recorded end.
 func antigravityTailActivity(r io.ReaderAt, size, budget int64) string {
 	activity := ""
 	_, err := collectTurnLines(r, size, budget, func(line []byte) bool {
@@ -52,7 +52,7 @@ func antigravityTailActivity(r io.ReaderAt, size, budget int64) string {
 		case p.isEnd():
 			activity = "idle"
 			return true
-		case p.kind == agyStepUserInput || p.kind == agyStepSystemInput:
+		case p.kind == agyStepUserInput || p.kind == agyStepSystemInput || p.kind == agyStepMalformed:
 			return true
 		default:
 			// A model step may belong to an open turn or trail an end; the

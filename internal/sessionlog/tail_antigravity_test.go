@@ -61,6 +61,16 @@ func TestExtractAntigravityTailMetaActivity(t *testing.T) {
 			want:  "",
 		},
 		{
+			name: "undecodable newer user input reads unknown",
+			lines: []string{
+				agyUser(0, "2026-12-09T10:20:00Z"),
+				agyReply(1, "2026-12-09T10:20:05Z"),
+				`{"step_index":"2","source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-09T10:20:06Z"}`,
+				agyStep(3, "SYSTEM_SDK", "EPHEMERAL_MESSAGE", "DONE", "2026-12-09T10:20:07Z", ""),
+			},
+			want: "",
+		},
+		{
 			name:  "torn last record reads unknown",
 			lines: []string{agyUser(0, "2026-12-09T10:20:00Z"), agyReply(1, "2026-12-09T10:20:05Z"), `{"step_index":2,"source":"MODEL","type":"PLANNER_RE`},
 			want:  "",
