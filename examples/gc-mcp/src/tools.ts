@@ -5,7 +5,7 @@ import { buildGuideTools } from "./guide.js";
 import { DOMAIN_SCHEMAS, MAIL_NOTIFY_ARGS, type DomainOp } from "./domain.js";
 import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
-import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
+import { clean, clip, guard, plural, toGoDuration, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
 import { buildVoiceTools, MAX_WAIT_S, realClock, waitForReply } from "./voice.js";
 import { MAX_TEMPLATE, MAX_TITLE, SPAWN_AGENTS_TIMEOUT_MS } from "./spawn.js";
@@ -20,6 +20,7 @@ import type { StepUp } from "./stepup.js";
 import { buildShellTool, type ShellGate } from "./shell-tools.js";
 import { buildExternalTools, type ExternalGate } from "./external.js";
 import { buildTaskTools, type GcTaskStore } from "./tasks.js";
+import { withCliEquivalent } from "./tool-manifest.js";
 
 export interface ToolDef {
   name: string;
@@ -80,12 +81,6 @@ function domainShape(kind: DomainOp, d: Deps): z.ZodRawShape {
 }
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-function toGoDuration(s: string): string {
-  const m = /^(\d+)\s*([smhd])$/.exec(s.trim());
-  if (!m) throw new Error("since must look like 30m, 2h or 1d");
-  const n = Number(m[1]);
-  return m[2] === "d" ? `${n * 24}h` : `${n}${m[2]}`;
-}
 
 export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const { gc } = d;
@@ -237,7 +232,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   ];
   // Write tools: listed only for a token that holds gc:write, only while writes are enabled and not switched off (WRITES_DISABLED).
   // The handlers re-check everything, so a stale listing cannot send anything.
-  if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return reads;
+  if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return withCliEquivalent(reads);
   const gate = d.writes;
   const replyWords = d.replyWords !== false;
   const sendWait = d.sendWait !== false, voiceLine = d.voiceLine !== false;
@@ -319,5 +314,5 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const gated = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who) : [])];
   // With step-up on, every write says to ask for the code first, so a locked client asks instead of failing its first write.
   const writes = d.stepup ? gated.map((t) => (t.isWrite ? { ...t, description: t.description + LOCKED_WRITE_HINT } : t)) : gated;
-  return [...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])];
+  return withCliEquivalent([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])]);
 }

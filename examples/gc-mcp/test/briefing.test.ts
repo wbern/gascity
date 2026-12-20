@@ -256,7 +256,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(err.text).not.toMatch(/is active|is idle|failed/);
     const unk = await city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity: null, turn: null, program_status: null, active_bead: null } } }).tool("what_is_working_on").handler({ session: "steve" });
     expect(unk.structured).toMatchObject({ state: "unknown" });
-    expect(unk.text).toBe("I can't tell what crm steve is doing.");
+    expect(unk.text).toBe("I can't tell what crm steve is doing. Same as: gc session peek steve");
   });
   it("resolves a spoken name or the default session and answers in 1-2 sentences with the bead TITLE", async () => {
     const c = city(FIXTURE);

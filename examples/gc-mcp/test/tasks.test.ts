@@ -90,7 +90,7 @@ describe("a client that declares the tasks extension", () => {
       expect(sent.kind).toBe("result");
       if (sent.kind !== "result") return;
       expect(sent.result.structuredContent).toMatchObject({ sent: true, handle: expect.any(String) });
-      expect(textOf(sent.result).split("\n")[0]).toBe("Sent to helper.");
+      expect(textOf(sent.result).split("\n")[0]).toBe("Sent to helper. Same as: gc session submit helper <message>");
       // A follow-up right away, while the first turn runs: accepted at once too.
       const followUp = await tasks.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Also check the lint output" } });
       expect(followUp.kind).toBe("result");
@@ -322,7 +322,7 @@ describe("gcw-nlcd0: a deferred send is confirmed only as sent (William, 2026-12
     const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
     try {
       const r = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests", wait: 2 } });
-      expect(firstLine(r)).toBe("Sent to helper.");
+      expect(firstLine(r)).toBe("Sent to helper. Same as: gc session submit helper <message>");
       expect(r.structuredContent).toMatchObject({ sent: true, continue_wait: expect.any(Object), send: { sent: true } });
     } finally { await client.close(); }
   });

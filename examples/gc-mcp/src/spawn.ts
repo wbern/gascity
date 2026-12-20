@@ -2,6 +2,7 @@
 // WriteGate.spawn (writes.ts), the same pipeline as send_to_session: confirm hook, rate limits, kill switch, audit and the journaled Idempotency-Key.
 import { z } from "zod";
 import type { components } from "./api-types.js";
+import { shellQuote } from "./text.js";
 
 export const SPAWN_WAIT_MS = 12_000;          // the bounded outcome read
 export const SPAWN_AGENTS_TIMEOUT_MS = 4_000;  // the one GET /agents a spawn makes (name resolution and the configured-template check)
@@ -32,8 +33,7 @@ export const validAlias = (s: unknown): s is string =>
  * A message has no `gc session new` flag; it is the first turn.
  */
 export function sessionNewCommand(template: string, alias?: string, title?: string): string {
-  const q = (v: string) => (/^[A-Za-z0-9._/:@-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
-  return ["gc session new", q(template), ...(alias ? ["--alias", q(alias)] : []), ...(title !== undefined ? ["--title", q(title)] : []), "--no-attach"].join(" ");
+  return ["gc session new", shellQuote(template), ...(alias ? ["--alias", shellQuote(alias)] : []), ...(title !== undefined ? ["--title", shellQuote(title)] : []), "--no-attach"].join(" ");
 }
 
 export interface SpawnArgs { template?: unknown; alias?: unknown; title?: unknown; message?: unknown; request_id?: unknown }

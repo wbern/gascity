@@ -188,6 +188,20 @@ every agent of that rig is protected. A `content_id` also covers the page mode a
 `read_skill` takes `mode` and `max_chars` whatever `GC_MCP_CHAT_READS` says: with `GC_MCP_CHAT_READS=0` its pages work as described. `GC_MCP_CATALOG=0` lists none of the three, so tools/list is exactly as before. `gc_api_read` does not admit the skills routes: these
 three tools are their interface.
 
+### Tool manifest: every answer says how to do it with gc (gcw-uut2h.1)
+
+`src/tool-manifest.ts` is one checked-in table with an entry for every registered tool: `cli` (the `gc` command that does the same, as a template, or `null` with a
+one-line `reason` when no gc command does), and `api` (the OpenAPI operationIds the tool calls). `test/tool-manifest.test.ts` registers every tool with every
+switch on (writes, step-up, shell, external tmux) and fails when a tool has no entry, when an entry names a tool that does not exist, or when an `api`
+operationId is not in `internal/api/openapi.json`. **Rule: a new or renamed tool, or a renamed API operation, changes the manifest in the same PR.**
+
+A tool with a `cli` answers with it: one short clause appended to the text (`Same as: gc mail send gas-city-wbern/architect -s <subject>`) and the same string in
+`structured.cli_equivalent`. A refusal or failure carries neither, and a tool whose `cli` is `null` answers exactly as before. In a template, `{arg}` is the tool's own
+argument of that name, `<word>` stays as written, and `[ ... ]` is kept only when every `{arg}` in it was given. Values are redacted, then single-quoted unless plainly safe, and a
+value that is over 120 characters or has a control character is shown as `<arg>` instead. Mail subjects and bodies and the text sent to a session are never rendered: they are `<subject>`, `<body>` and `<message>`.
+A spoken answer keeps its cap (`SPOKEN_MAX`): when the clause would not fit, it is left out of the spoken text and stays in `structured.cli_equivalent`. The manifest adds
+answer content only: tool names, arguments and tools/list are unchanged.
+
 ### Transparent reads (audit Batch 2)
 
 `gc_api_list_operations` discovers the supported city GET operations by subject,
