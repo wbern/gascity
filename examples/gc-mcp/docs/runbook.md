@@ -402,6 +402,34 @@ and a job put in its own process group by a child program that had already exite
 command on a host whose `/bin/sh` is not bash). The same user can always do that. A command still running when gc-mcp restarts is not killed. The owner accepted this because the
 account has no sudo password; the bounds are the unlock (30 minutes idle, 4 hours at most), the audit line, and `lock_now` / `STEPUP_LOCK` / `WRITES_DISABLED`.
 
+### External sessions: the owner's own tmux agents (optional, OFF by default)
+
+**What it is.** `GC_MCP_EXTERNAL_TMUX_SOCKETS=ken` (comma-separated tmux server names as given to `tmux -L`; refused at startup unless
+`GC_MCP_STEPUP_TOTP=1`) lets a `gc:write` token reach agents the owner runs in tmux OUTSIDE Gas City. Never list Gas City's own server (`gc2`) here.
+**Opt-in per session:** only a session that carries the session-level user option `@gc-agent` is ever seen, under that value as its public name:
+`tmux -L ken set-option -t <session> @gc-agent chess-protocol` shares it, `tmux -L ken set-option -t <session> -u @gc-agent` stops sharing it
+(at once: every call discovers afresh). Check with `tmux -L ken list-sessions -F '#{session_name}\t#{@gc-agent}'`. A name must be a lowercase slug
+(`a-z`, `0-9`, `-`, at most 48); a bad name, or a name used by two sessions (on any configured server), is ignored and reported, never exposed.
+
+| Tool | Does |
+|---|---|
+| `list_external_sessions()` | the shared sessions by name (`source: "external"`, tmux server and session), plus ignored tags and servers that are not running |
+| `peek_external_session(name, lines?)` | `tmux capture-pane -p -J` of the session's active pane: the last `lines` (default 30, at most 120), at most the last 4000 characters, redacted |
+| `send_to_external_session(name, text)` | `tmux send-keys -l` with the text (line breaks sent as spaces; other control characters refused; at most 4000 characters), 500 ms, then `Enter` |
+
+**Gating.** All three, including the listing, need an active step-up unlock of the caller's grant (exactly like `run_command`) and stop with the
+`WRITES_DISABLED` kill switch; while locked they answer `Locked. Say 'unlock' with your 6-digit code.` and touch no tmux server. A completed call counts
+as privileged activity. tmux runs through `execFile` with an argument array (no shell, 5-second timeout), the session is targeted by its exact name
+(`-t =<session>:`), so a tag on one session can never reach another.
+
+**Audit:** one `kind: "write"` line per call with `intent` `external_list`, `external_peek` or `external_send`, `target` (the public name), and `result`
+(`listed:<n>`, `read`, `sent`, or a refusal: `no_write_scope`, `writes_disabled`, `not_unlocked`, `bad_input`, `bad_text`, `not_found`, `tmux_failed`).
+A send also records `length` and the 80-character redacted preview, like `send_to_session`; pane content is never audited.
+
+**Residual risk.** A shared session is the owner's own agent with the owner's permissions: typed text is a prompt it may act on. A send is not
+journaled or deduplicated, has no reply tracking (`peek_external_session` is the way to see the answer), and does not check whether the agent is
+mid-turn or showing a menu, where `Enter` may pick the highlighted option. The pane is redacted best effort, like `run_command`'s output.
+
 ## Simple connect: dynamic client registration (optional, OFF by default)
 
 `GC_MCP_ALLOW_DCR=1` turns on `/register` and advertises `registration_endpoint` (and only then). Claude and ChatGPT then connect with just the URL: they register themselves, you type the owner

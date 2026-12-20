@@ -18,6 +18,7 @@ import { SendMarkers, WriteGate, type WriteConfig } from "./writes.js";
 import { StepUp, type StepUpSettings } from "./stepup.js";
 import { ShellRunner, type ShellSettings } from "./shell.js";
 import { ShellGate } from "./shell-tools.js";
+import { ExternalGate, ExternalTmux, type ExternalSettings } from "./external.js";
 import { AuditLog, clientTag } from "./audit.js";
 import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
@@ -39,6 +40,7 @@ export interface AppOpts {
   writes?: WriteConfig;        // Phase 4 write tools (send_to_session, respond_to_session): absent or enabled:false = read-only server, gc:write not advertised
   stepup?: StepUpSettings;     // GC_MCP_STEPUP_TOTP=1: every write needs a spoken-TOTP unlock of the caller's (client, token family). Needs writes.
   shell?: ShellSettings;       // GC_MCP_SHELL=1: the run_command tool. Needs step-up.
+  external?: ExternalSettings; // GC_MCP_EXTERNAL_TMUX_SOCKETS: the owner's tagged tmux sessions outside Gas City. Needs step-up.
   chatgpt?: ChatgptClientSpec; // optional second STATIC client for ChatGPT (exact https://chatgpt.com/ redirects; empty = cannot authorize)
   stateFile?: string;
   sendJournalFile?: string;    // durable session submit/respond guard
@@ -79,10 +81,12 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   // Only an injected test clock is passed on: in production StepUp keeps Date.now for the TOTP step and a monotonic clock for its timers.
   const stepup = o.stepup ? new StepUp({ ...o.stepup, ...(o.now ? { now: o.now } : {}), audit: (e) => audit.write(e), controlDir: o.writes?.controlDir ?? o.controlDir }) : undefined;
   if (o.shell && !stepup) throw new Error("run_command needs step-up (GC_MCP_STEPUP_TOTP=1)");
+  if (o.external && !stepup) throw new Error("external sessions need step-up (GC_MCP_STEPUP_TOTP=1)");
   let writeGate: WriteGate | undefined;
   const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
+  const external = o.external && stepup ? new ExternalGate(new ExternalTmux(o.external), stepup, () => !!writeGate?.active, (e) => audit.write(e)) : undefined;
   const deps = writesOn
-    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
+    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), ...(external ? { external } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
     : { ...o.deps, readDeny, markers, briefings, scopeOf };
   // MCP tasks follow a reply through wait_for_reply's own logic, one short look per tasks/get, as the client that sent it.
   const replyTool = (t: ReplyTask) => buildTools(deps, { client: t.client, principal: t.principal, scopes: [SCOPE] }).find((x) => x.name === "wait_for_reply")!;

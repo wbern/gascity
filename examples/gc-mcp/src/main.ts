@@ -12,6 +12,7 @@ import { resolveCity } from "./city.js";
 import { resolveNetwork, resolveMcpPath, resolveIssuerPath, resolvePort } from "./netconfig.js";
 import { stepUpFromEnv, LOCK_FILE } from "./stepup.js";
 import { shellFromEnv } from "./shell.js";
+import { externalFromEnv } from "./external.js";
 
 let port: number;
 try { port = resolvePort(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -103,6 +104,10 @@ try { stepup = stepUpFromEnv(process.env); } catch (e) { console.error(`gc-mcp: 
 let shell: ReturnType<typeof shellFromEnv>;
 try { shell = shellFromEnv(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 if (shell) console.error(`gc-mcp: SHELL ON (run_command as ${os.userInfo().username} in ${shell.cwd}; needs an unlock)`);
+// External sessions: OFF unless GC_MCP_EXTERNAL_TMUX_SOCKETS names tmux servers (tmux -L), which needs GC_MCP_STEPUP_TOTP=1. Only sessions tagged @gc-agent are seen.
+let external: ReturnType<typeof externalFromEnv>;
+try { external = externalFromEnv(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+if (external) console.error(`gc-mcp: EXTERNAL SESSIONS ON (tmux servers ${external.sockets.join(", ")}; @gc-agent-tagged sessions only; needs an unlock)`);
 if (stepup) console.error(`gc-mcp: STEP-UP ON (spoken TOTP; idle ${stepup.idleMs / 1000}s, hard ${stepup.maxMs / 1000}s). Lock all: ${path.join(stateDir, LOCK_FILE)}`);
 
 // What an omitted `session` means (voice: nobody says session ids). Empty = no default: tools then ask "which session?".
@@ -196,6 +201,7 @@ const { app } = createApp({
   writes,
   stepup,
   shell,
+  external,
   allowDcr: process.env.GC_MCP_ALLOW_DCR === "1",
   dcr,
   stateFile: path.join(stateDir, "oauth-state.json"),
