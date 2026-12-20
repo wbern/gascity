@@ -526,18 +526,15 @@ jobs:
             {
               echo 'build --jobs=2'
               echo 'build --local_resources=memory=HOST_RAM*.45'
-              echo 'test --local_test_jobs=2'
             } >> "$HOME/.bazelrc"
-            echo "fork CI: unit-gc extra caps: 2 jobs, local memory HOST_RAM*.45, 2 local test jobs" >> "$GITHUB_STEP_SUMMARY"
           fi
-          # A memory trace in the job log, so a runner death leaves evidence
-          # (the steps after it never run when the VM is lost).
-          ( while sleep 60; do
-              echo "[fork-ci mem] $(date -u +%T) $(free -m | awk '/^Mem/{printf "used=%sM avail=%sM", $3, $7} /^Swap/{printf " swap=%sM", $3}') load=$(cut -d' ' -f1 /proc/loadavg)"
-            done ) &
           free -m
           swapon --show
-          echo "fork CI: +12G swap at $swap, swappiness 10, runner agent reniced; home rc caps: Bazel server -Xmx3g, 3 jobs, cpu HOST_CPUS-1, local memory HOST_RAM*.6, 2 workers" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$LANE" = unit-gc ]; then
+            echo "fork CI: +12G swap at $swap, swappiness 10, runner agent reniced; home rc caps: Bazel server -Xmx3g, 2 jobs, cpu HOST_CPUS-1, local memory HOST_RAM*.45, 2 workers" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "fork CI: +12G swap at $swap, swappiness 10, runner agent reniced; home rc caps: Bazel server -Xmx3g, 3 jobs, cpu HOST_CPUS-1, local memory HOST_RAM*.6, 2 workers" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # worker-env (tools/rbe/worker-env-drift): rbe-west's schedulers match
       # the worker-env pin exactly, and pool workers serve the default
@@ -755,6 +752,16 @@ jobs:
         run: |
           set -o pipefail
           read -r -a args <<<"$CMD"
+          # Fork-local memory trace (gci-sn3kwr): a line every 60 s in this
+          # step's log, so a lost runner leaves evidence. It must start here;
+          # a loop started in an earlier step does not stream into this log.
+          trace=
+          if [ "$MODE" = local ]; then
+            ( while sleep 60; do
+                echo "[fork-ci mem] $(date -u +%T) $(free -m | awk '/^Mem/{printf "used=%sM avail=%sM", $3, $7} /^Swap/{printf " swap=%sM", $3}') load=$(cut -d' ' -f1 /proc/loadavg)"
+              done ) &
+            trace=$!
+          fi
           rc=0
           start=$(date +%s)
           bazel "${args[@]}" \
@@ -762,6 +769,7 @@ jobs:
             --build_event_json_file="$RUNNER_TEMP/bazel-bep.json" \
             --execution_log_compact_file="$RUNNER_TEMP/bazel-exec.log.zst" \
             --experimental_build_event_upload_strategy=local || rc=$?
+          [ -z "$trace" ] || kill "$trace" 2>/dev/null || true
           echo "bazel / $LANE: exit $rc, $(( $(date +%s) - start ))s wall, mode $MODE" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$rc" -ne 0 ] && [ "$EVIDENCE_ONLY" = true ]; then
             echo "::warning title=$LANE is evidence-only::bazel exited $rc; not gating (integration until G3)"
