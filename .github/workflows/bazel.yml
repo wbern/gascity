@@ -486,6 +486,8 @@ jobs:
       # these flags can change an action key. Upstream modes are untouched.
       - name: Swap and memory caps (fork repository's own CI)
         if: needs.rbe.outputs.mode == 'local'
+        env:
+          LANE: ${{ matrix.lane }}
         run: |
           set -euo pipefail
           free -m
@@ -514,6 +516,25 @@ jobs:
             echo 'build --local_resources=memory=HOST_RAM*.6'
             echo 'build --worker_max_instances=2'
           } >> "$HOME/.bazelrc"
+          # Iteration 3 (gci-sn3kwr, #338): unit-gc builds and nogo-checks
+          # gc_test, the biggest Go package, and then runs the gc_sim corpus
+          # against it. Under the caps above it still lost the runner twice
+          # (shutdown signal at 23 min during nogo gc_test; "lost
+          # communication" at 53 min). Give that lane more headroom; later
+          # home rc lines override the earlier ones.
+          if [ "$LANE" = unit-gc ]; then
+            {
+              echo 'build --jobs=2'
+              echo 'build --local_resources=memory=HOST_RAM*.45'
+              echo 'test --local_test_jobs=2'
+            } >> "$HOME/.bazelrc"
+            echo "fork CI: unit-gc extra caps: 2 jobs, local memory HOST_RAM*.45, 2 local test jobs" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # A memory trace in the job log, so a runner death leaves evidence
+          # (the steps after it never run when the VM is lost).
+          ( while sleep 60; do
+              echo "[fork-ci mem] $(date -u +%T) $(free -m | awk '/^Mem/{printf "used=%sM avail=%sM", $3, $7} /^Swap/{printf " swap=%sM", $3}') load=$(cut -d' ' -f1 /proc/loadavg)"
+            done ) &
           free -m
           swapon --show
           echo "fork CI: +12G swap at $swap, swappiness 10, runner agent reniced; home rc caps: Bazel server -Xmx3g, 3 jobs, cpu HOST_CPUS-1, local memory HOST_RAM*.6, 2 workers" >> "$GITHUB_STEP_SUMMARY"
@@ -1027,6 +1048,12 @@ jobs:
       # pins before running them, under the key it restored (its "Restore
       # Bazelisk and Bazel"), from the same lane on the same pushes, so the
       # other lanes download neither.
+      - name: Memory and kernel log (fork repository's own CI)
+        if: always() && needs.rbe.outputs.mode == 'local'
+        run: |
+          free -m || true
+          swapon --show || true
+          sudo dmesg -T 2>/dev/null | grep -iE 'oom|killed process|out of memory|hung task' | tail -20 || true
       - name: Save Bazelisk and Bazel
         if: always() && matrix.lane == 'unit' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bazel.outcome == 'success' && steps.bazel.outputs.bin-cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
