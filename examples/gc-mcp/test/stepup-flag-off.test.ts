@@ -68,6 +68,20 @@ describe("step-up OFF (GC_MCP_STEPUP_TOTP unset): byte-for-byte what 41e57253e8 
       for (const n of ["unlock", "lock_now", "unlock_status", "run_command"]) expect(t.map((x: any) => x.name)).not.toContain(n);
     }
   });
+  it("gcw-lfhh4: GC_MCP_SPAWN_TEMPLATES unset or empty lists exactly the baseline to read and write tokens; set, it only adds spawn_session for write tokens", async () => {
+    for (const spawnTemplates of [undefined, []]) {
+      s = await boot({ writes: { enabled: true, ...(spawnTemplates ? { spawnTemplates } : {}) } });
+      expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read")).token.access_token))).toBe(BASELINE.writesOnRead);
+      expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token))).toBe(BASELINE.writesOnWrite);
+      expect(digestTools(await s.tools((await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token))).toBe(BASELINE.writesOnWriteChatgpt);
+      s.close();
+    }
+    s = await boot({ writes: { enabled: true, spawnTemplates: ["lab/helper"] } });
+    expect(digestTools(await s.tools((await s.login(CLAUDE, CB, "gc:read")).token.access_token))).toBe(BASELINE.writesOnRead);
+    const write = await s.tools((await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    expect(write.map((t: any) => t.name)).toContain("spawn_session");
+    expect(digestTools(write.filter((t: any) => t.name !== "spawn_session"))).toBe(BASELINE.writesOnWrite);
+  });
   it("gcw-xbixf switches all off (chat reads, 10 s wait default, reply_words), and gcw-lads7's anything back: read and write tokens see the lists from before gcw-xbixf", async () => {
     const off = { chatReads: false, waitDefault10s: false, replyWords: false, anythingBack: false, mailNotify: false, voiceReplyBudget: false, sendWait: false, voiceLine: false, catalog: false };
     s = await boot({ deps: off });

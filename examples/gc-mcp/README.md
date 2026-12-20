@@ -36,7 +36,7 @@ No dynamic registration, no CIMD, no change to the owner passphrase gate.
 
 Write control (Phase 4, `GC_MCP_WRITES_ENABLED=1`): `send_to_session(session, text, intent)` (intent `default|follow_up|interrupt_now`) and
 `respond_to_session(session, action, text?, request_id?)` and `stop_turn(session)`, implemented with the supervisor's `submit-session`, `respond-session` and session `stop`
-operations (the blessed way, not tmux). The client sends only the eight approved operations in the fixed table in `gc-client.ts`; tests exclude kill, reset, close, delete, config and
+operations (the blessed way, not tmux). The client sends only the nine approved operations in the fixed table in `gc-client.ts`; tests exclude kill, reset, close, delete, config and
 forced reassignment. `stop_turn` stops the current turn the provider's way (Escape for Claude); the session keeps running with its conversation and no message is sent.
 A session with an open question refuses typed text (409 `pending_interaction`): `send_to_session` then answers `sent: false, reason: "waiting_for_answer"` with the
 question's `pending {request_id, kind, prompt, options}`, never "could not be confirmed", and the refusal is neither cached nor journaled, so the same message sent after the
@@ -47,6 +47,17 @@ works in the terminal. `dismiss` goes to core unchanged with the open `request_i
 `gc:write` token and are annotated `destructiveHint: true`; text <= 4000 plain characters; 20 writes/minute per OAuth client (`GC_MCP_WRITE_PER_MINUTE`) under a global cap (`GC_MCP_WRITE_GLOBAL_PER_MINUTE`, default 20, so the unset total is unchanged); `GC_MCP_DOMAIN_WRITES=0` turns off the five mail and bead tools; `GC_MCP_PROVENANCE=1` labels sent text `[via gc-mcp · <client name> · <client tag>]`; the session must exist; NO session is denied by default (gc3 is the owner's machine: `gc:write` sends to any session, `gc:read` reads any session, and a session a person is attached to is treated like any other). The lists are OPTIONAL operator settings, empty by default: `GC_MCP_WRITE_DENY_SESSIONS`, `GC_MCP_WRITE_ALLOW_SESSIONS`, `GC_MCP_READ_DENY_SESSIONS`, `GC_MCP_PEEK_ALLOW`, and `GC_MCP_WRITE_ALLOW_ATTACHED=0` to refuse attached sessions (the write lists also guard the mail recipient and the `bead_sling` target); every attempt,
 sent or refused, is audited (client name and client-id tag, target, intent, length, an 80-character redacted preview, outcome); `WRITES_DISABLED` in the state dir turns writes off for the next
 request while reads keep working. `confirmWrite()` in `src/writes.ts` is the single place a later second factor (TOTP/push) slots in; it allows today.
+
+`spawn_session(template, alias?, title?, message?)` (listed only when `GC_MCP_SPAWN_TEMPLATES` names at least one template; unset or empty leaves tools/list
+byte-identical) starts a city session with the supervisor's `create-session` (`kind: "agent"`; options, metadata and project are never sent). The template must be
+one of the exact qualified names in `GC_MCP_SPAWN_TEMPLATES` AND a configured agent or pool in `GET /agents` (never a pool instance), the alias must be one Gas City
+accepts, the session it would start must pass the read lists (`GC_MCP_READ_DENY_SESSIONS`, `GC_MCP_PEEK_ALLOW`) and the write lists, and a suspended city is refused.
+It goes through the same rails as `send_to_session`: step-up unlock, the confirmation hook, the write buckets plus its own stricter bucket (3 spawns per 10 minutes per
+client, `GC_MCP_SPAWN_PER_10_MINUTES`), the kill switch, and one audit line (client tag, template, alias, request id, new session id, outcome). Each call has a fresh
+Idempotency-Key kept in the private send journal: a retry after a lost response re-sends that same key, so the supervisor answers `replayed: true` and never starts a
+second session; a retry of an accepted spawn only re-checks it. The create is asynchronous, so the tool then reads `get-request-outcome` for at most 12 s:
+`request.result.session.create` returns the session id and alias, plus (when `message` was given) a send handle from before the POST, so `wait_for_reply` gets the first
+answer; `request.failed` is one sentence with its `error_code`; still pending returns `request_id` and a continuation `spawn_session{request_id}` that only re-checks.
 
 `briefing` answers "how are my agents doing?" in ONE call, in two shapes of the same facts. `format: "text"` (the default, for chat clients that read the answer) keeps full
 names, full titles and ids, lists every working agent with its task id and title, every open human decision with its id, asker and full question, flagged mail with its id, and ends

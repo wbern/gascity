@@ -9,7 +9,7 @@ import path from "node:path";
 import { GcClient, GcError, MAX_WRITE_BYTES } from "./gc-client.js";
 import { RateLimiter, WRITE_SCOPE } from "./oauth.js";
 import { redactText } from "./redact.js";
-import { disambiguation, identifiers, labelOf, listPages, normalize, resolveSession, type SessionRef } from "./sessions.js";
+import { disambiguation, identifiers, labelOf, listPages, normalize, resolveSession, spokenName, type SessionRef } from "./sessions.js";
 import { clip, speakName } from "./text.js";
 import { clientTag, type AuditEvent } from "./audit.js";
 
@@ -17,6 +17,9 @@ import { SendMarkers } from "./reply-state.js";
 import { SendJournal } from "./send-journal.js";
 import { ReplyStateError } from "./private-json.js";
 import { QUESTION_DISMISS, QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQuestion, optionNamed, readPending, spokenOptions, type Pending } from "./pending.js";
+import { MAX_TITLE, SPAWN_PER_WINDOW, SPAWN_POLL_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, SPAWN_WINDOW_MS, readOutcome, validAlias, validTemplate, validateTemplates, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
+import type { SpawnAttempt } from "./send-journal.js";
+import type { Clock } from "./tools.js";
 export { SendMarkers } from "./reply-state.js";
 export { WRITE_SCOPE };
 export const MAX_WRITE_TEXT = 4000;
@@ -86,7 +89,8 @@ export function validatePatterns(list: string[], what: string): string[] {
 }
 
 /** principal (the OAuth client id) and fam (its token family) are present only when the caller has them. */
-export interface ConfirmCtx { client: string; principal?: string; fam?: string; session: string; kind: "submit" | "respond" | "stop" | DomainOp; intent?: string; length: number }
+/** session: the session written to, or for a spawn the template started. */
+export interface ConfirmCtx { client: string; principal?: string; fam?: string; session: string; kind: "submit" | "respond" | "stop" | "spawn" | DomainOp; intent?: string; length: number }
 /** say: the exact words to answer a refusal with; code: the audited reason; onSent: called once the write was sent. */
 export interface Confirmation { allow: boolean; reason?: string; say?: string; code?: string; onSent?: () => void }
 /**
@@ -144,6 +148,8 @@ class Directory {
     }));
   }
   async agentExists(name: string): Promise<boolean> { return (await this.configuredAgents()).some((a) => a.name === name || a.pool === name || isPoolInstance(a, name)); }
+  /** A template a session can be created from: a configured agent's own name, or a pool's name. Never a pool instance (`<pool>-<N>`). */
+  async isTemplate(name: string): Promise<boolean> { return (await this.configuredAgents()).some((a) => a.pool === name || (a.name === name && typeof a.pool !== "string")); }
   /**
    * The name and everything it can reach: matched like the session resolver's exact tier (normalize), never by partial match. A slash-less name also
    * reaches sessions and agents whose name has that basename (crm/steve for steve), and a pool instance name reaches its pool. Each widening only adds
@@ -186,10 +192,15 @@ export interface WriteConfig {
   replayWindowMs?: number;    // default 60 s
   provenance?: boolean;       // default FALSE (GC_MCP_PROVENANCE): true prefixes session messages, mail bodies and bead descriptions with PROVENANCE_FORMAT
   domainWrites?: boolean;     // default TRUE (GC_MCP_DOMAIN_WRITES): false hides and refuses mail_send, mail_reply, mail_mark_read, bead_create, bead_sling
+  spawnTemplates?: string[];  // GC_MCP_SPAWN_TEMPLATES: exact agent templates spawn_session may start; empty or unset = the tool is not listed and refuses
+  spawnPerWindow?: number;    // GC_MCP_SPAWN_PER_10_MINUTES: spawns per principal per 10 minutes, default 3, on top of the write buckets
   confirm?: (ctx: ConfirmCtx) => Promise<Confirmation>;
 }
 export interface WriteCtx { client: string; principal?: string; fam?: string; scopes: string[]; grant?: string }   // grant: client id + token family, always set over HTTP (MCP tasks belong to it)
 export interface WriteResult { text: string; structured: Record<string, unknown> }
+/** spawn_session's read policy (access.ts readVerdict over the session the template would start) and its clock for the bounded outcome read. */
+export interface SpawnOpts { readable: (ref: SessionRef) => { ok: true } | { ok: false; reason: string }; clock: Clock }
+type SpawnLog = (result: string, ok: boolean, more?: { session?: string; request_id?: string }) => void;
 
 /** The fields of an accepted domain write's API response that are passed on: ids, and mail's notify and dedup outcome (gcw-5vp0x). */
 function domainResponse(raw:Record<string,unknown>):Record<string,unknown>{
@@ -217,6 +228,9 @@ export class WriteGate {
   private replays = new Map<string, { at: number; res: WriteResult }>();
   readonly markers: SendMarkers;
   private journal?: SendJournal;
+  private spawnLog: SendJournal;          // the journal, or a memory-only one when no journal file is set: a spawn's key is always kept
+  private spawnLimiter: RateLimiter;      // per principal, on top of the write buckets
+  private spawnTemplates: string[];
   constructor(private gc: GcClient, private cfg: WriteConfig, private audit: (e: AuditEvent) => void, private nowMs: () => number = Date.now, markers?: SendMarkers) {
     this.deny = validatePatterns(cfg.deny ?? DEFAULT_WRITE_DENY, "write deny list");
     this.allow = cfg.allow?.length ? validatePatterns(cfg.allow, "write allow list") : undefined;
@@ -225,6 +239,9 @@ export class WriteGate {
     this.globalLimiter = new RateLimiter(cfg.globalPerMinute ?? Math.max(20, perClient), 60_000, nowMs);   // unset: today's 20 in total
     this.markers = markers ?? new SendMarkers();
     this.journal = cfg.journalFile ? new SendJournal(cfg.journalFile, nowMs) : undefined;
+    this.spawnLog = this.journal ?? new SendJournal(undefined, nowMs);
+    this.spawnTemplates = validateTemplates(cfg.spawnTemplates ?? [], "spawn templates");
+    this.spawnLimiter = new RateLimiter(cfg.spawnPerWindow ?? SPAWN_PER_WINDOW, SPAWN_WINDOW_MS, nowMs);
   }
 
   /** Writes are on: enabled by config and the WRITES_DISABLED kill switch is absent. Reads are never affected by it. */
@@ -440,6 +457,177 @@ export class WriteGate {
     })();
     this.domainPending.set(digest,attempt);
     try{return await attempt;}finally{this.domainPending.delete(digest);}
+  }
+
+  /** spawn_session is on: writes are active and at least one template is allowlisted (GC_MCP_SPAWN_TEMPLATES). */
+  get spawnActive(): boolean { return this.active && this.spawnTemplates.length > 0; }
+
+  /**
+   * spawn_session: starts a session from an allowlisted agent template (create-session, kind agent), then reads the request's outcome for at most
+   * SPAWN_WAIT_MS. With request_id alone it only re-checks a spawn this caller started: nothing is POSTed.
+   */
+  spawn(ctx: WriteCtx, a: SpawnArgs, o: SpawnOpts): Promise<WriteResult> {
+    return a.request_id === undefined ? this.startSpawn(ctx, a, o) : this.recheckSpawn(ctx, a, o);
+  }
+
+  /** One audit line per spawn call, with its final outcome: who, template, alias, request, resulting session. */
+  private spawnLogger(ctx: WriteCtx, template: string | undefined, alias: string | undefined, message: string): SpawnLog {
+    return (result, ok, more = {}) => this.audit({ kind: "write", app: ctx.client, client: clientTag(ctx.principal ?? ctx.client), intent: "spawn_session", target: template ?? "unknown",
+      ...(template ? { template } : {}), ...(alias ? { alias } : {}), length: message.length, preview: message || undefined, result, ok, ...more });
+  }
+
+  private async startSpawn(ctx: WriteCtx, a: SpawnArgs, o: SpawnOpts): Promise<WriteResult> {
+    const said = (v: unknown) => (typeof v === "string" ? clip(redactText(v), 64) : undefined);
+    const template = validTemplate(a.template) ? a.template : undefined, alias = validAlias(a.alias) ? a.alias : undefined;
+    const message = typeof a.message === "string" ? a.message : "", title = typeof a.title === "string" ? a.title : undefined;
+    const log = this.spawnLogger(ctx, template ?? said(a.template), alias ?? said(a.alias), message);
+    const refuse = (reason: string, text: string, more: Record<string, unknown> = {}): WriteResult => { log(reason, false); return { text: clip(text, 280), structured: { sent: false, reason, ...more } }; };
+    // 1. input shape (the tool schema already limits these; this is the second wall)
+    if (!template) return refuse("bad_input", "Say which agent template to start, by its exact qualified name. Nothing was started.");
+    if (a.alias !== undefined && !alias) return refuse("bad_alias", "Gas City would refuse that alias: letters, digits, dot, dash and underscore, at most 64 characters. Nothing was started.");
+    if (a.title !== undefined && (title === undefined || !title.trim() || title.length > MAX_TITLE || CONTROL.test(title))) return refuse("bad_input", `The title must be 1 to ${MAX_TITLE} characters of plain text. Nothing was started.`);
+    if (a.message !== undefined && (typeof a.message !== "string" || !message.trim() || message.length > MAX_WRITE_TEXT || CONTROL.test(message))) return refuse("bad_input", `The message must be 1 to ${MAX_WRITE_TEXT} characters of plain text. Nothing was started.`);
+    const body = { kind: "agent", name: template, ...(alias ? { alias } : {}), ...(title !== undefined ? { title } : {}), ...(a.message !== undefined ? { message: this.cfg.provenance ? this.label(ctx, message) : message } : {}) };
+    if (Buffer.byteLength(JSON.stringify(body), "utf8") > MAX_WRITE_BYTES) return refuse("bad_input", "That request is too large to send; make the message shorter. Nothing was started.");
+    // 2. scope, enable flag and kill switch
+    if (!ctx.scopes.includes(WRITE_SCOPE)) return refuse("no_write_scope", "This connection only has read access. Reconnect and grant the gc:write scope to start sessions.");
+    if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.");
+    // 3. the template allowlist, then the read and write lists over the session it would start: never start what may not be read or written
+    if (!this.spawnTemplates.length) return refuse("spawn_disabled", "Starting sessions is switched off by the owner.");
+    const ref: SessionRef = { id: "", template, agent_name: template, ...(alias ? { alias } : {}) };
+    const name = spokenName(ref);
+    if (!this.spawnTemplates.includes(template)) return refuse("template_not_allowed", `${name} is not on the list of templates I may start, so nothing was started.`);
+    const readable = o.readable(ref);
+    if (!readable.ok) return refuse(readable.reason, readable.reason === "denied_session" ? `${name} is on the protected list, so I will not start it.` : `${name} is not on the list of agents I may read, so I will not start it.`);
+    const perm = this.permits(ref);
+    if (!perm.ok) return refuse(perm.reason, perm.reason === "denied_session" ? `${name} is on the do-not-write list, so nothing was started.` : `${name} is not on the write allow list, so nothing was started.`);
+    // 4. a configured agent or pool of that name (GET /agents), in a city that is not suspended (GET /status)
+    try {
+      if (!(await new Directory(this.gc).isTemplate(template))) return refuse("unknown_template", `${name} is not a configured agent or pool in this city, so nothing was started.`);
+      if ((await this.gc.get<{ suspended?: unknown }>("/status"))?.suspended === true) return refuse("city_suspended", "The city is suspended, so nothing was started. Resume it first.");
+    } catch (e) {
+      if (e instanceof DirectoryIncomplete) return refuse("agents_incomplete", "The agent list is incomplete, so I cannot check that template. Nothing was started.");
+      return refuse(`lookup_failed:${e instanceof GcError ? e.status : "error"}`, "Gas City could not be reached to check that template, so nothing was started.");
+    }
+    // 5. the same request again within the replay window (clients retry): re-check it, or re-send it under its journaled key if its response was lost
+    const grant = this.grant(ctx);
+    const rkey = crypto.createHash("sha256").update([grant, "spawn", template, alias ?? "", title ?? "", a.message === undefined ? "" : message].join("\u0000")).digest("hex");
+    const inflight = this.sessionPending.get(rkey);
+    if (inflight) { const r = await inflight; return { text: r.text, structured: { ...r.structured, replayed: true } }; }
+    const attempt = (async (): Promise<WriteResult> => {
+      const earlier = this.spawnLog.spawnRetry(grant, rkey, this.nowMs() - (this.cfg.replayWindowMs ?? REPLAY_WINDOW_MS));
+      if (earlier) return earlier.outcome === "accepted" ? this.followSpawn(ctx, earlier, o, log, true) : this.postSpawn(ctx, earlier, body, o, log, true);
+      // 6. rate limits (the spawn bucket and the write buckets: all or none) and 7. the second-factor hook, in send_to_session's order
+      const rate = (): WriteResult | undefined => {
+        const key = `client:${ctx.principal ?? ctx.client}`;
+        if (this.spawnLimiter.blocked(key)) return refuse("rate_limited", "Too many sessions started in the last ten minutes. Try again later.", { limit: "spawn" });
+        const full = this.spend(ctx);
+        if (full) return refuse("rate_limited", "Too many actions in the last minute. Try again shortly.", { limit: full });
+        this.spawnLimiter.hit(key);
+        return undefined;
+      };
+      if (!this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
+      let c: Confirmation;
+      try { c = await (this.cfg.confirm ?? confirmWrite)(this.confirmCtx(ctx, template, "spawn", message.length)); }
+      catch { return refuse("confirmation_failed", "Owner confirmation could not be checked, so nothing was started."); }
+      if (!c.allow) return refuse(c.code ?? "confirmation_refused", c.say ?? `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was started.`);
+      if (this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
+      if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.");
+      // 8. a fresh Idempotency-Key, journaled before the POST
+      const key = crypto.randomUUID(), since = this.nowMs(), digest = crypto.createHash("sha256").update(`${rkey}\u0000${key}`).digest("hex");
+      this.spawnLog.beginSpawn({ digest, requestDigest: rkey, client: grant, operation: "spawn", template, ...(alias ? { alias } : {}), withMessage: a.message !== undefined, key, since, expiresAt: since + SPAWN_TRACK_MS });
+      return this.postSpawn(ctx, this.spawnLog.spawnByDigest(grant, digest)!, body, o, log, false, c.onSent);
+    })();
+    this.sessionPending.set(rkey, attempt);
+    try { return await attempt; } finally { this.sessionPending.delete(rkey); }
+  }
+
+  /** POSTs the create under the spawn's own key. A 4xx proves nothing was started (the intent is dropped); anything else may have been accepted, so the key is kept for a retry. */
+  private async postSpawn(ctx: WriteCtx, e: SpawnAttempt, body: Record<string, unknown>, o: SpawnOpts, log: SpawnLog, replayed: boolean, onSent?: () => void): Promise<WriteResult> {
+    const name = spokenName({ id: "", template: e.template, ...(e.alias ? { alias: e.alias } : {}) });
+    let r: Record<string, unknown>;
+    try { r = (await this.gc.write("spawn", "city", body, e.key)) as Record<string, unknown>; }
+    catch (err) {
+      if (err instanceof ReplyStateError) throw err;
+      if (err instanceof GcError && err.status >= 400 && err.status < 500) {
+        this.spawnLog.drop(e.client, e.digest);
+        log("spawn_refused", false);
+        const detail = clip(redactText(err.message), 120);
+        return { text: clip(`Gas City refused to start ${name}: ${detail}.`, 280), structured: { sent: false, reason: "spawn_refused", status: err.status, ...(err.code ? { code: err.code } : {}), detail } };
+      }
+      this.spawnLog.updateSpawn(e.client, e.digest, { outcome: "unknown" });
+      log("outcome_unknown", false);
+      return { text: clip(`I could not confirm that Gas City got the request to start ${name}. Ask again the same way: it re-sends the same request, so it cannot start twice.`, 280),
+        structured: { sent: false, reason: "outcome_unknown", status: err instanceof GcError ? err.status : 0, template: e.template, idempotency_key: e.key, completion: "not_proven" } };
+    }
+    const requestId = typeof r.request_id === "string" && REQUEST_ID.test(r.request_id) ? r.request_id : undefined;
+    const cursor = typeof r.event_cursor === "string" && REQUEST_ID.test(r.event_cursor) ? r.event_cursor : undefined;
+    const accepted = this.spawnLog.updateSpawn(e.client, e.digest, { outcome: "accepted", ...(requestId ? { requestId } : {}), ...(cursor ? { cursor } : {}) });
+    onSent?.();
+    return this.followSpawn(ctx, accepted, o, log, replayed || r.replayed === true);
+  }
+
+  /** spawn_session{request_id}: re-checks a spawn this caller (client and token family) started. Read-only: never POSTs. */
+  private async recheckSpawn(ctx: WriteCtx, a: SpawnArgs, o: SpawnOpts): Promise<WriteResult> {
+    const id = typeof a.request_id === "string" && REQUEST_ID.test(a.request_id) ? a.request_id : undefined;
+    const e = id ? this.spawnLog.spawnByRequest(this.grant(ctx), id) : undefined;
+    const log = this.spawnLogger(ctx, e?.template, e?.alias, "");
+    const refuse = (reason: string, text: string): WriteResult => { log(reason, false, id ? { request_id: id } : {}); return { text, structured: { sent: false, reason } }; };
+    if (!id || a.template !== undefined || a.alias !== undefined || a.title !== undefined || a.message !== undefined) return refuse("bad_input", "To re-check a start, pass its request_id alone. Nothing was started.");
+    if (!ctx.scopes.includes(WRITE_SCOPE)) return refuse("no_write_scope", "This connection only has read access. Reconnect and grant the gc:write scope to start sessions.");
+    if (!e) return refuse("unknown_request", "I have no record of that start request for this connection, so there is nothing to re-check. Check list_sessions.");
+    return this.followSpawn(ctx, e, o, log, false);
+  }
+
+  /** Reads the request outcome until it is terminal or SPAWN_WAIT_MS has passed. A created session with a message gets one send handle, from before the POST. */
+  private async followSpawn(ctx: WriteCtx, e: SpawnAttempt, o: SpawnOpts, log: SpawnLog, replayed: boolean): Promise<WriteResult> {
+    const name = spokenName({ id: "", template: e.template, ...(e.alias ? { alias: e.alias } : {}) });
+    const base = { template: e.template, ...(e.alias ? { alias: e.alias } : {}), request_id: e.requestId, idempotency_key: e.key, ...(replayed ? { replayed: true } : {}) };
+    if (!e.requestId || !e.cursor) {
+      log("accepted_untracked", true);
+      return { text: clip(`Gas City accepted the request to start ${name} but gave nothing to follow it by. Check list_sessions before asking again.`, 280), structured: { sent: true, state: "untracked", ...base } };
+    }
+    const more = { request_id: e.requestId };
+    const deadline = o.clock.now() + SPAWN_WAIT_MS;
+    let out: SpawnOutcome | { state: "gone" } = { state: "pending" }, lastError: string | undefined;
+    for (;;) {
+      try { out = readOutcome(await this.gc.get(`/request/${encodeURIComponent(e.requestId)}`, { after_seq: e.cursor }, Math.max(1, Math.min(8_000, deadline - o.clock.now()))), e.requestId); lastError = undefined; }
+      catch (err) {
+        if (err instanceof GcError && err.status === 404) out = { state: "gone" };
+        else lastError = err instanceof GcError ? clip(redactText(err.message), 80) : "unexpected error";   // reported with the pending answer if it lasts
+      }
+      if (out.state !== "pending" || o.clock.now() + SPAWN_POLL_MS > deadline) break;
+      await o.clock.sleep(SPAWN_POLL_MS);
+    }
+    switch (out.state) {
+      case "created": {
+        const id = out.session.id, client = ctx.principal ?? ctx.client;
+        // Read fresh with no await before the write, so two concurrent re-checks never mint two handles.
+        const cur = this.spawnLog.spawnByDigest(e.client, e.digest);
+        const handle = cur?.handle ?? ((cur ?? e).withMessage ? this.markers.create(client, id, e.since) : undefined);
+        if (cur && (cur.session !== id || cur.handle !== handle)) this.spawnLog.updateSpawn(e.client, e.digest, { session: id, ...(handle ? { handle } : {}) });
+        log("created", true, { ...more, session: id });
+        const alias = out.session.alias || e.alias;
+        return { text: clip(`Started ${spokenName({ id, alias, template: out.session.template || e.template })}.${handle ? " Your message is its first turn: use wait_for_reply with the handle for the answer." : ""}`, 280),
+          structured: { sent: true, state: "created", session: id, name: alias || out.session.template || e.template, ...base, ...(alias ? { alias } : {}),
+            ...(handle ? { handle, marker: markerOf(e.since), handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven" } : {}) } };
+      }
+      case "failed":
+        log("spawn_failed", false, more);
+        return { text: clip(`Gas City could not start ${name}: ${clip(redactText(out.code), 64)}.`, 280),
+          structured: { sent: false, reason: "spawn_failed", error_code: clip(redactText(out.code), 64), error_message: clip(redactText(out.message), 300), ...(out.session ? { session_id: out.session } : {}), ...base } };
+      case "unknown":
+        log("outcome_unknown", false, more);
+        return { text: out.why === "unreadable" ? `Gas City answered about starting ${name} in a way I cannot read. Check list_sessions before asking again.` : `Gas City lost track of whether ${name} started. Check list_sessions before asking again.`,
+          structured: { sent: false, reason: "outcome_unknown", detail: out.why, ...base } };
+      case "gone":
+        log("request_unknown", false, more);
+        return { text: `Gas City no longer knows the request to start ${name}. Check list_sessions before asking again.`, structured: { sent: false, reason: "request_unknown", ...base } };
+      default:
+        log("pending", true, more);
+        return { text: clip(`Gas City is still starting ${name}. Check again with spawn_session and its request_id; that only re-checks and never starts another.`, 280),
+          structured: { sent: true, state: "pending", ...base, continue: { tool: "spawn_session", arguments: { request_id: e.requestId } }, ...(lastError ? { last_error: lastError } : {}) } };
+    }
   }
 
   private async run(ctx: WriteCtx, kind: "submit" | "respond" | "stop" | DomainOp, query: string | undefined, preview: string, intent: Intent | undefined,

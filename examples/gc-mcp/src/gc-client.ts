@@ -28,6 +28,7 @@ export const WRITE_OPS = {
   mail_mark_read: { path: "/mail/{id}/read", operationId: "post-v0-city-by-city-name-mail-by-id-read" },
   bead_create: { path: "/beads", operationId: "create-bead" },
   bead_sling: { path: "/sling", operationId: "post-v0-city-by-city-name-sling" },
+  spawn: { path: "/sessions", operationId: "create-session" },
 } as const;
 export type WriteOp = keyof typeof WRITE_OPS;
 /** A transcript segment can be large; it is read with a higher cap than other calls, and a bigger one is reported as "too large" (never as "Gas City is down"). */

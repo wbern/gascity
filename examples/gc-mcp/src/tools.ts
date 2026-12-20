@@ -7,7 +7,8 @@ import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
-import { buildVoiceTools, MAX_WAIT_S, waitForReply } from "./voice.js";
+import { buildVoiceTools, MAX_WAIT_S, realClock, waitForReply } from "./voice.js";
+import { MAX_TEMPLATE, MAX_TITLE } from "./spawn.js";
 import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
 import { buildCatalogTools } from "./catalog.js";
@@ -282,6 +283,16 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       annotations: { destructiveHint: true, openWorldHint: false, idempotentHint: true },
       handler: async (a) => gate.stop(who, a.session === undefined ? undefined : String(a.session)),
     },
+    // gcw-lfhh4: listed only when GC_MCP_SPAWN_TEMPLATES names at least one template, so without it tools/list is exactly as before.
+    ...(gate.spawnActive ? [{
+      name: "spawn_session", title: "Start a new agent session", isWrite: true as const,
+      description: "Use when the person asks to start a new agent session. template: an exact agent template the owner allows; optional alias, title and message (its first turn). Waits up to 12 s and returns the new session, with a handle for wait_for_reply when a message was given. Still starting: call again with only its request_id, which re-checks and never starts another.",
+      inputShape: { template: z.string().min(1).max(MAX_TEMPLATE).optional().describe("Exact qualified agent template name, one the owner allows."), alias: z.string().min(1).max(64).optional(),
+        title: z.string().min(1).max(MAX_TITLE).optional(), message: z.string().min(1).max(MAX_WRITE_TEXT).optional(),
+        request_id: z.string().min(1).max(128).optional().describe("Only to re-check a start that was still pending; pass it alone.") },
+      annotations: WRITE_ANN,
+      handler: async (a: Record<string, unknown>) => gate.spawn(who, a, { readable: (ref) => readVerdict(d, who, ref), clock: d.clock ?? realClock }),
+    }] : []),
   ];
   const domainMeta:Record<DomainOp,[string,string]>={
     mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body.'+(d.mailNotify===false?'':' Set notify when the agent should act on it soon, and dedup for a repeating alert; their descriptions say exactly what each does.')],
