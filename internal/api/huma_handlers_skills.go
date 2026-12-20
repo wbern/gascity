@@ -40,13 +40,14 @@ const skillListDescription = "The skills the city's agents can receive, read fro
 	"an agent's private skills are rows of scope `agent:<qualified agent name>`. " +
 	"`agents` lists who receives each row, by the resolution the skill materializer uses: shared catalogs, then the agent's private skills, then skill_include/skill_exclude; an agent whose provider has no skill directory receives none. " +
 	"With `agent`, only the rows that agent receives are listed. " +
-	"Paths are relative to the skills directory the skill was found in, never absolute. A catalog that cannot be read leaves the list partial."
+	"Paths are relative to the skills directory the skill was found in, never absolute. " +
+	"A catalog that cannot be read leaves the list partial: the list holds none of that catalog's skills, while the skill materializer keeps its last-good cached copy of a shared catalog, so a running session can hold skills the list does not show."
 
 // skillGetDescription is the published contract of GET /skill/{name}.
 const skillGetDescription = "One skill's SKILL.md, or with `file` another file of its directory, as UTF-8 text capped at 64 KiB (`truncated` marks a cut), " +
 	"together with the files of its directory (at most 200, dotfiles left out). " +
 	"`scope` picks the row when a name has several; without it the `city` row is read, or the name's only row, and a name in several non-city scopes is refused with 409 `ambiguous-reference`. " +
-	"A `file` that holds a NUL byte, is absolute, leaves the skill directory, or is reached through a symlink that leaves it or is absolute is refused with 400; a file that is missing, a directory, a dotfile or a symlink to one is 404 `skill-file-not-found`; a file that is not UTF-8 text, or holds a NUL byte, is 415 `skill-file-not-text`. " +
+	"A `file` that holds a NUL byte, is absolute, leaves the skill directory, or is reached through a symlink that leaves it, is absolute or loops is refused with 400; a file that is missing, under a file, a directory, a dotfile or a symlink to one is 404 `skill-file-not-found`; a file that is not UTF-8 text, or holds a NUL byte, is 415 `skill-file-not-text`. " +
 	"The file list leaves out every file such a read would refuse."
 
 // skillKey identifies one catalog row: a skill name as one scope sees it.
@@ -169,8 +170,9 @@ func buildSkillCatalog(cfg *config.City) *skillCatalog {
 
 // loadSharedCatalog reads the shared skill catalog for rigName ("" for the
 // city's). A catalog that cannot be read is empty, never the entries read
-// before the error: the materializer gives agents none of it, so the API
-// shows none of it either.
+// before the error. The materializer instead keeps its last-good cached
+// catalog when it has one, so a running session can hold skills the API
+// does not show; callers mark the result partial.
 func loadSharedCatalog(cfg *config.City, rigName string) (materialize.CityCatalog, error) {
 	cat, err := materialize.LoadSharedCatalog(cfg, rigName)
 	if err != nil {
@@ -421,19 +423,17 @@ var (
 // statSkillFile checks that rel names a file a skill read may return: one
 // os.Root reaches (inside skillDir, through no symlink that leaves it and
 // no absolute symlink), that is a regular file and that, its symlinks
-// resolved, is neither a dotfile nor under a dot directory. The read and
-// the file list both apply it, so a listed file is a readable one.
-func statSkillFile(root *os.Root, skillDir, rel string) error {
+// resolved, is neither a dotfile nor under a dot directory. base is
+// skillDir with its symlinks resolved, which the caller computes once.
+// The read and the file list both apply it, so a listed file is a
+// readable one.
+func statSkillFile(root *os.Root, skillDir, base, rel string) error {
 	info, err := root.Stat(rel)
 	if err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() {
 		return errSkillFileNotRegular
-	}
-	base, err := filepath.EvalSymlinks(skillDir)
-	if err != nil {
-		return err
 	}
 	target, err := filepath.EvalSymlinks(filepath.Join(skillDir, rel))
 	if err != nil {
@@ -460,8 +460,12 @@ func readSkillFile(skillDir, rel string) (string, bool, error) {
 		return "", false, skillReadError(rel, err)
 	}
 	defer root.Close() //nolint:errcheck // read-only handle
+	base, err := filepath.EvalSymlinks(skillDir)
+	if err != nil {
+		return "", false, skillOpenError(rel, err)
+	}
 	// The check precedes the open: opening a FIFO would block.
-	if err := statSkillFile(root, skillDir, rel); err != nil {
+	if err := statSkillFile(root, skillDir, base, rel); err != nil {
 		return "", false, skillOpenError(rel, err)
 	}
 	f, err := root.Open(rel)
@@ -492,18 +496,21 @@ func readSkillFile(skillDir, rel string) (string, bool, error) {
 	return string(data), truncated, nil
 }
 
-// skillOpenError is the response to an error reaching rel: missing, hidden
-// or not a regular file is 404; a path os.Root refuses is 400; anything
-// else is logged and is 500.
+// skillOpenError is the response to an error reaching rel: missing, hidden,
+// under a file (ENOTDIR) or not a regular file is 404; a path os.Root
+// refuses, or a symlink loop (ELOOP), is 400; anything else is logged and
+// is 500.
 func skillOpenError(rel string, err error) error {
 	name := filepath.ToSlash(rel)
 	switch {
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errSkillFileHidden):
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR), errors.Is(err, errSkillFileHidden):
 		return apierr.SkillFileNotFound.Msg("skill file " + name + " not found")
 	case errors.Is(err, errSkillFileNotRegular):
 		return apierr.SkillFileNotFound.Msg("skill file " + name + " is not a regular file")
 	case errors.Is(err, errSkillFileOutside), rootRefused(err):
 		return apierr.InvalidRequest.Msg("file " + name + " resolves outside the skill directory or through an absolute symlink")
+	case errors.Is(err, syscall.ELOOP):
+		return apierr.InvalidRequest.Msg("file " + name + " is reached through a symlink loop")
 	}
 	return skillReadError(rel, err)
 }
@@ -551,6 +558,12 @@ func listSkillFiles(skillDir string) ([]string, bool) {
 		return files, false
 	}
 	defer root.Close() //nolint:errcheck // read-only handle
+	// Resolved once for the walk. Without it no symlink can be checked, so
+	// none is listed; regular files still are.
+	base, baseErr := filepath.EvalSymlinks(skillDir)
+	if baseErr != nil {
+		log.Printf("api: listing skill directory %s: %v", skillDir, baseErr)
+	}
 	truncated := false
 	err = filepath.WalkDir(skillDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -576,7 +589,7 @@ func listSkillFiles(skillDir string) ([]string, bool) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			if statSkillFile(root, skillDir, rel) != nil {
+			if baseErr != nil || statSkillFile(root, skillDir, base, rel) != nil {
 				return nil
 			}
 		} else if !d.Type().IsRegular() {

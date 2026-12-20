@@ -859,7 +859,7 @@
             ]
           },
           "skills_partial": {
-            "description": "True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills, as the skill materializer gives the agent none. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete.",
+            "description": "True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills here, while the skill materializer keeps its last-good cached copy of it, so a running session can hold skills this list lacks. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete.",
             "type": "boolean"
           },
           "state": {
@@ -60361,7 +60361,7 @@
     },
     "/v0/city/{cityName}/skill/{name}": {
       "get": {
-        "description": "One skill's SKILL.md, or with `file` another file of its directory, as UTF-8 text capped at 64 KiB (`truncated` marks a cut), together with the files of its directory (at most 200, dotfiles left out). `scope` picks the row when a name has several; without it the `city` row is read, or the name's only row, and a name in several non-city scopes is refused with 409 `ambiguous-reference`. A `file` that holds a NUL byte, is absolute, leaves the skill directory, or is reached through a symlink that leaves it or is absolute is refused with 400; a file that is missing, a directory, a dotfile or a symlink to one is 404 `skill-file-not-found`; a file that is not UTF-8 text, or holds a NUL byte, is 415 `skill-file-not-text`. The file list leaves out every file such a read would refuse.",
+        "description": "One skill's SKILL.md, or with `file` another file of its directory, as UTF-8 text capped at 64 KiB (`truncated` marks a cut), together with the files of its directory (at most 200, dotfiles left out). `scope` picks the row when a name has several; without it the `city` row is read, or the name's only row, and a name in several non-city scopes is refused with 409 `ambiguous-reference`. A `file` that holds a NUL byte, is absolute, leaves the skill directory, or is reached through a symlink that leaves it, is absolute or loops is refused with 400; a file that is missing, under a file, a directory, a dotfile or a symlink to one is 404 `skill-file-not-found`; a file that is not UTF-8 text, or holds a NUL byte, is 415 `skill-file-not-text`. The file list leaves out every file such a read would refuse.",
         "operationId": "get-v0-city-by-city-name-skill-by-name",
         "parameters": [
           {
@@ -60555,7 +60555,7 @@
     },
     "/v0/city/{cityName}/skills": {
       "get": {
-        "description": "The skills the city's agents can receive, read from the skill directories on every request (never cached, so a SKILL.md edit shows at once). Each row is a skill name as one scope sees it. A name every scope resolves to the same directory is one `city` row; a rig whose own pack imports resolve a name to another directory, or that only they provide, adds a `rig:\u003crig\u003e` row; an agent's private skills are rows of scope `agent:\u003cqualified agent name\u003e`. `agents` lists who receives each row, by the resolution the skill materializer uses: shared catalogs, then the agent's private skills, then skill_include/skill_exclude; an agent whose provider has no skill directory receives none. With `agent`, only the rows that agent receives are listed. Paths are relative to the skills directory the skill was found in, never absolute. A catalog that cannot be read leaves the list partial.",
+        "description": "The skills the city's agents can receive, read from the skill directories on every request (never cached, so a SKILL.md edit shows at once). Each row is a skill name as one scope sees it. A name every scope resolves to the same directory is one `city` row; a rig whose own pack imports resolve a name to another directory, or that only they provide, adds a `rig:\u003crig\u003e` row; an agent's private skills are rows of scope `agent:\u003cqualified agent name\u003e`. `agents` lists who receives each row, by the resolution the skill materializer uses: shared catalogs, then the agent's private skills, then skill_include/skill_exclude; an agent whose provider has no skill directory receives none. With `agent`, only the rows that agent receives are listed. Paths are relative to the skills directory the skill was found in, never absolute. A catalog that cannot be read leaves the list partial: the list holds none of that catalog's skills, while the skill materializer keeps its last-good cached copy of a shared catalog, so a running session can hold skills the list does not show.",
         "operationId": "get-v0-city-by-city-name-skills",
         "parameters": [
           {
