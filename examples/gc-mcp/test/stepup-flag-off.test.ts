@@ -12,7 +12,7 @@
 // Re-recorded for gcw-62llz (skills catalog): three added read tools, list_skills, read_skill and agent_info; with GC_MCP_CATALOG=0 the lists hash to the previous digests (test below).
 // gcw-lfhh4: spawn_session is listed for every gc:write token when writes are on, like the other write tools (no switch, by decision).
 // Every digest here is taken with it removed (listed() below), and the lists then hash exactly to the recorded digests; the gcw-lfhh4
-// test pins that it is the only addition and never reaches a read token.
+// test pins that it is the only addition, never reaches a read token, and records its own digest (schema and description).
 import { describe, it, expect, afterEach } from "vitest";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
@@ -24,6 +24,7 @@ const BASELINE = {
   writesOnRead: "3d635d67cfb878baa44d4db3542d6161570e62e13cda059ad6e6876ff37ff1df",
   writesOnWrite: "fd3367b1214cbbc5c9bc2aa09edac95df8cacfc2967b8e58c91e7ac8819aea6f",
   writesOnWriteChatgpt: "fd3367b1214cbbc5c9bc2aa09edac95df8cacfc2967b8e58c91e7ac8819aea6f",
+  spawnSessionTool: "c1643151ca4f44ee4c68c787fef334a295dde11c90062a936d546fad4b569875",   // gcw-lfhh4: spawn_session alone
 };
 // The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, byte for byte.
 const BEFORE_GCW_62LLZ = {
@@ -82,6 +83,7 @@ describe("step-up OFF (GC_MCP_STEPUP_TOTP unset): byte-for-byte what 41e57253e8 
     for (const [client, cb, key] of [[CLAUDE, CB, "writesOnWrite"], [GPT, GPT_CB, "writesOnWriteChatgpt"]] as const) {
       const write = await s.tools((await s.login(client, cb, "gc:read gc:write")).token.access_token);
       expect(write.filter((t: any) => t.name === "spawn_session")).toHaveLength(1);
+      expect(digestTools(write.filter((t: any) => t.name === "spawn_session"))).toBe(BASELINE.spawnSessionTool);
       expect(digestTools(write.filter((t: any) => t.name !== "spawn_session"))).toBe(BASELINE[key]);
     }
     s.close();

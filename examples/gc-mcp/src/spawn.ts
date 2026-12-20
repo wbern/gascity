@@ -3,7 +3,12 @@
 import { z } from "zod";
 import type { components } from "./api-types.js";
 
-export const SPAWN_WAIT_MS = 12_000;          // the bounded outcome read; with the checks before it a call stays within ~15 s
+export const SPAWN_WAIT_MS = 12_000;          // the bounded outcome read
+export const SPAWN_AGENTS_TIMEOUT_MS = 4_000;  // the one GET /agents a spawn makes (name resolution and the configured-template check)
+export const SPAWN_STATUS_TIMEOUT_MS = 2_000;  // GET /status is informational (the suspended FYI), so it never holds a spawn up for long
+// Worst case for one call: /agents 4 s + /status 2 s + the POST 8 s + the outcome read 12 s, about 26 s.
+/** How long the supervisor keeps an Idempotency-Key (internal/api/server.go newIdempotencyCache(30*time.Minute)): a re-send is only safe within it. */
+export const SPAWN_KEY_TTL_MS = 30 * 60_000;
 export const SPAWN_POLL_MS = 1_000;
 export const SPAWN_TRACK_MS = 3_600_000;      // how long a spawn's request stays re-checkable with spawn_session{request_id}
 export const MAX_TITLE = 200;
@@ -13,13 +18,18 @@ const ALIAS_MAX = 64;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*(\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/;
 
 export const validTemplate = (s: unknown): s is string => typeof s === "string" && s.length <= MAX_TEMPLATE && NAME.test(s);
+/** A title stays on one line in the answer's gc command: no tab, newline, carriage return, line/paragraph separator or bidi control. */
+export const TITLE_BREAK = /[\t\n\r\u2028\u2029\u202A-\u202E\u2066-\u2069]/;
 export const validAlias = (s: unknown): s is string =>
   typeof s === "string" && s.length <= ALIAS_MAX && NAME.test(s) && s !== "human" && !s.startsWith("s-") && !/^gc-\d+$/.test(s);
 
-/** The gc CLI command that starts the same session, quoted for a POSIX shell. A message has no `gc session new` flag; it is the first turn. */
+/**
+ * The gc CLI command that starts the same session, quoted for a POSIX shell, with --no-attach because spawn_session never attaches.
+ * A message has no `gc session new` flag; it is the first turn.
+ */
 export function sessionNewCommand(template: string, alias?: string, title?: string): string {
   const q = (v: string) => (/^[A-Za-z0-9._/:@-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
-  return ["gc session new", q(template), ...(alias ? ["--alias", q(alias)] : []), ...(title !== undefined ? ["--title", q(title)] : [])].join(" ");
+  return ["gc session new", q(template), ...(alias ? ["--alias", q(alias)] : []), ...(title !== undefined ? ["--title", q(title)] : []), "--no-attach"].join(" ");
 }
 
 export interface SpawnArgs { template?: unknown; alias?: unknown; title?: unknown; message?: unknown; request_id?: unknown }

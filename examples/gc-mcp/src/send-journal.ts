@@ -10,7 +10,7 @@ const common={
 };
 const attempt=z.object({...common,operation:z.enum(['submit','respond','stop']),session:z.string().regex(ID),handle:z.string().regex(HANDLE)}).strict();
 /** A spawn: its template and alias, whether it carried a message, and once known the outcome cursor, the new session and its send handle. */
-const spawnAttempt=z.object({...common,operation:z.literal('spawn'),template:z.string().min(1).max(128),alias:z.string().min(1).max(64).optional(),withMessage:z.boolean(),
+const spawnAttempt=z.object({...common,operation:z.literal('spawn'),template:z.string().min(1).max(128),alias:z.string().min(1).max(64).optional(),title:z.string().min(1).max(200).optional(),withMessage:z.boolean(),
  cursor:z.string().regex(ID).optional(),session:z.string().regex(ID).optional(),handle:z.string().regex(HANDLE).optional()}).strict();
 const entry=z.union([attempt,spawnAttempt]);
 type Attempt=z.infer<typeof attempt>;
@@ -67,10 +67,14 @@ export class SendJournal{
  beginSpawn(e:Omit<SpawnAttempt,'outcome'|'requestId'|'cursor'|'session'|'handle'>){
   this.prune();this.add(spawnAttempt.parse({...e,outcome:'pending'}));
  }
- /** The newest spawn of this client for the same request (template, alias, title, message) begun at or after notBefore: a retry, not a new spawn. */
- spawnRetry(client:string,requestDigest:string,notBefore:number):SpawnAttempt|undefined{
+ /**
+ * The newest spawn of this client for the same request (template, alias, title, message) that a call must treat as a retry, not a new
+ * spawn: an accepted one begun at or after acceptedNotBefore (the replay window), or one whose outcome is still unconfirmed (pending or
+ * unknown) for as long as it is tracked, so its key is never forgotten while the first create may still land.
+ */
+ spawnRetry(client:string,requestDigest:string,acceptedNotBefore:number):SpawnAttempt|undefined{
   this.prune();
-  const hits=[...this.entries.values()].filter((e):e is SpawnAttempt=>e.operation==='spawn'&&e.client===client&&e.requestDigest===requestDigest&&e.since>=notBefore);
+  const hits=[...this.entries.values()].filter((e):e is SpawnAttempt=>e.operation==='spawn'&&e.client===client&&e.requestDigest===requestDigest&&(e.outcome!=='accepted'||e.since>=acceptedNotBefore));
   return hits.sort((a,b)=>b.since-a.since)[0];
  }
  spawnByRequest(client:string,requestId:string):SpawnAttempt|undefined{

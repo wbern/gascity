@@ -9,6 +9,8 @@ export interface SessionRef {
   state?: string; running?: boolean; attached?: boolean; [k: string]: unknown;
 }
 const QUERY = /^[\p{L}\p{N} .:/_-]{1,128}$/u;
+/** What the matcher accepts as a spoken or typed name (resolveIn's own rule), so a caller can check it before resolving. */
+export const validQuery = (s: unknown): s is string => typeof s === "string" && QUERY.test(s.trim());
 const MIN_PARTIAL = 3;   // a 1-2 letter fragment is never a partial match
 
 /** Spoken and typed forms compare equal: case, "slash", and every separator collapse to one hyphen. */

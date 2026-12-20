@@ -50,20 +50,23 @@ request while reads keep working. `confirmWrite()` in `src/writes.ts` is the sin
 
 `spawn_session(template, alias?, title?, message?)` (listed like every other write tool: for a `gc:write` token whenever writes are on) is transparent with
 `gc session new`: it starts what `gc session new <template>` accepts (a configured agent's template, or a pool's name, never a pool instance) with the supervisor's
-`create-session` (`kind: "agent"`; options, metadata and project are never sent), and every started answer ends with the command that does the same
-(`Same as: gc session new lab/helper --alias builder.`, structured `cli_equivalent`). What the person said is resolved with `agent_info`'s matcher: an exact name or a
-unique part of one; an ambiguous name is refused with its candidates, never offering one this server may not read. The owner can withhold templates with
+`create-session` (`kind: "agent"`; options, metadata and project are never sent). Every started or still-starting answer, including a `request_id` re-check, ends
+with the command that does the same, after any FYI (`Same as: gc session new lab/helper --alias builder --no-attach`, structured `cli_equivalent`). What the person said
+(typed or spoken, e.g. "lab slash helper") is resolved with `agent_info`'s matcher: an exact name or a unique part of one; an ambiguous name is refused with its
+candidates, never offering one this server may not read, and a protected template reached by a partial name is refused in the words that were said. The owner can withhold templates with
 `GC_MCP_SPAWN_DENY` (comma list of `*` patterns, empty by default). The alias must be one Gas City accepts, and the session it would start must pass the read lists
 (`GC_MCP_READ_DENY_SESSIONS`, `GC_MCP_PEEK_ALLOW`) and the write lists. A suspended city is not
-refused: the session is started and the answer ends with an FYI that it will not work until the city is resumed (`city_suspended: true`; `city_suspended_unknown: true`
+refused: the session is started and the answer carries an FYI that it will not work until the city is resumed (`city_suspended: true`; `city_suspended_unknown: true`
 when `GET /status` could not be read). It goes through the same rails as `send_to_session`: step-up unlock, the confirmation hook, the same write buckets
 (`GC_MCP_WRITE_PER_MINUTE`, `GC_MCP_WRITE_GLOBAL_PER_MINUTE`; no separate spawn bucket), the kill switch, and one audit line (client tag, template, alias, request id,
 new session id, outcome). The rule for spawn_session and later write tools: a security condition (step-up, `GC_MCP_SPAWN_DENY`, the configured-agent check, the
 read and write lists) refuses; any other condition succeeds and says what the caller should know in a short FYI. Each call has a fresh
-Idempotency-Key kept in the private send journal: a retry after a lost response re-sends that same key, so the supervisor answers `replayed: true` and never starts a
-second session; a retry of an accepted spawn only re-checks it. The create is asynchronous, so the tool then reads `get-request-outcome` for at most 12 s:
+Idempotency-Key kept in the private send journal. While a spawn's outcome is unconfirmed (a lost response, a 408 or 429, or a 409 `idempotency-in-flight`), the same
+request again within 30 minutes (the supervisor's key lifetime) re-sends that same key, so the supervisor answers `replayed: true` and never starts a second session;
+after 30 minutes it is never re-sent blindly: the answer says to check `list_sessions` first. A retry of an accepted spawn within 60 s only re-checks it. The create is asynchronous, so the tool then reads `get-request-outcome` for at most 12 s:
 `request.result.session.create` returns the session id and alias, plus (when `message` was given) a send handle from before the POST, so `wait_for_reply` gets the first
-answer; `request.failed` is one sentence with its `error_code`; still pending returns `request_id` and a continuation `spawn_session{request_id}` that only re-checks.
+answer; `request.failed` is one sentence with its redacted error message (and `error_code` in the structured output), and is forgotten so the same request again
+starts fresh; still pending returns `request_id` and a continuation `spawn_session{request_id}` that only re-checks.
 
 `briefing` answers "how are my agents doing?" in ONE call, in two shapes of the same facts. `format: "text"` (the default, for chat clients that read the answer) keeps full
 names, full titles and ids, lists every working agent with its task id and title, every open human decision with its id, asker and full question, flagged mail with its id, and ends

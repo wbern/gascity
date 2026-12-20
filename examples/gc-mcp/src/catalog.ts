@@ -8,7 +8,7 @@ import { GcError } from "./gc-client.js";
 import { isReadDenied, readDenyList, readVerdict } from "./access.js";
 import { spokenTitle } from "./briefing.js";
 import { redactDocument } from "./redact.js";
-import { disambiguation, identifiers, listPages, resolveIn, spokenName, type SessionRef } from "./sessions.js";
+import { disambiguation, identifiers, listPages, normalize, resolveIn, spokenName, type SessionRef } from "./sessions.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { CHAT_READ_HINT, SPOKEN_MAX, UNTRUSTED_MARK, chunkAt, pageChars, pageShape } from "./voice.js";
 import type { Deps, ToolDef } from "./tools.js";
@@ -41,8 +41,8 @@ const agentNotFound = (ref: SessionRef): ToolResult => ({ text: clip(`No agent n
 
 /** The configured agents (GET /agents), each with its pool, and whether the list is whole. */
 export interface Agents { refs: SessionRef[]; complete: boolean }
-export async function readAgents(d: Deps): Promise<Agents> {
-  const r: any = await d.gc.get("/agents");
+export async function readAgents(d: Deps, timeoutMs?: number): Promise<Agents> {
+  const r: any = await d.gc.get("/agents", {}, timeoutMs);
   const refs = (Array.isArray(r?.items) ? r.items as any[] : []).filter((a) => typeof a?.name === "string" && a.name)
     .map((a) => agentRef(a.name, typeof a.pool === "string" ? a.pool : undefined));
   const short = typeof r?.total === "number" && Array.isArray(r?.items) && r.total > r.items.length;   // as listPages: a total above the items is a cut list
@@ -69,21 +69,26 @@ export async function findAgent(d: Deps, who: WriteCtx | undefined, query: strin
     hit = refs.find((a) => a.id === q);   // an incomplete list may lack the one a partial name means: only an exact name is safe
     if (!hit) return say("The agent list is incomplete, so I cannot safely choose an agent. Say its full name.", { found: false, reason: "incomplete_agents" });
   }
-  const refused = refusal(d, who, hit);
-  if (refused) return { say: refused };
-  return { hit };
+  const v = readVerdict(d, who, hit);
+  if (v.ok) return { hit };
+  if (identifiers(hit).some((n) => normalize(n) === normalize(q))) return { say: { text: v.text, structured: v.structured } };
+  // A protected agent reached by a partial name is refused in the person's own words, with the same reason: its full name is never
+  // spoken (as for ambiguous candidates).
+  const said = `The agent matching "${untrusted(q, 40)}"`;
+  return say(v.text.startsWith(v.name) ? said + v.text.slice(v.name.length) : `${said} is not one I may read.`, { found: true, allowed: false, reason: v.reason });
 }
 
 /**
  * What `gc session new <template>` accepts: each configured agent's template (a pool's name, never a pool instance), resolved from
  * what a person SAID with the same matcher and read policy as agent_info (spawn_session, gcw-lfhh4).
  */
-export async function findTemplate(d: Deps, who: WriteCtx | undefined, query: string): Promise<{ hit: SessionRef } | { say: ToolResult }> {
+export async function findTemplate(d: Deps, who: WriteCtx | undefined, query: string, timeoutMs?: number): Promise<{ hit: SessionRef; configured: string[]; complete: boolean } | { say: ToolResult }> {
   let agents: Agents;
-  try { agents = await readAgents(d); }
+  try { agents = await readAgents(d, timeoutMs); }
   catch (e) { return say("Gas City could not be reached to check that template, so nothing was started.", { found: false, reason: `lookup_failed:${e instanceof GcError ? e.status : "error"}` }); }
-  const templates = [...new Set(agents.refs.map((r) => r.template ?? r.id))].map((t) => agentRef(t));
-  return findAgent(d, who, query, { refs: templates, complete: agents.complete });
+  const configured = [...new Set(agents.refs.map((r) => r.template ?? r.id))];
+  const r = await findAgent(d, who, query, { refs: configured.map((t) => agentRef(t)), complete: agents.complete });
+  return "hit" in r ? { hit: r.hit, configured, complete: agents.complete } : r;
 }
 
 /** As many names as fit in `room` characters, then "and N more". */

@@ -33,7 +33,7 @@ const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-spawn
 afterAll(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
 type Outcome = "created" | "failed" | "unknown" | "pending";
-interface Opts { cfg?: Partial<WriteConfig>; deps?: Partial<Deps>; outcome?: Outcome; readyAfterMs?: number; loseFirstResponse?: boolean; postRefusal?: number; suspended?: boolean; statusFails?: boolean; journalFile?: string; markers?: SendMarkers }
+interface Opts { cfg?: Partial<WriteConfig>; deps?: Partial<Deps>; outcome?: Outcome; readyAfterMs?: number; loseFirstResponse?: boolean; postRefusal?: number; postError?: { status: number; code: string; times?: number }; suspended?: boolean; statusFails?: boolean; journalFile?: string; markers?: SendMarkers }
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
 
 /** A supervisor that creates at most one session per Idempotency-Key (a retry gets the original 202, replayed:true) and answers the request outcome. */
@@ -56,6 +56,7 @@ function fixture(o: Opts = {}) {
       const body = JSON.parse(String(init.body)), key = headers["idempotency-key"];
       posts.push({ path: p, body, key });
       if (o.postRefusal) return json({ title: "Not Found", status: o.postRefusal, detail: "agent-not-found: agent 'lab/helper' not found", code: "agent-not-found" }, o.postRefusal);
+      if (o.postError && posts.length <= (o.postError.times ?? 1)) return json({ title: "Conflict", status: o.postError.status, detail: `${o.postError.code}: try later`, code: o.postError.code }, o.postError.status);
       let c = created.find((x) => x.key === key);
       const replayed = !!c;
       if (!c) { c = { key, body, requestId: `req-${created.length + 1}`, at: clock.t }; created.push(c); }
@@ -212,7 +213,7 @@ describe("spawn_session: still starting, failed, unknown", () => {
     const r = await f.spawn({ template: "lab/helper", message: "hi" });
     expect(r.structured).toMatchObject({ sent: false, reason: "spawn_failed", error_code: "provider_start_failed", request_id: "req-1" });
     expect(r.structured.handle).toBeUndefined();
-    expect(r.text).toContain("provider_start_failed");
+    expect(r.text).toContain("the provider binary was not found");
     expect(r.text.split(/[.!?](\s|$)/).filter((s) => s && s.trim()).length).toBe(1);
     expect(f.audit.at(-1)).toMatchObject({ intent: "spawn_session", result: "spawn_failed", ok: false, request_id: "req-1" });
   });
@@ -309,10 +310,11 @@ describe("spawn_session: refusals before anything is sent", () => {
 
   it("every started answer states the gc command that does the same, in the text and as cli_equivalent", async () => {
     const plain = await fixture().spawn({ template: "lab/helper", alias: "builder" });
-    expect(plain.structured.cli_equivalent).toBe("gc session new lab/helper --alias builder");
-    expect(plain.text).toContain("Same as: gc session new lab/helper --alias builder.");
+    expect(plain.structured.cli_equivalent).toBe("gc session new lab/helper --alias builder --no-attach");
+    // The command ends the answer with nothing glued to it, so it copies cleanly.
+    expect(plain.text.endsWith("Same as: gc session new lab/helper --alias builder --no-attach")).toBe(true);
     const titled = await fixture().spawn({ template: "lab/helper", title: "Fix the login loop's redirect" });
-    expect(titled.structured.cli_equivalent).toBe(`gc session new lab/helper --title 'Fix the login loop'\\''s redirect'`);
+    expect(titled.structured.cli_equivalent).toBe(`gc session new lab/helper --title 'Fix the login loop'\\''s redirect' --no-attach`);
     const refused = await fixture({ cfg: { spawnDeny: ["lab/*"] } }).spawn({ template: "lab/helper" });
     expect(refused.structured).not.toHaveProperty("cli_equivalent");
   });
@@ -384,7 +386,7 @@ describe("spawn_session: refusals before anything is sent", () => {
     const f = fixture({ suspended: true });
     const r = await f.spawn({ template: "lab/helper", alias: "builder" });
     expect(r.structured).toMatchObject({ sent: true, state: "created", city_suspended: true });
-    expect(r.text).toMatch(/FYI.*suspended.*resume/i);
+    expect(r.text).toMatch(/FYI.*suspended.*resume.*Same as: gc session new lab\/helper --alias builder --no-attach$/i);
     expect(f.posts).toHaveLength(1);
   });
 
@@ -444,3 +446,94 @@ describe("the journal's spawn entries", () => {
     expect(j.spawnByDigest("client-a", hex("3"))?.outcome).toBe("pending");
   });
 });
+
+describe("spawn_session: review fixes on #345 (Fable, 2026-12-20)", () => {
+  it("1. a 409 idempotency-in-flight (or 408/429) keeps the key as outcome unknown; the retry re-sends it and only one session starts", async () => {
+    for (const [status, code] of [[409, "idempotency-in-flight"], [429, "rate-limited"], [408, "request-timeout"]] as const) {
+      const f = fixture({ postError: { status, code } });
+      const first = await f.spawn({ template: "lab/helper", alias: "scout" });
+      expect(first.structured, code).toMatchObject({ sent: false, reason: "outcome_unknown", status });
+      const retry = await f.spawn({ template: "lab/helper", alias: "scout" });
+      expect(retry.structured, code).toMatchObject({ sent: true, state: "created" });
+      expect(new Set(f.posts.map((x) => x.key)).size, code).toBe(1);
+      expect(f.created, code).toHaveLength(1);
+    }
+    // Any other 409 (an alias Gas City already has) proves nothing started: forgotten, as before.
+    const other = fixture({ postError: { status: 409, code: "alias-conflict" } });
+    expect((await other.spawn({ template: "lab/helper", alias: "scout" })).structured).toMatchObject({ sent: false, reason: "spawn_refused", status: 409 });
+  });
+
+  it("2. an unknown outcome is re-sent under its key for as long as the supervisor keeps keys (30 min), not just 60 s; after that it is never blindly re-sent", async () => {
+    const f = fixture({ loseFirstResponse: true });
+    expect((await f.spawn({ template: "lab/helper", alias: "scout" })).structured.reason).toBe("outcome_unknown");
+    f.clock.t = T0 + 5 * 60_000;
+    const retry = await f.spawn({ template: "lab/helper", alias: "scout" });
+    expect(retry.structured).toMatchObject({ sent: true, state: "created", replayed: true });
+    expect(new Set(f.posts.map((x) => x.key)).size).toBe(1);
+    const g = fixture({ loseFirstResponse: true });
+    await g.spawn({ template: "lab/helper", alias: "scout" });
+    g.clock.t = T0 + 31 * 60_000;
+    const stale = await g.spawn({ template: "lab/helper", alias: "scout" });
+    expect(stale.structured).toMatchObject({ sent: false, reason: "outcome_unknown_stale" });
+    expect(stale.text).toMatch(/list_sessions/);
+    expect(g.posts).toHaveLength(1);
+  });
+
+  it("2b. the unknown-outcome answer promises only what holds: the same request again within 30 minutes", async () => {
+    const r = await fixture({ loseFirstResponse: true }).spawn({ template: "lab/helper" });
+    expect(r.text).toMatch(/within 30 minutes/);
+  });
+
+  it("3. a spoken name reaches the matcher (the matcher's own query rule), and the RESOLVED template is what is checked and sent", async () => {
+    for (const said of ["lab slash helper", "the helper agent", "Lab/Helper"]) {
+      const f = fixture();
+      const r = await f.spawn({ template: said });
+      expect(r.structured, said).toMatchObject({ sent: true, state: "created" });
+      expect(f.posts.map((x) => x.body.name), said).toEqual(["lab/helper"]);
+    }
+    expect((await fixture().spawn({ template: "lab\u0007helper" })).structured).toMatchObject({ sent: false, reason: "bad_input" });
+  });
+
+  it("4. a request_id continuation answers like the first call: cli_equivalent and the suspended FYI", async () => {
+    const f = fixture({ readyAfterMs: 40_000, suspended: true });
+    const r = await f.spawn({ template: "lab/helper", alias: "builder", title: "Night shift" });
+    expect(r.structured).toMatchObject({ state: "pending", cli_equivalent: "gc session new lab/helper --alias builder --title 'Night shift' --no-attach", city_suspended: true });
+    f.clock.t = T0 + 60_000;
+    const done = await f.spawn({ request_id: "req-1" });
+    expect(done.structured).toMatchObject({ sent: true, state: "created", cli_equivalent: "gc session new lab/helper --alias builder --title 'Night shift' --no-attach", city_suspended: true });
+    expect(done.text).toMatch(/FYI.*suspended.*Same as: gc session new lab\/helper --alias builder --title 'Night shift' --no-attach$/);
+  });
+
+  it("5. a unique partial match on a protected template is refused in the words the person used, never its full name", async () => {
+    const f = fixture({ deps: { readDeny: ["lab/secret"] } });
+    const r = await f.spawn({ template: "secr" });
+    expect(r.structured.sent).toBe(false);
+    expect(r.text).not.toMatch(/lab\/secret/);
+    expect(JSON.stringify(r.structured)).not.toMatch(/lab\/secret/);
+    expect(f.posts).toHaveLength(0);
+    expect(f.audit.at(-1)).toMatchObject({ kind: "write", intent: "spawn_session", ok: false });
+  });
+
+  it("6. a title with a tab, newline, carriage return, line separator or bidi control is refused, so the command never spans lines", async () => {
+    for (const title of ["a\tb", "a\nb", "a\rb", "a\u2028b", "a\u202Eb", "a\u2066b"]) {
+      const f = fixture();
+      expect((await f.spawn({ template: "lab/helper", title })).structured, JSON.stringify(title)).toMatchObject({ sent: false, reason: "bad_input" });
+      expect(f.posts).toHaveLength(0);
+    }
+  });
+
+  it("7. a terminal failure is forgotten: the same request again within 60 s starts fresh instead of replaying the stale failure", async () => {
+    const f = fixture({ outcome: "failed" });
+    expect((await f.spawn({ template: "lab/helper" })).structured.reason).toBe("spawn_failed");
+    f.clock.t = T0 + 10_000;
+    await f.spawn({ template: "lab/helper" });
+    expect(new Set(f.posts.map((x) => x.key)).size).toBe(2);
+  });
+
+  it("8. one spawn reads the agent list once", async () => {
+    const f = fixture();
+    await f.spawn({ template: "lab/helper" });
+    expect(f.reads.filter((x) => x.endsWith("/agents"))).toHaveLength(1);
+  });
+});
+

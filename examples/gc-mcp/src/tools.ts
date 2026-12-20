@@ -8,7 +8,7 @@ import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
 import { buildVoiceTools, MAX_WAIT_S, realClock, waitForReply } from "./voice.js";
-import { MAX_TEMPLATE, MAX_TITLE } from "./spawn.js";
+import { MAX_TEMPLATE, MAX_TITLE, SPAWN_AGENTS_TIMEOUT_MS } from "./spawn.js";
 import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
 import { buildCatalogTools, findTemplate } from "./catalog.js";
@@ -292,7 +292,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         request_id: z.string().min(1).max(128).optional().describe("Only to re-check a start that was still pending; pass it alone.") },
       annotations: WRITE_ANN,
       handler: async (a: Record<string, unknown>) => gate.spawn(who, a, { readable: (ref) => readVerdict(d, who, ref), clock: d.clock ?? realClock,
-        resolve: async (said) => { const r = await findTemplate(d, who, said); return "hit" in r ? { template: r.hit.id } : { refusal: r.say }; } }),
+        resolve: async (said) => { const r = await findTemplate(d, who, said, SPAWN_AGENTS_TIMEOUT_MS); return "hit" in r ? { template: r.hit.id, configured: r.configured, complete: r.complete } : { refusal: r.say }; } }),
     },
   ];
   const domainMeta:Record<DomainOp,[string,string]>={
