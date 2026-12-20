@@ -5,10 +5,10 @@
 import crypto from "node:crypto";
 import { z } from "zod";
 import { GcError } from "./gc-client.js";
-import { readDenyList, readVerdict } from "./access.js";
+import { isReadDenied, readDenyList, readVerdict } from "./access.js";
 import { spokenTitle } from "./briefing.js";
 import { redactDocument } from "./redact.js";
-import { disambiguation, resolveIn, spokenName, type SessionRef } from "./sessions.js";
+import { disambiguation, identifiers, listPages, resolveIn, spokenName, type SessionRef } from "./sessions.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { CHAT_READ_HINT, SPOKEN_MAX, UNTRUSTED_MARK, chunkAt, pageChars, pageShape } from "./voice.js";
 import type { Deps, ToolDef } from "./tools.js";
@@ -35,16 +35,26 @@ function agentPath(name: string): string | undefined {
   if (parts.length > 2 || parts.some((p) => !p || p === "." || p === ".." || p.length > 128 || SEGMENT_BAD.test(p))) return undefined;
   return `/agent/${parts.map(encodeURIComponent).join("/")}`;
 }
+/** The read lists over agent names, as one tool call sees them. */
+interface Policy { scopeRefusal(scope: unknown): ToolResult | undefined; readable(name: string): boolean }
 const agentNotFound = (ref: SessionRef): ToolResult => ({ text: clip(`No agent named ${spokenName(ref)} is configured.`, SPOKEN_MAX), structured: { found: false, reason: "agent_not_found", agent: ref.id } });
 
-/** Resolve what a person SAID to one configured agent, the way sessions are resolved, then check this token may read it. */
-async function findAgent(d: Deps, who: WriteCtx | undefined, query: string): Promise<{ hit: SessionRef } | { say: ToolResult }> {
-  const q = query.trim();
+/** The configured agents (GET /agents), each with its pool, and whether the list is whole. */
+interface Agents { refs: SessionRef[]; complete: boolean }
+async function readAgents(d: Deps): Promise<Agents> {
   const r: any = await d.gc.get("/agents");
   const refs = (Array.isArray(r?.items) ? r.items as any[] : []).filter((a) => typeof a?.name === "string" && a.name)
     .map((a) => agentRef(a.name, typeof a.pool === "string" ? a.pool : undefined));
+  const short = typeof r?.total === "number" && Array.isArray(r?.items) && r.total > r.items.length;   // as listPages: a total above the items is a cut list
+  return { refs, complete: Array.isArray(r?.items) && !r.partial && !r.next_cursor && !short };
+}
+
+/** Resolve what a person SAID to one configured agent, the way sessions are resolved, then check this token may read it. */
+async function findAgent(d: Deps, who: WriteCtx | undefined, query: string, agents: Agents): Promise<{ hit: SessionRef } | { say: ToolResult }> {
+  const q = query.trim();
+  const { refs } = agents;
   let hit: SessionRef | undefined;
-  if (Array.isArray(r?.items) && !r.partial && !r.next_cursor) {
+  if (agents.complete) {
     const res = resolveIn(refs, q);
     if (res.kind === "bad") return say("That is not a valid agent name.", { found: false, reason: "bad_name" });
     if (res.kind === "many") {   // a protected agent's name is never offered as a candidate
@@ -89,25 +99,53 @@ function pageEnd(text: string, start: number, max: number): number {
 
 export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const gc = d.gc;
-  /** A protected agent's private skill is refused like a read of that agent. */
-  const scopeRefusal = (scope: unknown): ToolResult | undefined =>
-    typeof scope === "string" && scope.startsWith(AGENT_SCOPE) ? refusal(d, who, agentRef(scope.slice(AGENT_SCOPE.length))) : undefined;
-  const readable = (name: string) => readVerdict(d, who, agentRef(name)).ok;
-  const listsSet = readDenyList(d).length > 0 || !!d.peekAllow?.length;
+  const denySet = readDenyList(d).length > 0;
+  const listsSet = denySet || !!d.peekAllow?.length;
+  /** The agent list the read lists need: read only when one is set. */
+  const policyAgents = async (): Promise<Agents | undefined> => (listsSet ? readAgents(d) : undefined);
+  /** The read lists over agent names. Each name carries its pool from GET /agents, so a pool pattern matches it as it does in findAgent; with a
+   * deny list set, a name missing from an incomplete agent list is refused, never matched without its pool. */
+  function policy(agents: Agents | undefined): Policy {
+    const known = new Map((agents?.refs ?? []).map((r) => [r.id, r] as const));
+    const verdict = (name: string): ToolResult | undefined => {
+      const ref = known.get(name) ?? (agents?.complete !== false || !denySet ? agentRef(name) : undefined);
+      return ref ? refusal(d, who, ref)
+        : { text: "The agent list is incomplete, so I cannot check that agent against the read lists.", structured: { found: false, allowed: false, reason: "incomplete_agents" } };
+    };
+    return {
+      // A protected agent's private skill is refused like a read of that agent.
+      scopeRefusal: (scope) => (typeof scope === "string" && scope.startsWith(AGENT_SCOPE) ? verdict(scope.slice(AGENT_SCOPE.length)) : undefined),
+      readable: (name) => !verdict(name),
+    };
+  }
   /** The same answer for a skill that does not exist and one only a protected agent has: neither is confirmed. */
   const notReadable = (name: string): ToolResult => ({ text: clip(`I cannot read a skill named ${name} here: it does not exist, or only an agent I may not read has it.`, SPOKEN_MAX),
     structured: { found: false, allowed: false, reason: "not_readable", name } });
+  const scopeUnknown = (name: string): ToolResult => ({ text: clip(`The city did not say which scope skill ${name} is in, so with a read list set I will not read it. Pass scope from list_skills.`, SPOKEN_MAX),
+    structured: { found: false, allowed: false, reason: "scope_unknown", name } });
+
+  /** The sessions running as an agent: by agent_name, or by template when the session records no agent_name. */
+  const ownedBy = (agent: SessionRef) => (s: SessionRef): boolean => s.agent_name === agent.id || (!s.agent_name && s.template === agent.id);
+  /** The names an agent's sessions carry beyond its record (an alias is on the session, not the agent) are matched against the deny list like a
+   * session read. The refusal names the agent only: the matched session's names never reach the caller, nor which of them is protected. */
+  function sessionRefusal(agent: SessionRef, sessions: SessionRef[], which: (s: SessionRef) => boolean): ToolResult | undefined {
+    for (const s of sessions.filter(which)) {
+      const denied = identifiers(s).find((n) => isReadDenied(d, { id: n }));
+      if (denied) return refusal(d, who, { ...agent, session_name: denied });
+    }
+    return undefined;
+  }
 
   /** The scopes a name has in the catalog, readable ones only (the rest counted). */
-  async function scopesOf(name: string): Promise<{ scopes: string[]; hidden: number }> {
+  async function scopesOf(pol: Policy, name: string): Promise<{ scopes: string[]; hidden: number }> {
     const r: any = await gc.get("/skills");
     const all = (Array.isArray(r?.items) ? r.items as any[] : []).filter((s) => s?.name === name && typeof s.scope === "string").map((s) => String(s.scope));
-    const scopes = all.filter((s) => !scopeRefusal(s));
+    const scopes = all.filter((s) => !pol.scopeRefusal(s));
     return { scopes, hidden: all.length - scopes.length };
   }
 
   /** A refused skill read in one honest sentence, told apart by the problem code (the status when an older city sends none). */
-  async function skillError(e: GcError, name: string, scope?: string, file?: string): Promise<ToolResult | undefined> {
+  async function skillError(pol: Policy, e: GcError, name: string, scope?: string, file?: string): Promise<ToolResult | undefined> {
     const fileSaid = clip(clean(file ?? "SKILL.md"), 80);
     const code = e.code ?? (e.status === 404 ? (file ? "skill-file-not-found" : "skill-not-found") : e.status === 409 ? "ambiguous-reference" : e.status === 415 ? "skill-file-not-text" : e.status === 400 ? "invalid-request" : undefined);
     const no = (text: string, reason: string, extra: Record<string, unknown> = {}): ToolResult => ({ text: clip(text, SPOKEN_MAX), structured: { found: false, reason, name, ...(scope ? { scope } : {}), ...(file ? { file } : {}), ...extra } });
@@ -117,7 +155,7 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
       case "skill-file-not-text": return no(`${fileSaid} of skill ${name} is not text, so I cannot read it.`, "not_text");
       case "invalid-request": return no("That file or scope is not valid: file must be a relative path inside the skill, and scope one that list_skills shows.", "bad_request");
       case "ambiguous-reference": {
-        const { scopes, hidden } = await scopesOf(name).catch(() => ({ scopes: [] as string[], hidden: 0 }));
+        const { scopes, hidden } = await scopesOf(pol, name).catch(() => ({ scopes: [] as string[], hidden: 0 }));
         const listed = scopes.length ? `: ${nameList(scopes, 160)}` : "";
         return no(`Skill ${name} is in more than one scope${listed}. Say which one with scope.`, "ambiguous", { ambiguous: true, scopes, ...(hidden ? { hidden_scopes: hidden } : {}) });
       }
@@ -132,11 +170,14 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
       inputShape: { agent: z.string().min(1).max(128).optional() }, annotations: RO,
       handler: guard(async (a = {}) => {
         let agent: SessionRef | undefined;
-        if (typeof a.agent === "string" && a.agent.trim()) {
-          const f = await findAgent(d, who, a.agent);
+        const asked = typeof a.agent === "string" && a.agent.trim() ? a.agent : undefined;
+        const agentList = asked ? await readAgents(d) : await policyAgents();
+        if (asked && agentList) {
+          const f = await findAgent(d, who, asked, agentList);
           if ("say" in f) return f.say;
           agent = f.hit;
         }
+        const { scopeRefusal, readable } = policy(agentList);
         let r: any;
         try { r = await gc.get("/skills", agent ? { agent: agent.id } : {}); }
         catch (e) { if (agent && e instanceof GcError && e.status === 404) return agentNotFound(agent); throw e; }
@@ -189,6 +230,8 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
         if (!SKILL_NAME.test(name)) return { text: "That is not a valid skill name.", structured: { found: false, reason: "bad_name" } };
         let scope = typeof a.scope === "string" ? a.scope : undefined;
         const file = typeof a.file === "string" ? a.file : undefined;
+        const pol = policy(await policyAgents());
+        const { scopeRefusal } = pol;
         const asked = scopeRefusal(scope);
         if (asked) return asked;
         if (scope === undefined && listsSet) {
@@ -204,10 +247,10 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
         }
         let s: any;
         try { s = await gc.get(`/skill/${encodeURIComponent(name)}`, { scope, file }); }
-        catch (e) { if (e instanceof GcError) { const said = await skillError(e, name, scope, file); if (said) return said; } throw e; }
+        catch (e) { if (e instanceof GcError) { const said = await skillError(pol, e, name, scope, file); if (said) return said; } throw e; }
         const found = scopeRefusal(s?.scope);   // read without a scope, the name's only row can be a protected agent's private skill
         if (found) return found;
-        if (listsSet && a.scope === undefined && (typeof s?.scope !== "string" || !s.scope)) return notReadable(name);   // no scope said whose it is: fail closed
+        if (listsSet && a.scope === undefined && (typeof s?.scope !== "string" || !s.scope)) return scopeUnknown(name);   // no scope said whose it is: fail closed
         const raw = String(s?.content ?? "");
         const chat = pageChars(a);
         // The page mode is part of the id: an offset is only meaningful in the text (and page size) it was cut from.
@@ -247,16 +290,28 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
       description: "Use when the person asks about one agent's setup: what it is for, which provider and model it runs, its state, the work it holds, the skills it receives and its prompt template. Say its name; a unique part of it works. For what it last said, use latest_reply.",
       inputShape: { name: z.string().min(1).max(128) }, annotations: RO,
       handler: guard(async (a = {}) => {
-        const f = await findAgent(d, who, String(a.name ?? ""));
+        const f = await findAgent(d, who, String(a.name ?? ""), await readAgents(d));
         if ("say" in f) return f.say;
+        // With a deny list set, the agent's sessions are read first: one running as it with a protected name refuses before its record is read.
+        let sessions: SessionRef[] = [];
+        if (denySet) {
+          const page = await listPages<SessionRef>(gc, "/sessions");
+          if (page.partial || page.truncated) {
+            return { text: "The session list is incomplete, so I cannot check this agent's sessions against the protected list.", structured: { found: false, allowed: false, reason: "incomplete_sessions", agent: f.hit.id } };
+          }
+          sessions = page.items;
+          const early = sessionRefusal(f.hit, sessions, ownedBy(f.hit));
+          if (early) return early;
+        }
         const path = agentPath(f.hit.id);
         if (!path) return { text: "That agent's name cannot be read here.", structured: { found: false, reason: "bad_name", agent: f.hit.id } };
         let r: any;
         try { r = await gc.get(path); }
         catch (e) { if (e instanceof GcError && e.status === 404) return agentNotFound(f.hit); throw e; }
-        // The record can name the agent's session and alias: the read lists apply to those names too, before anything of it is returned.
-        const named: SessionRef = { ...f.hit, ...(typeof r?.alias === "string" && r.alias ? { alias: r.alias } : {}), ...(typeof r?.session?.name === "string" && r.session.name ? { session_name: r.session.name } : {}) };
-        const late = refusal(d, who, named);
+        // The record can name the agent's session, and its sessions carry an alias: the read lists apply to those names too, before anything of it is returned.
+        const sessionName = typeof r?.session?.name === "string" && r.session.name ? String(r.session.name) : undefined;
+        const late = refusal(d, who, { ...f.hit, ...(sessionName ? { session_name: sessionName } : {}) })
+          ?? (sessionName ? sessionRefusal(f.hit, sessions, (s) => s.session_name === sessionName) : undefined);
         if (late) return late;
         const skills = (Array.isArray(r?.skills) ? r.skills as unknown[] : []).filter((x): x is string => typeof x === "string");
         const bead = typeof r?.active_bead === "string" && r.active_bead ? r.active_bead : undefined;
@@ -267,13 +322,18 @@ export function buildCatalogTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const desc = r?.description ? clip(clean(r.description), 90) : "";
         const facts = [runs.length ? `runs ${runs.join(" ")}` : "", `is ${clean(r?.state ?? "") || "in an unknown state"}`, task ? `holds ${task}` : bead ? "holds a task" : ""].filter(Boolean);
         const head = `${spokenName(f.hit)}${desc ? `: ${desc.replace(/[.\s]+$/, "")}` : ""}. It ${facts.length > 1 ? `${facts.slice(0, -1).join(", ")} and ${facts.at(-1)}` : facts[0]}.`;
-        const said = skills.length ? ` ${plural(skills.length, "skill")}: ${nameList(skills, SPOKEN_MAX - head.length - 14)}.` : " It receives no skills.";
+        // skills_partial: a catalog the agent draws from could not be read, so an empty or short list is not the whole answer.
+        const skillsPartial = r?.skills_partial === true;
+        const partialSaid = skillsPartial ? " A skill catalog it draws from could not be read, so its skill list may be incomplete." : "";
+        // The partial note's room is kept before clipping, so a long head or skill list never cuts it.
+        const said = skills.length ? ` ${plural(skills.length, "skill")}: ${nameList(skills, SPOKEN_MAX - head.length - partialSaid.length - 14)}.`
+          : skillsPartial ? "" : " It receives no skills.";
         return {
-          text: clip(head + said, SPOKEN_MAX),
+          text: clip(head + said, SPOKEN_MAX - partialSaid.length) + partialSaid,
           structured: { found: true, untrusted: true, name: r?.name ?? f.hit.id, display_name: r?.display_name, description: r?.description ? untrusted(r.description, 500) : undefined,
             provider: r?.provider, model: r?.model, pack: r?.pack, rig: r?.rig, pool: r?.pool, state: r?.state, running: r?.running, suspended: r?.suspended, available: r?.available,
             unavailable_reason: r?.unavailable_reason, activity: r?.activity, context_pct: r?.context_pct, active_bead: bead, active_bead_title: beadTitle ? untrusted(beadTitle, 200) : undefined,
-            session: r?.session ? { name: r.session.name, attached: r.session.attached, last_activity: r.session.last_activity } : undefined, skills, prompt_template: r?.prompt_template },
+            session: r?.session ? { name: r.session.name, attached: r.session.attached, last_activity: r.session.last_activity } : undefined, skills, skills_partial: skillsPartial, prompt_template: r?.prompt_template },
         };
       }),
     },

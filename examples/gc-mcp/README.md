@@ -145,13 +145,16 @@ read) and `files_truncated`. Voice (the default) gives spoken pages of the clean
 written after secret redaction, markdown kept, that join back to it exactly. Each page carries `continue_read` (the next `offset` plus a
 `content_id`, so a file that changed between pages is said, never spliced). A name in several scopes is answered with the list of its scopes; a
 missing skill or file, a file that is not text and a path outside the skill each get their own sentence. `agent_info(name)` answers "tell me about
-builder": description, provider and model, state, the work it holds (by title), its skills and `prompt_template`. Agent names resolve like session
+builder": description, provider and model, state, the work it holds (by title), its skills and `prompt_template`; `skills_partial` says a
+skill catalog it draws from could not be read, and then the answer says its skill list may be incomplete, never that it has none. Agent names resolve like session
 names (exact, then a unique part); a protected agent is never offered as a candidate (`hidden_candidates` counts them). The read lists apply to
-agents as to sessions, matched against the qualified name and, in `agent_info`, also the session name and alias the record carries: a protected agent
+agents as to sessions, matched against the qualified name and pool (from `GET /agents`; with a deny list set, an agent missing from an incomplete
+agent list counts as protected) and, in `agent_info`, also the session name the record carries and, with a deny list set, the names of the agent's
+sessions from `GET /sessions` (its alias lives there; an incomplete session list refuses): a protected agent
 is refused, its private skills are refused, and in `list_skills` its name, private skills and any partial error naming it are left out and counted
 (`hidden_agents`, `hidden_skills`, `hidden_partial_errors`), never silently. With a read list set, `read_skill` without `scope` picks the row from the
 catalog first (the city row, else the only readable row): a name only a protected agent has gets the same answer as a name that does not exist, and
-its files are never read or confirmed; a response without a scope is not read. `rig:<rig>` skills are not an agent's and stay visible even when
+its files are never read or confirmed; a response without a scope is not read, and is said as such (`scope_unknown`). `rig:<rig>` skills are not an agent's and stay visible even when
 every agent of that rig is protected. A `content_id` also covers the page mode and size, so a continuation in another mode is refused, not spliced.
 `read_skill` takes `mode` and `max_chars` whatever `GC_MCP_CHAT_READS` says: with `GC_MCP_CHAT_READS=0` its pages work as described. `GC_MCP_CATALOG=0` lists none of the three, so tools/list is exactly as before. `gc_api_read` does not admit the skills routes: these
 three tools are their interface.

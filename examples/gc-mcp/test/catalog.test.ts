@@ -30,6 +30,14 @@ const BUILDER = {
   skills: ["core.gc-work", "deploy-notes", "local-tricks"], prompt_template: "agents/builder/prompt.template.md", last_output: "secret stuff the tool must not echo",
   session: { name: "s-builder-1", attached: false },
 };
+// GET /sessions as the city sends it: the alias lives on the session, never on the agent record.
+const SESSIONS = {
+  total: 2,
+  items: [
+    { id: "gc-s1", session_name: "s-builder-1", alias: "", template: "rig-a/builder", agent_name: "rig-a/builder", state: "active", running: true, attached: false },
+    { id: "gc-s2", session_name: "s-helper-1", alias: "", template: "helper", agent_name: "helper", state: "active", running: true, attached: false },
+  ],
+};
 const SKILL_MD = "---\nname: deploy-notes\ndescription: How this city deploys\n---\n\n# Deploy notes\n\nUse `make deploy`. Never paste token: ghp_abcdefghijklmnopqrstuvwxyz0123456789 here.\n";
 const skillDetail = (over: Record<string, unknown> = {}) => ({
   name: "deploy-notes", description: "How this city deploys", origin: "city", scope: "city", path: "deploy-notes", file: "SKILL.md", content: SKILL_MD,
@@ -47,6 +55,7 @@ function fixture(route: Route = () => undefined, deps: Partial<Deps> = {}) {
     const r = route(p, u.searchParams)
       ?? (p === "/agents" ? { body: AGENTS }
         : p === "/skills" ? { body: SKILLS }
+        : p === "/sessions" ? { body: SESSIONS }
         : p === "/agent/rig-a/builder" ? { body: BUILDER }
         : p === "/agent/helper" ? { body: { ...AGENTS.items[0], skills: null } }
         : p === "/skill/deploy-notes" ? { body: skillDetail() }
@@ -308,6 +317,34 @@ describe("agent_info", () => {
     expect(r.text).toMatch(/no skills/);
     expect(r.structured).toMatchObject({ found: true, skills: [] });
   });
+  it("a partial skill list is said to be possibly incomplete, never as no skills", async () => {
+    const none = fixture((p) => (p === "/agent/helper" ? { body: { ...AGENTS.items[0], skills_partial: true } } : undefined));
+    const r = await none.tool("agent_info").handler({ name: "helper" });
+    spoken(r.text);
+    expect(r.text).not.toMatch(/no skills/);
+    expect(r.text).toMatch(/may be incomplete/);
+    expect(r.structured).toMatchObject({ found: true, skills: [], skills_partial: true });
+    const some = fixture((p) => (p === "/agent/rig-a/builder" ? { body: { ...BUILDER, skills_partial: true } } : undefined));
+    const r2 = await some.tool("agent_info").handler({ name: "builder" });
+    spoken(r2.text);
+    expect(r2.text).toMatch(/3 skills/);
+    expect(r2.text).toMatch(/may be incomplete/);
+    expect(r2.structured).toMatchObject({ skills_partial: true });
+  });
+  it("the partial note survives a long answer, within the spoken limit", async () => {
+    const skills = Array.from({ length: 40 }, (_, i) => `pack-${i}.a-rather-long-skill-name-${i}`);
+    const long = { ...BUILDER, skills, skills_partial: true, description: "d".repeat(200), provider: "provider-with-a-long-name", model: "m".repeat(150) };
+    const { tool } = fixture((p) => (p === "/agent/rig-a/builder" ? { body: long } : undefined));
+    const r = await tool("agent_info").handler({ name: "builder" });
+    spoken(r.text);
+    expect(r.text).toMatch(/skill list may be incomplete\./);
+  });
+  it("a complete skill list says skills_partial false", async () => {
+    const { tool } = fixture();
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.text).not.toMatch(/incomplete/);
+    expect(r.structured).toMatchObject({ skills_partial: false });
+  });
   it("an unknown agent is said", async () => {
     const { tool } = fixture();
     const r = await tool("agent_info").handler({ name: "nobody" });
@@ -339,6 +376,8 @@ describe("agent_info", () => {
 
 // Review follow-up (gcw-62llz.3): the read policy holds on every path a protected agent's name or skill could reach the caller.
 describe("catalog read policy, tightened", () => {
+  // Each read list on its own protects builder: a deny pattern naming it, and an allow list without it.
+  const READ_LISTS: [string, Partial<Deps>][] = [["deny list", { readDeny: ["rig-a/*"] }], ["allow list", { peekAllow: ["helper"] }]];
   const PARTIAL_ERRORS = [
     "reading agent rig-a/builder private skills failed; the supervisor log has the error",
     "reading agent helper private skills failed; the supervisor log has the error",
@@ -346,8 +385,8 @@ describe("catalog read policy, tightened", () => {
   ];
   const partialRoute: Route = (p) => (p === "/skills" ? { body: { ...SKILLS, partial: true, partial_errors: PARTIAL_ERRORS } } : undefined);
 
-  it("list_skills: a partial error naming a protected agent is dropped and counted; the others pass through", async () => {
-    const { tool } = fixture(partialRoute, { readDeny: ["rig-a/*"] });
+  it.each(READ_LISTS)("list_skills (%s): a partial error naming a protected agent is dropped and counted; the others pass through", async (_, lists) => {
+    const { tool } = fixture(partialRoute, lists);
     const r = await tool("list_skills").handler({});
     spoken(r.text);
     const s = r.structured as any;
@@ -370,13 +409,120 @@ describe("catalog read policy, tightened", () => {
     expect(JSON.stringify(r)).not.toMatch(/prompt\.template|deploy-notes|release checklist/);
     expect(calls.some((c) => c.startsWith("/bead/"))).toBe(false);
   });
-  it("agent_info: an agent whose alias is protected is refused", async () => {
-    const { tool } = fixture((p) => (p === "/agent/rig-a/builder" ? { body: { ...BUILDER, alias: "quiet-one" } } : undefined), { readDeny: ["quiet-one"] });
+  // The agent record carries no alias (BUILDER has none): the alias is on the agent's session, read from GET /sessions.
+  const withSessions = (items: Record<string, unknown>[], over: Record<string, unknown> = {}): Route => (p) => (p === "/sessions" ? { body: { total: items.length, items, ...over } } : undefined);
+  it("agent_info: an agent whose session alias is protected is refused, found by the record's session name", async () => {
+    const { tool, calls } = fixture(withSessions([{ ...SESSIONS.items[0], alias: "quiet-one" }, SESSIONS.items[1]]), { readDeny: ["quiet-one"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    spoken(r.text);
+    expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+    expect(JSON.stringify(r)).not.toMatch(/prompt\.template|deploy-notes|release checklist/);
+    expect(calls.some((c) => c.startsWith("/sessions"))).toBe(true);
+    expect(calls.some((c) => c.startsWith("/bead/"))).toBe(false);
+  });
+  it("agent_info: another session of the agent (by agent_name) with a protected alias refuses it too", async () => {
+    const other = { ...SESSIONS.items[0], id: "gc-s9", session_name: "s-builder-old", alias: "quiet-one" };
+    const { tool } = fixture(withSessions([SESSIONS.items[0], other]), { readDeny: ["quiet-one"] });
     const r = await tool("agent_info").handler({ name: "builder" });
     expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
   });
+  it("agent_info: a refusal from a session's denied alias names the agent only, never the alias or the session", async () => {
+    const owned = [
+      { ...SESSIONS.items[0], alias: "quiet-one" },                                                       // the record's session
+      { ...SESSIONS.items[0], id: "gc-s9", session_name: "s-builder-old", alias: "quiet-one" },           // by agent_name
+      { ...SESSIONS.items[0], id: "gc-s8", session_name: "s-builder-old", alias: "quiet-one", agent_name: "" },  // by template, no agent_name
+    ];
+    for (const [i, sess] of owned.entries()) {
+      const items = i === 0 ? [sess, SESSIONS.items[1]] : [SESSIONS.items[0], sess, SESSIONS.items[1]];
+      const { tool } = fixture(withSessions(items), { readDeny: ["quiet-one"] });
+      const r = await tool("agent_info").handler({ name: "builder" });
+      expect(r.structured, String(i)).toMatchObject({ allowed: false, reason: "denied_session", name: "rig a builder" });
+      expect(JSON.stringify(r), String(i)).not.toMatch(/quiet|s-builder|gc-s[0-9]/);
+    }
+  });
+  it("agent_info: a session with no agent_name whose template is the agent protects it with a denied alias", async () => {
+    const legacy = { ...SESSIONS.items[0], id: "gc-s8", session_name: "s-builder-old", alias: "quiet-one", agent_name: "" };
+    const { tool } = fixture(withSessions([SESSIONS.items[0], legacy, SESSIONS.items[1]]), { readDeny: ["quiet-one"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+    const other = fixture(withSessions([SESSIONS.items[0], { ...legacy, agent_name: "rig-a/other" }, SESSIONS.items[1]]), { readDeny: ["quiet-one"] });
+    expect((await other.tool("agent_info").handler({ name: "builder" })).structured).toMatchObject({ found: true, untrusted: true, name: "rig-a/builder" });
+  });
+  it("agent_info: a session running as the agent with a denied alias refuses before the agent record is read", async () => {
+    const other = { ...SESSIONS.items[0], id: "gc-s9", session_name: "s-builder-old", alias: "quiet-one" };
+    const { tool, calls } = fixture(withSessions([SESSIONS.items[0], other]), { readDeny: ["quiet-one"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+    expect(calls.some((c) => c.startsWith("/agent/"))).toBe(false);
+  });
+  it("agent_info: an agent list whose total exceeds its items is incomplete, so a partial name is not guessed", async () => {
+    const { tool } = fixture((p) => (p === "/agents" ? { body: { ...AGENTS, total: 3 } } : undefined));
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.structured).toMatchObject({ found: false, reason: "incomplete_agents" });
+  });
+  it("agent_info: a protected alias on someone else's session does not refuse this agent", async () => {
+    const { tool } = fixture(withSessions([SESSIONS.items[0], { ...SESSIONS.items[1], alias: "quiet-one" }]), { readDeny: ["quiet-one"] });
+    const r = await tool("agent_info").handler({ name: "builder" });
+    expect(r.structured).toMatchObject({ found: true, name: "rig-a/builder" });
+  });
+  it("agent_info: with a deny list set, an incomplete session list fails closed", async () => {
+    for (const over of [{ partial: true, partial_errors: ["store down"] }, { total: 5 }]) {
+      const { tool } = fixture(withSessions(SESSIONS.items, over), { readDeny: ["quiet-one"] });
+      const r = await tool("agent_info").handler({ name: "builder" });
+      spoken(r.text);
+      expect(r.structured, JSON.stringify(over)).toMatchObject({ found: false, allowed: false, reason: "incomplete_sessions" });
+      expect(JSON.stringify(r)).not.toMatch(/prompt\.template|deploy-notes/);
+    }
+  });
+  it("agent_info: with no deny list the sessions are not read", async () => {
+    for (const deps of [{}, { peekAllow: ["rig-a/builder"] }]) {
+      const { tool, calls } = fixture(undefined, deps);
+      const r = await tool("agent_info").handler({ name: "builder" });
+      expect(r.structured).toMatchObject({ found: true, untrusted: true });
+      expect(calls.some((c) => c.startsWith("/sessions")), JSON.stringify(deps)).toBe(false);
+    }
+  });
 
-  describe("read_skill without a scope", () => {
+  // A pooled agent's pool is matched by the read lists like its name, on every path: the agent itself, its private skills, its name in a row.
+  describe("pool-scoped read lists", () => {
+    const pooled = { total: 2, items: [AGENTS.items[0], { ...AGENTS.items[1], pool: "rig-a/crew" }] };
+    const pooledRoute = (extra: Route = () => undefined): Route => (p, q) => extra(p, q) ?? (p === "/agents" ? { body: pooled } : undefined);
+    it("a deny pattern on the pool hides its private skill and its name in list_skills, and refuses read_skill by scope", async () => {
+      const { tool } = fixture(pooledRoute(), { readDeny: ["rig-a/crew"] });
+      const all = await tool("list_skills").handler({});
+      expect(all.structured).toMatchObject({ hidden_skills: 1, hidden_agents: 1 });
+      expect(JSON.stringify((all.structured as any).items)).not.toContain("rig-a/builder");
+      const r = await tool("read_skill").handler({ name: "local-tricks", scope: "agent:rig-a/builder" });
+      expect(r.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+      const info = await tool("agent_info").handler({ name: "builder" });
+      expect(info.structured).toMatchObject({ allowed: false, reason: "denied_session" });
+    });
+    it("an allow entry naming the pool admits its private skill and its name everywhere", async () => {
+      const { tool } = fixture(pooledRoute((p) => (p === "/skill/local-tricks" ? { body: skillDetail({ name: "local-tricks", scope: "agent:rig-a/builder" }) } : undefined)), { peekAllow: ["helper", "rig-a/crew"] });
+      const all = await tool("list_skills").handler({});
+      expect(all.structured).toMatchObject({ hidden_skills: 0, hidden_agents: 0 });
+      const r = await tool("read_skill").handler({ name: "local-tricks", scope: "agent:rig-a/builder" });
+      expect(r.structured).toMatchObject({ found: true, scope: "agent:rig-a/builder" });
+      const info = await tool("agent_info").handler({ name: "builder" });
+      expect(info.structured).toMatchObject({ found: true, name: "rig-a/builder" });
+    });
+    it("with a deny list set, an agent missing from an incomplete agent list is treated as protected", async () => {
+      const { tool } = fixture((p) => (p === "/agents" ? { body: { total: 2, partial: true, items: [AGENTS.items[0]] } } : undefined), { readDeny: ["rig-a/crew"] });
+      const all = await tool("list_skills").handler({});
+      expect(all.structured).toMatchObject({ hidden_skills: 1, hidden_agents: 1 });
+      expect(JSON.stringify((all.structured as any).items)).not.toContain("rig-a/builder");
+      const r = await tool("read_skill").handler({ name: "local-tricks", scope: "agent:rig-a/builder" });
+      expect(r.structured).toMatchObject({ allowed: false, reason: "incomplete_agents" });
+    });
+    it("with no read list the agent list is not read for the catalog", async () => {
+      const { tool, calls } = fixture(pooledRoute());
+      await tool("list_skills").handler({});
+      await tool("read_skill").handler({ name: "deploy-notes" });
+      expect(calls.some((c) => c.startsWith("/agents"))).toBe(false);
+    });
+  });
+
+  describe.each(READ_LISTS)("read_skill without a scope (%s)", (_, lists) => {
     const onlyPrivate: Route = (p, q) => {
       if (p === "/skills") return { body: { total: 1, items: [{ name: "secret-x", origin: "agent", scope: "agent:rig-a/builder", path: "secret-x", agents: ["rig-a/builder"] }] } };
       if (p === "/skill/secret-x") return q.get("file") === "pic.png" ? problem(415, "skill-file-not-text", "not text") : problem(404, "skill-file-not-found", "skill file x.md not found");
@@ -384,7 +530,7 @@ describe("catalog read policy, tightened", () => {
     };
     it("the only row a protected agent's private skill: refused without reading it, and without saying whether the file exists", async () => {
       for (const file of ["x.md", "pic.png", undefined]) {
-        const { tool, calls } = fixture(onlyPrivate, { readDeny: ["rig-a/*"] });
+        const { tool, calls } = fixture(onlyPrivate, lists);
         const r = await tool("read_skill").handler({ name: "secret-x", ...(file ? { file } : {}) });
         spoken(r.text);
         expect(r.structured, String(file)).toMatchObject({ found: false, allowed: false, reason: "not_readable" });
@@ -393,22 +539,25 @@ describe("catalog read policy, tightened", () => {
       }
     });
     it("a missing skill gets the same answer as a protected one", async () => {
-      const { tool } = fixture(onlyPrivate, { readDeny: ["rig-a/*"] });
+      const { tool } = fixture(onlyPrivate, lists);
       const missing = await tool("read_skill").handler({ name: "never-was" });
       const hidden = await tool("read_skill").handler({ name: "secret-x" });
       expect(missing.text).toBe(hidden.text.replace("secret-x", "never-was"));
       expect(missing.structured).toMatchObject({ reason: "not_readable" });
     });
     it("a readable only row is read under its own scope", async () => {
-      const { tool, calls } = fixture((p) => (p === "/skill/local-tricks" ? { body: skillDetail({ name: "local-tricks", scope: "agent:helper" }) } : p === "/skills" ? { body: { total: 2, items: SKILLS.items.slice(2) } } : undefined), { readDeny: ["rig-a/*"] });
+      const { tool, calls } = fixture((p) => (p === "/skill/local-tricks" ? { body: skillDetail({ name: "local-tricks", scope: "agent:helper" }) } : p === "/skills" ? { body: { total: 2, items: SKILLS.items.slice(2) } } : undefined), lists);
       const r = await tool("read_skill").handler({ name: "local-tricks" });
       expect(r.structured).toMatchObject({ found: true, scope: "agent:helper" });
       expect(calls).toContain("/skill/local-tricks?scope=agent%3Ahelper");
     });
-    it("a response without a scope is not readable while a read list is set", async () => {
-      const { tool } = fixture((p) => (p === "/skill/deploy-notes" ? { body: { ...skillDetail(), scope: undefined } } : p === "/skills" ? { body: { total: 1, items: [{ ...SKILLS.items[1], scope: "rig:rig-b" }] } } : undefined), { readDeny: ["rig-a/*"] });
+    it("a response without a scope is not read, and says the scope is unknown rather than that the skill may not exist", async () => {
+      const { tool } = fixture((p) => (p === "/skill/deploy-notes" ? { body: { ...skillDetail(), scope: undefined } } : p === "/skills" ? { body: { total: 1, items: [{ ...SKILLS.items[1], scope: "rig:rig-b" }] } } : undefined), lists);
       const r = await tool("read_skill").handler({ name: "deploy-notes" });
-      expect(r.structured).toMatchObject({ found: false, allowed: false, reason: "not_readable" });
+      spoken(r.text);
+      expect(r.structured).toMatchObject({ found: false, allowed: false, reason: "scope_unknown", name: "deploy-notes" });
+      expect(r.text).not.toMatch(/does not exist|may not read/);
+      expect(r.text).toMatch(/scope/);
       expect(JSON.stringify(r)).not.toContain("Deploy notes");
     });
   });
