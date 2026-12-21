@@ -163,18 +163,22 @@ func (f *antigravityTurnFold) add(line []byte) { f.addStep(parseAgyTurnStep(line
 func (f *antigravityTurnFold) addStep(p agyParsedStep) {
 	step, kind := p.step, p.kind
 	l := &f.ledger
-	if f.ambiguous && p.isEnd() {
-		// An end restores a known closed state. The preceding start may
-		// have been hidden by the unreadable record.
-		f.stepTime(step)
-		f.ambiguous, f.modelSeen, l.open = false, false, false
-		l.current = ScannedTurn{}
+	if kind == agyStepMalformed {
+		l.malformed++
+		f.ambiguous = true
+		return
+	}
+	if f.ambiguous {
+		// An end restores a known closed state. Until then, an input
+		// could implicitly close a turn whose ending we cannot verify.
+		if p.isEnd() {
+			f.stepTime(step)
+			f.ambiguous, f.modelSeen, l.open = false, false, false
+			l.current = ScannedTurn{}
+		}
 		return
 	}
 	switch kind {
-	case agyStepMalformed:
-		l.malformed++
-		f.ambiguous = true
 	case agyStepUserInput:
 		if !l.open || f.modelSeen {
 			f.begin(step)
