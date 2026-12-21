@@ -1,6 +1,7 @@
 package sessionlog
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,5 +138,67 @@ func TestExtractAntigravityTailMetaRejectsPathOutsideRoots(t *testing.T) {
 	path := writeTurnLines(t, "transcript.jsonl", agyUser(0, "2026-12-09T10:20:00Z"))
 	if _, err := ExtractAntigravityTailMetaFromSearchPaths([]string{t.TempDir()}, path); err == nil {
 		t.Fatal("read a transcript outside every search root")
+	}
+}
+
+func TestAntigravityReadersRequireStepType(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		record    string
+		malformed bool
+	}{
+		{"null", "null", true},
+		{"missing type", `{"step_index":2,"source":"SYSTEM_SDK"}`, true},
+		{"empty type", `{"step_index":2,"source":"SYSTEM_SDK","type":""}`, true},
+		{"blank type", `{"step_index":2,"source":"SYSTEM_SDK","type":" \t "}`, true},
+		{"typed bookkeeping", agyStep(2, "SYSTEM_SDK", "EPHEMERAL_MESSAGE", "DONE", "2026-12-20T10:01:00Z", ""), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTurnLines(t, "transcript.jsonl",
+				agyUser(0, "2026-12-20T10:00:00Z"),
+				agyReply(1, "2026-12-20T10:00:05Z"),
+			)
+			follower, err := NewTurnFollower("antigravity", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := follower.Read()
+			if err != nil || before.Open || len(before.Recent) != 1 {
+				t.Fatalf("seed scan = %+v, error = %v, want one completed turn", before, err)
+			}
+			appendTurnBytes(t, path, tc.record+"\n")
+
+			t.Run("tail", func(t *testing.T) {
+				meta, err := ExtractAntigravityTailMetaFromSearchPaths([]string{filepath.Dir(path)}, path)
+				want := "idle"
+				if tc.malformed {
+					want = ""
+				}
+				if err != nil || meta.Activity != want {
+					t.Fatalf("activity = %q, error = %v, want %q", meta.Activity, err, want)
+				}
+			})
+			for _, read := range []struct {
+				name string
+				run  func() (TurnScan, error)
+			}{
+				{"snapshot", func() (TurnScan, error) { return ScanTurns("antigravity", path) }},
+				{"follower", follower.Read},
+			} {
+				t.Run(read.name, func(t *testing.T) {
+					got, err := read.run()
+					if tc.malformed {
+						if !errors.Is(err, errAmbiguousAntigravityTurn) {
+							t.Fatalf("error = %v, want ambiguous turn error", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertTurnScan(t, got, before)
+				})
+			}
+		})
 	}
 }

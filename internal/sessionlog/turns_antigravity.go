@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -98,6 +99,9 @@ func parseAgyTurnStep(line []byte) agyParsedStep {
 		default:
 			return agyParsedStep{kind: agyStepMalformed}
 		}
+	}
+	if strings.TrimSpace(step.Type) == "" {
+		return agyParsedStep{kind: agyStepMalformed}
 	}
 	p := agyParsedStep{step: step, kind: agyStepModel}
 	switch {
