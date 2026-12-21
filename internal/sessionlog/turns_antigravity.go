@@ -2,6 +2,7 @@ package sessionlog
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strconv"
@@ -73,11 +74,6 @@ const (
 	agyStatusCanceled    = "CANCELED"
 )
 
-// agyEndsPerScan is how many ends a scan reads back to: the newest
-// MaxRecentTurns ended turns, and the end before the oldest of them, after
-// which no turn is open.
-const agyEndsPerScan = MaxRecentTurns + 1
-
 // agyParsedStep is a step and its classification.
 type agyParsedStep struct {
 	step agyTurnStep
@@ -88,7 +84,20 @@ type agyParsedStep struct {
 func parseAgyTurnStep(line []byte) agyParsedStep {
 	var step agyTurnStep
 	if json.Unmarshal(line, &step) != nil {
-		return agyParsedStep{kind: agyStepMalformed}
+		// Input classification does not depend on its identity or timestamp.
+		var boundary struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(line, &boundary); err != nil {
+			return agyParsedStep{kind: agyStepMalformed}
+		}
+		switch boundary.Type {
+		case agyTypeUserInput, agyTypeSystemMessage:
+			step.Type = boundary.Type
+			step.StepIndex = nil
+		default:
+			return agyParsedStep{kind: agyStepMalformed}
+		}
 	}
 	p := agyParsedStep{step: step, kind: agyStepModel}
 	switch {
@@ -111,31 +120,28 @@ func (p agyParsedStep) isEnd() bool {
 	return p.kind == agyStepCompleted || p.kind == agyStepCancelled
 }
 
-// scan collects steps backward until it has read agyEndsPerScan ends, then folds forward from the oldest: the step after an end is the one
-// place the format knows no turn is open. A window the budget cuts off is
-// folded from its oldest end too; one with no end in it cannot tell which
-// turn is open.
+// scan folds the bounded window in chronological order. Only ends matched
+// to an open turn enter recent history. A truncated window starts from the
+// oldest recorded end, which establishes that no turn is open after it.
 func (antigravityTurnFormat) scan(_ string, r io.ReaderAt, size, budget int64) (turnFold, error) {
 	var steps []agyParsedStep // newest first
-	ends := 0
 	oldestEnd := -1
 	truncated, err := collectTurnLines(r, size, budget, func(line []byte) bool {
 		p := parseAgyTurnStep(line)
 		steps = append(steps, p)
 		if p.isEnd() {
-			ends++
 			oldestEnd = len(steps) - 1
 		}
-		return ends == agyEndsPerScan
+		return false
 	})
 	if err != nil {
 		return nil, err
 	}
-	if ends == agyEndsPerScan || truncated {
+	if truncated {
 		if oldestEnd < 0 {
 			return nil, ErrTurnStartBeyondBudget
 		}
-		steps = steps[:oldestEnd+1]
+		steps = steps[:oldestEnd]
 	}
 	fold := &antigravityTurnFold{}
 	for _, p := range slices.Backward(steps) {
@@ -149,6 +155,7 @@ type antigravityTurnFold struct {
 	ledger turnLedger
 	// modelSeen reports that the open turn has a model step.
 	modelSeen bool
+	ambiguous bool
 }
 
 func (f *antigravityTurnFold) add(line []byte) { f.addStep(parseAgyTurnStep(line)) }
@@ -156,9 +163,18 @@ func (f *antigravityTurnFold) add(line []byte) { f.addStep(parseAgyTurnStep(line
 func (f *antigravityTurnFold) addStep(p agyParsedStep) {
 	step, kind := p.step, p.kind
 	l := &f.ledger
+	if f.ambiguous && p.isEnd() {
+		// An end restores a known closed state. The preceding start may
+		// have been hidden by the unreadable record.
+		f.stepTime(step)
+		f.ambiguous, f.modelSeen, l.open = false, false, false
+		l.current = ScannedTurn{}
+		return
+	}
 	switch kind {
 	case agyStepMalformed:
 		l.malformed++
+		f.ambiguous = true
 	case agyStepUserInput:
 		if !l.open || f.modelSeen {
 			f.begin(step)
@@ -208,3 +224,12 @@ func (f *antigravityTurnFold) stepTime(step agyTurnStep) time.Time {
 func (f *antigravityTurnFold) appendable() bool { return true }
 
 func (f *antigravityTurnFold) scan() TurnScan { return f.ledger.snapshot() }
+
+var errAmbiguousAntigravityTurn = errors.New("undecodable Antigravity record obscures the current turn")
+
+func (f *antigravityTurnFold) scanError() error {
+	if f.ambiguous {
+		return errAmbiguousAntigravityTurn
+	}
+	return nil
+}

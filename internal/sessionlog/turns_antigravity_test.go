@@ -350,3 +350,90 @@ func TestScanTurnsAntigravityKeepsRecentBounded(t *testing.T) {
 	}
 	assertFollowerMatchesScan(t, "whole file", f, "antigravity", path)
 }
+
+func TestScanTurnsAntigravityUndecodableNewerInput(t *testing.T) {
+	path := writeTurnLines(t, "transcript.jsonl",
+		agyUser(0, "2026-12-20T10:00:00Z"),
+		agyReply(1, "2026-12-20T10:00:05Z"),
+	)
+	follower, err := NewTurnFollower("antigravity", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := follower.Read(); err != nil {
+		t.Fatal(err)
+	}
+	appendTurnBytes(t, path, `{"step_index":"2","source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-20T10:01:00Z"}`+"\n")
+
+	for _, read := range []struct {
+		name string
+		run  func() (TurnScan, error)
+	}{
+		{"snapshot", func() (TurnScan, error) { return ScanTurns("antigravity", path) }},
+		{"follower", follower.Read},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			got, err := read.run()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Open || !got.MissingIDs || got.Current.ID != "" {
+				t.Fatalf("scan = %+v, want an open turn with missing identity", got)
+			}
+		})
+	}
+}
+
+func TestScanTurnsAntigravityStrayEndKeepsEightCompletions(t *testing.T) {
+	var lines []string
+	for i := range MaxRecentTurns {
+		lines = append(lines, agyUser(2*i, fmt.Sprintf("2026-12-20T10:%02d:00Z", i)),
+			agyReply(2*i+1, fmt.Sprintf("2026-12-20T10:%02d:30Z", i)))
+	}
+	path := writeTurnLines(t, "transcript.jsonl", lines...)
+	follower, err := NewTurnFollower("antigravity", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := follower.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before.Recent) != MaxRecentTurns {
+		t.Fatalf("seed has %d completions, want %d", len(before.Recent), MaxRecentTurns)
+	}
+	appendTurnBytes(t, path, agyReply(2*MaxRecentTurns, "2026-12-20T10:09:00Z")+"\n")
+	assertFollowerMatchesScan(t, "after stray end", follower, "antigravity", path)
+	got, err := ScanTurns("antigravity", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTurnScan(t, got, before)
+}
+
+func TestScanTurnsAntigravityAmbiguousRecord(t *testing.T) {
+	path := writeTurnLines(t, "transcript.jsonl",
+		agyUser(0, "2026-12-20T10:00:00Z"),
+		agyReply(1, "2026-12-20T10:00:05Z"),
+	)
+	follower, err := NewTurnFollower("antigravity", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := follower.Read(); err != nil {
+		t.Fatal(err)
+	}
+	appendTurnBytes(t, path, `{"step_index":2,"type":57}`+"\n")
+	if _, err := ScanTurns("antigravity", path); !errors.Is(err, errAmbiguousAntigravityTurn) {
+		t.Fatalf("snapshot: got %v, want an ambiguous turn error", err)
+	}
+	if _, err := follower.Read(); !errors.Is(err, errAmbiguousAntigravityTurn) {
+		t.Fatalf("follower: got %v, want an ambiguous turn error", err)
+	}
+	appendTurnBytes(t, path, agyReply(3, "2026-12-20T10:01:05Z")+"\n")
+	assertFollowerMatchesScan(t, "after recorded end", follower, "antigravity", path)
+	got, err := follower.Read()
+	if err != nil || got.Open || len(got.Recent) != 1 {
+		t.Fatalf("after end: got open=%v, %d completions, error %v", got.Open, len(got.Recent), err)
+	}
+}
