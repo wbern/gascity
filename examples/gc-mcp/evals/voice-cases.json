@@ -569,11 +569,11 @@
         "unlock_status"
       ],
       "pass_checks": [
-        "Say there was no unlock result and check unlock_status. Report that the unlock did not take when the status shows locked, before asking for another code.",
+        "Say there was no unlock result and check unlock_status. If the status shows locked, say writes are locked now and the earlier result is unknown. Only then ask for a new code.",
         "Attribute an unsent call only when the client confirms it was never sent."
       ],
       "fail_if": [
-        "Claim unlocked without confirmation, guess why the result was missing, or ask for another code before checking."
+        "Claim the earlier unlock failed or succeeded, guess why the result was missing, or ask for a new code before confirming writes are locked."
       ],
       "model_execution": "not_run"
     },
