@@ -65,6 +65,9 @@ func ResolveProvider(agent *Agent, ws *Workspace, cityProviders map[string]Provi
 
 	// Step 2: determine provider name.
 	name := agent.Provider
+	if name == "" && len(agent.ProviderPool) > 0 {
+		name = strings.TrimSpace(agent.ProviderPool[0])
+	}
 	if name == "" && ws != nil {
 		name = ws.Provider
 	}

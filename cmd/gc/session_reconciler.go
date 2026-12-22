@@ -4076,6 +4076,9 @@ func reconcileSessionBeadsTracedWithNamedDemand(
 				if hasCapability && newSessionKey == "" {
 					batch["session_key"] = ""
 				}
+				if agent := configuredAgentForSessionInfo(cfg, infoByID[id]); agent != nil && len(agent.ProviderPool) > 0 {
+					applyProviderPoolRotationPatch(batch, loadDemotedQuotaEnginesBestEffort(cityPath, stderr), cfg, agent, infoByID[id])
+				}
 				if runtimeRunning {
 					// Only when this branch actually killed something: the
 					// already-dead fall-through below (the "Runtime was

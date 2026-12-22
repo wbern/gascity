@@ -5157,7 +5157,15 @@ func resolveTemplateForSessionBeadInfo(
 ) (TemplateParams, error) {
 	local := *bp
 	local.beadNames = map[string]string{qualifiedName: info.SessionNameMetadata}
-	tp, err := resolveTemplatePrepared(&local, cfgAgent, qualifiedName, fpExtra)
+	effectiveAgent := cfgAgent
+	if cfgAgent != nil && len(cfgAgent.ProviderPool) > 0 {
+		if selected := selectInitialPoolProvider(loadDemotedQuotaEnginesBestEffort(bp.cityPath, bp.stderr), bp.city, cfgAgent.ProviderPool, info.Provider); selected != "" && selected != cfgAgent.Provider {
+			cloned := *cfgAgent
+			cloned.Provider = selected
+			effectiveAgent = &cloned
+		}
+	}
+	tp, err := resolveTemplatePrepared(&local, effectiveAgent, qualifiedName, fpExtra)
 	if err != nil {
 		return tp, err
 	}
