@@ -31,6 +31,7 @@ func (deps SlingDeps) sourceEntryBlockers(sourceID string) ([]beads.Dep, error) 
 		seen[target] = true
 		blocker, err := store.Get(target)
 		if errors.Is(err, beads.ErrNotFound) {
+			SlingTracef("skip source entry blocker source=%s blocker=%s type=%s reason=missing-in-work-store", sourceID, target, dep.Type)
 			continue
 		}
 		if err != nil {
