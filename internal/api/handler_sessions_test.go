@@ -9162,3 +9162,77 @@ func TestHandleSessionListActiveBeadSkipsSuspendedRig(t *testing.T) {
 		t.Fatalf("session %s not listed in %+v", info.ID, resp.Items)
 	}
 }
+
+// TestHandleSessionGetAntigravityActivityNeedsTheKeyedTranscript: an
+// Antigravity session's activity is its own conversation's turn state, so it
+// reads idle from the keyed trajectory log, and unknown when only work-dir
+// discovery (a provisional gc-N key) found a conversation, which may be
+// another session's (gcw-x0quw).
+func TestHandleSessionGetAntigravityActivityNeedsTheKeyedTranscript(t *testing.T) {
+	ended := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-09T10:20:00Z"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-09T10:25:50Z","content":"done"}`,
+	}
+	writeTrajectory := func(t *testing.T, brain, conversation string) {
+		t.Helper()
+		dir := filepath.Join(brain, conversation, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(strings.Join(ended, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name         string
+		sessionKey   string
+		conversation string // the conversation the trajectory is written under
+		history      bool   // index the conversation under the session's work dir
+		want         string
+	}{
+		{name: "keyed", sessionKey: "0f0f0f0f-0000-4000-8000-00000000a9a0", conversation: "0f0f0f0f-0000-4000-8000-00000000a9a0", want: "idle"},
+		{name: "work-dir fallback", sessionKey: "gc-17", conversation: "0f0f0f0f-0000-4000-8000-00000000a9a1", history: true, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Antigravity discovery also searches the home directory's roots.
+			t.Setenv("HOME", t.TempDir())
+			fs := newSessionFakeState(t)
+			root := t.TempDir()
+			brain := filepath.Join(root, "brain")
+			srv := New(fs)
+			h := newTestCityHandlerWith(t, fs, srv)
+			srv.sessionLogSearchPaths = []string{brain}
+
+			mgr := session.NewManagerWithOptions(beadstest.Sessions(fs.cityBeadStore), fs.sp, session.WithCityPath(fs.cityPath))
+			workDir := t.TempDir()
+			info, err := mgr.CreateSession(context.Background(), session.CreateOptions{Template: "myrig/worker", Title: "Agy Activity", Command: "agy", WorkDir: workDir, Provider: "antigravity", Hints: runtime.Config{}, ExtraMeta: map[string]string{"session_origin": "manual", "provider_kind": "antigravity"}})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if err := fs.cityBeadStore.SetMetadata(info.ID, "session_key", tc.sessionKey); err != nil {
+				t.Fatalf("SetMetadata: %v", err)
+			}
+			writeTrajectory(t, brain, tc.conversation)
+			if tc.history {
+				line := fmt.Sprintf(`{"workspace":%q,"conversationId":%q,"timestamp":1797770000000}`, workDir, tc.conversation)
+				if err := os.WriteFile(filepath.Join(root, "history.jsonl"), []byte(line+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", cityURL(fs, "/session/")+info.ID, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("got status %d; body: %s", w.Code, w.Body.String())
+			}
+			var resp sessionResponse
+			if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if resp.Activity != tc.want {
+				t.Fatalf("Activity = %q, want %q", resp.Activity, tc.want)
+			}
+		})
+	}
+}
