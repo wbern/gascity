@@ -86,3 +86,12 @@ export async function boot(over: Omit<Partial<AppOpts>, "deps"> & { deps?: Parti
 
 /** Stable digest of a tools/list answer: every name, title, description, schema and annotation, in order. */
 export const digestTools = (tools: unknown[]) => crypto.createHash("sha256").update(JSON.stringify(tools)).digest("hex");
+
+// Historical list digests predate the voice wording change. Restore that one
+// description when comparing, so the digest still covers every other field.
+export const digestHistoricalTools = (tools: { name: string; description?: string }[]) => digestTools(tools.map((tool) =>
+  tool.name === "what_is_working_on" ? {
+    ...tool,
+    description: "Use when the person asks what is steve working on, or what an agent is doing right now. One or two sentences. Say a name, or leave it out for their own session.",
+  } : tool,
+));

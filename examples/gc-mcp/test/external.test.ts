@@ -111,7 +111,7 @@ describe("external sessions end to end", () => {
     const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     const tools = (await s.tools(tok)).filter((t: any) => TOOLS.includes(t.name));
     expect(tools.map((t: any) => t.name)).toEqual(TOOLS);
-    for (const t of tools) expect(t.description).toMatch(/Ask for the unlock code first/);
+    for (const t of tools) expect(t.description).toMatch(/Check unlock_status before retrying/);
     expect(tools[2].annotations).toMatchObject({ destructiveHint: true, openWorldHint: true });
     const plain = await boot({ writes: { enabled: true }, stepup: { secret: SECRET } });
     const ptok = (await plain.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;

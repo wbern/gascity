@@ -361,12 +361,13 @@ an unlock is ever written to disk.
 
 **Audit** (`kind: "auth"`, `note: "stepup <event>"`, with the app name and client tag, never the code): `unlock_ok`, `unlock_bad_code`, `unlock_replay`,
 `unlock_locked_out` (once when the lockout starts) and `unlock_locked_out (attempt refused)`, `unlock_repeat`, `expired_idle`, `expired_hard`, `lock_now`,
-`lock_now (control file)`, `write_refused_not_unlocked`. The refused write's own `kind: "write"` line has `result: "not_unlocked"`. Expiry is noticed at the
-next check of any unlock, so its line can be later than the moment it expired. The `unlock` tool's arguments are never written to the generic tool line.
+`lock_now (control file)`, `write_refused_not_unlocked`. The refused write's own `kind: "write"` line has `result: "not_unlocked"`. Expiry is noticed at the next check of any unlock, so its line can be later than the moment it expired. The `unlock` tool's arguments are never written to the generic tool line.
+
+When the audit is complete, a `write_refused_not_unlocked` with no later unlock event for that connection means no unlock attempt reached the step-up handler in that window. Check the tool audit for calls rejected before the handler. A missing client result alone cannot distinguish an unsent call from a lost response. Check `unlock_status` before asking for another code.
 
 **Residual risk, plainly.** The unlock follows the grant, not the person: while it is open, anything holding that grant's tokens (the app itself, or a prompt
 injection steering it) can write, as before. A code spoken near someone else's device is usable by them within its 30 seconds if they hold a gc:write
-grant of their own and say it before the owner does (a code is single-use). With step-up off nothing changes (tested against the previous release byte for byte).
+grant of their own and say it before the owner does (a code is single-use). With step-up off, write authorization follows the usual scope and policy checks.
 
 ### Terminal commands: run_command (optional, OFF by default)
 

@@ -23,7 +23,9 @@ export const LOCKOUT_MS = 15 * 60_000;
 export const MIN_SECRET_BYTES = 16;
 export const NEW_SECRET_BYTES = 20;
 export const LOCK_FILE = "STEPUP_LOCK";
-export const LOCKED_TEXT = "Locked. Say 'unlock' with your 6-digit code.";
+const LOCKED_INSTRUCTION = "writes are locked. Say unlock and your 6-digit code, then I'll confirm with unlock_status.";
+export const LOCKED_TEXT = `Not run: ${LOCKED_INSTRUCTION}`;
+export const LOCKED_SEND_TEXT = `Not sent: ${LOCKED_INSTRUCTION}`;
 
 // ---- RFC 4648 base32 -------------------------------------------------------
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -285,6 +287,7 @@ export class StepUp {
     const p = this.privileged(ctx);
     if (p.ok) return { allow: true, onSent: p.done };
     this.noteRefused(ctx, ctx.kind);
-    return { allow: false, code: "not_unlocked", say: LOCKED_TEXT };
+    const sending = ctx.kind === "submit" || ctx.kind === "respond" || ctx.kind === "mail_send" || ctx.kind === "mail_reply";
+    return { allow: false, code: "not_unlocked", say: sending ? LOCKED_SEND_TEXT : LOCKED_TEXT };
   };
 }

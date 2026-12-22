@@ -3,9 +3,9 @@
 import { describe, it, expect, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
+import { boot, CB, CLAUDE, digestHistoricalTools as digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 import { LOCKED_WRITE_HINT } from "../src/stepup-tools.js";
-import { totp, LOCKED_TEXT } from "../src/stepup.js";
+import { totp, LOCKED_SEND_TEXT } from "../src/stepup.js";
 
 const SECRET = Buffer.from("0123456789abcdefghij");
 const T0 = 1_800_000_000_000;
@@ -56,14 +56,25 @@ describe("step-up ON: the unlock lifecycle", () => {
     const { s } = await start();
     const { token } = await s.login(CLAUDE, CB, "gc:read gc:write");
     const r = await s.call(token.access_token, "send_to_session", { session: "mayor", text: "hello" });
-    expect(text(r)).toBe(LOCKED_TEXT);
+    expect(text(r)).toMatch(/^Not sent: writes are locked\./);
     expect(r.structuredContent).toMatchObject({ sent: false, reason: "not_unlocked" });
     const m = await s.call(token.access_token, "mail_send", { to: "mayor", subject: "Hi" });
-    expect(text(m)).toBe(LOCKED_TEXT);
+    expect(text(m)).toMatch(/^Not sent: writes are locked\./);
     expect(s.sup.posts()).toHaveLength(0);
     const a = s.audit();
     expect(a.filter((e) => e.note === "stepup write_refused_not_unlocked")).toHaveLength(2);
     expect(a.filter((e) => e.kind === "write").map((e) => e.result)).toEqual(["not_unlocked", "not_unlocked"]);
+  });
+  it("shows write lock state in session and city orientation reads", async () => {
+    const { s, code } = await start();
+    const { token } = await s.login(CLAUDE, CB, "gc:read gc:write");
+    for (const name of ["list_sessions", "city_guide"]) {
+      expect(text(await s.call(token.access_token, name, {}))).toContain("Writes are locked");
+    }
+    await s.call(token.access_token, "unlock", { code: code() });
+    for (const name of ["list_sessions", "city_guide"]) {
+      expect(text(await s.call(token.access_token, name, {}))).toContain("Writes unlocked");
+    }
   });
   it("Given a spoken code, When unlock is called, Then writes go through, and the code never reaches the audit log", async () => {
     const { s, code } = await start();
@@ -109,7 +120,7 @@ describe("step-up ON: the unlock lifecycle", () => {
     const claude = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     const gpt = (await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token;
     expect((await s.call(gpt, "unlock", { code: code() })).structuredContent.unlocked).toBe(true);
-    expect(text(await s.call(claude, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_TEXT);
+    expect(text(await s.call(claude, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_SEND_TEXT);
     expect((await s.call(gpt, "send_to_session", { session: "mayor", text: "x" })).structuredContent.sent).toBe(true);
   });
   it("a new grant (new token family) of the same client does not inherit the elevation", async () => {
@@ -117,7 +128,7 @@ describe("step-up ON: the unlock lifecycle", () => {
     const first = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     await s.call(first, "unlock", { code: code() });
     const second = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
-    expect(text(await s.call(second, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_TEXT);
+    expect(text(await s.call(second, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_SEND_TEXT);
     expect((await s.call(first, "send_to_session", { session: "mayor", text: "x" })).structuredContent.sent).toBe(true);
   });
   it("a refresh within the same family keeps the elevation but never extends the hard cap", async () => {
@@ -133,7 +144,7 @@ describe("step-up ON: the unlock lifecycle", () => {
     adv(16 * MIN);                                      // 4h01m after the unlock, 16 minutes after the last write
     tok = await s.refresh(CLAUDE, tok.refresh_token);
     const r = await s.call(tok.access_token, "send_to_session", { session: "mayor", text: "late" });
-    expect(text(r)).toBe(LOCKED_TEXT);
+    expect(text(r)).toBe(LOCKED_SEND_TEXT);
     expect(s.audit().some((e) => e.note === "stepup expired_hard")).toBe(true);
   });
   it("reads, status checks and tool listings never extend the idle timeout", async () => {
@@ -147,7 +158,7 @@ describe("step-up ON: the unlock lifecycle", () => {
       await s.tools(tok);
     }
     adv(MIN);
-    expect(text(await s.call(tok, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_TEXT);
+    expect(text(await s.call(tok, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_SEND_TEXT);
     expect(s.audit().some((e) => e.note === "stepup expired_idle")).toBe(true);
   });
   it("a successful write resets the idle timeout", async () => {
@@ -165,7 +176,7 @@ describe("step-up ON: the unlock lifecycle", () => {
     const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     await s.call(tok, "unlock", { code: code() });
     expect(text(await s.call(tok, "lock_now", {}))).toMatch(/^Locked/);
-    expect(text(await s.call(tok, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_TEXT);
+    expect(text(await s.call(tok, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_SEND_TEXT);
     expect((await s.call(tok, "unlock_status", {})).structuredContent.state).toBe("locked");
   });
   it("the elevation is never written to disk, so a restart starts locked even with the same OAuth state", async () => {
@@ -180,7 +191,7 @@ describe("step-up ON: the unlock lifecycle", () => {
     // a second app on the same state directory: the refresh token still works, the elevation does not
     const second = await boot({ writes: { enabled: true }, stepup: { secret: SECRET }, callsPerMinute: 1000 }, dir);
     const tok = await second.refresh(CLAUDE, login.token.refresh_token);
-    expect(text(await second.call(tok.access_token, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_TEXT);
+    expect(text(await second.call(tok.access_token, "send_to_session", { session: "mayor", text: "x" }))).toBe(LOCKED_SEND_TEXT);
     second.close();
   });
 });
@@ -194,11 +205,11 @@ describe("step-up ON: adversarial review findings", () => {
     expect((await s.call(a, "send_to_session", { session: "mayor", text: "deploy now" })).structuredContent.sent).toBe(true);
     expect((await s.call(a, "mail_send", { to: "mayor", subject: "Hi" })).structuredContent.sent).toBe(true);
     const rs = await s.call(b, "send_to_session", { session: "mayor", text: "deploy now" });
-    expect(text(rs)).toBe(LOCKED_TEXT);
+    expect(text(rs)).toBe(LOCKED_SEND_TEXT);
     expect(rs.structuredContent).toMatchObject({ sent: false, reason: "not_unlocked" });
     expect(rs.structuredContent.replayed).toBeUndefined();
     const rm = await s.call(b, "mail_send", { to: "mayor", subject: "Hi" });
-    expect(text(rm)).toBe(LOCKED_TEXT);
+    expect(text(rm)).toBe(LOCKED_SEND_TEXT);
     expect(s.sup.posts()).toHaveLength(2);
     // the unlocked grant still gets its own replay protection
     expect((await s.call(a, "send_to_session", { session: "mayor", text: "deploy now" })).structuredContent.replayed).toBe(true);
@@ -208,8 +219,8 @@ describe("step-up ON: adversarial review findings", () => {
     const { s, code } = await start();
     const thief = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     const owner = (await s.login(GPT, GPT_CB, "gc:read gc:write")).token.access_token;
-    for (let i = 0; i < 25; i++) expect(text(await s.call(thief, "send_to_session", { session: "mayor", text: `spam ${i}` }))).toBe(LOCKED_TEXT);
-    for (let i = 0; i < 5; i++) expect(text(await s.call(thief, "mail_send", { to: "mayor", subject: `spam ${i}` }))).toBe(LOCKED_TEXT);
+    for (let i = 0; i < 25; i++) expect(text(await s.call(thief, "send_to_session", { session: "mayor", text: `spam ${i}` }))).toBe(LOCKED_SEND_TEXT);
+    for (let i = 0; i < 5; i++) expect(text(await s.call(thief, "mail_send", { to: "mayor", subject: `spam ${i}` }))).toBe(LOCKED_SEND_TEXT);
     await s.call(owner, "unlock", { code: code() });
     expect((await s.call(owner, "send_to_session", { session: "mayor", text: "real" })).structuredContent.sent).toBe(true);
     expect((await s.call(owner, "mail_send", { to: "mayor", subject: "real" })).structuredContent.sent).toBe(true);

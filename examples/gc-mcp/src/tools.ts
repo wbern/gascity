@@ -132,9 +132,10 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         for (const i of items) by[i.state] = (by[i.state] ?? 0) + 1;
         const recent = [...items].sort((x, y) => String(y.last_active).localeCompare(String(x.last_active))).slice(0, limit);
         const names = recent.map((i) => i.alias || i.template || i.id);
+        const lock = unlockState(d.stepup, who);
         const counts = Object.entries(by).map(([k, v]) => `${v} ${k}`).join(", ");
         return {
-          text: `${r.truncated ? `${plural(r.total, "session")}, counted ${items.length} of them` : plural(r.total, "session")}: ${counts}. Most recent: ${names.join(", ")}.${r.partial ? " Some of the data was incomplete." : ""}`,
+          text: `${r.truncated ? `${plural(r.total, "session")}, counted ${items.length} of them` : plural(r.total, "session")}: ${counts}. Most recent: ${names.join(", ")}.${r.partial ? " Some of the data was incomplete." : ""}${lock ? ` ${lock.line}` : ""}`,
           structured: { total: r.total, counted: items.length, truncated: r.truncated, partial: r.partial, partial_errors: r.partial_errors, next_cursor: r.next_cursor, by_state: by, recent: recent.map((i) => ({ id: i.id, name: i.alias || i.template, state: i.state, last_active: i.last_active, provider: i.provider })) },
         };
       }),

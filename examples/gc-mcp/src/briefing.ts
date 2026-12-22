@@ -333,7 +333,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "what_is_working_on", title: "What is an agent working on",
-      description: "Use when the person asks what is steve working on, or what an agent is doing right now. One or two sentences. Say a name, or leave it out for their own session.",
+      description: "Use when the person asks what is Steve working on. Reports observed activity and the assigned task separately. working_on is the assigned task title. Use read_session to see what the agent is actually doing. Say a name, or leave it out for your own session.",
       inputShape: { session: z.string().min(1).max(128).optional() }, annotations: RO,
       handler: guard(async (a): Promise<ToolResult> => {
         const f = await target(d, who, a.session);
@@ -352,13 +352,20 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const beadId = String(full?.active_bead ?? hit.active_bead ?? "");
         let title = "";
         if (beadId) { try { title = spokenTitle(((await gc.get(`/bead/${encodeURIComponent(beadId)}`)) as any).title, 80); } catch { /* no title */ } }
-        const text = state === "working" ? (title ? `${name} is working on ${title}.` : `${name} is working, but I can't see on what.`)
-          : state === "waiting for input" ? `${name} is waiting for you${waitingFor ? `: ${waitingFor}` : "."}`
-          : state === "stuck" ? `${name} looks stuck.`
-          : state === "not running" ? `${name} is not running.`
-          : state === "idle" ? `${name} is idle${title ? `; it last worked on ${title}` : ""}.`
-          : state === "reporting an error" ? `${name} is reporting an error${title ? ` while on ${title}` : ""}.`
-          : `I can't tell what ${name} is doing.`;   // unknown: nothing observed, so no "active" claim (ADR-0009)
+        const assigned = title || (beadId ? "a task" : "");
+        const prompt = waitingFor && !/[.!?]$/.test(waitingFor) ? `${waitingFor}.` : waitingFor;
+        const assignment = assigned ? ` It has ${assigned} assigned.` : "";
+        const text = state === "working" ? (assigned
+          ? `${name} is busy. It has ${assigned} assigned, but I can't confirm that's what it's on.`
+          : `${name} is busy with something that isn't an assigned task. read_session shows what.`)
+          : state === "waiting for input" ? `${name} is waiting for you${prompt ? `: ${prompt}` : "."}${assignment}`
+          : state === "stuck" ? `${name} looks stuck.${assignment}`
+          : state === "not running" ? `${name} is not running.${assignment}`
+          : state === "idle" ? (assigned
+            ? `${name} is idle but still has ${assigned} assigned, so nothing is happening on it right now.`
+            : `${name} is idle with nothing assigned.`)
+          : state === "reporting an error" ? `${name} is reporting an error.${assignment}`
+          : `I can't see whether ${name} is active${assigned ? `.${assignment}` : ", and it has nothing assigned."}`;
         return { text: clip(text, 280), structured: { found: true, name, state, derived: true, source: stateSource(full, isWaiting), working_on: title || undefined, waiting_for: waitingFor || undefined, untrusted: !!(title || waitingFor) } };
       }),
     },

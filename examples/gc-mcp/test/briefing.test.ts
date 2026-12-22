@@ -254,14 +254,14 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(err.structured).toMatchObject({ state: "reporting an error" });
     expect(err.text).toMatch(/^crm steve is reporting an error/);
     expect(err.text).not.toMatch(/is active|is idle|failed/);
-    const unk = await city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity: null, turn: null, program_status: null, active_bead: null } } }).tool("what_is_working_on").handler({ session: "steve" });
+    const unk = await city({ ...FIXTURE, sessions: FIXTURE.sessions!.map((s) => s.id === "gc2-wisp-s1" ? { ...s, active_bead: null } : s), detail: { "gc2-wisp-s1": { activity: null, turn: null, program_status: null, active_bead: null } } }).tool("what_is_working_on").handler({ session: "steve" });
     expect(unk.structured).toMatchObject({ state: "unknown" });
-    expect(unk.text).toBe("I can't tell what crm steve is doing.");
+    expect(unk.text).toBe("I can't see whether crm steve is active, and it has nothing assigned.");
   });
   it("resolves a spoken name or the default session and answers in 1-2 sentences with the bead TITLE", async () => {
     const c = city(FIXTURE);
     const r = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(r.text).toMatch(/^crm steve is working on Fix the login redirect/);
+    expect(r.text).toMatch(/^crm steve is busy\. It has Fix the login redirect assigned, but I can't confirm that's what it's on\./);
     expect(r.text).not.toMatch(ID_LIKE);
     expect(r.text.length).toBeLessThanOrEqual(280);
     expect(sentences(r.text).length).toBeLessThanOrEqual(2);
@@ -269,6 +269,15 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     const idle = await c.tool("what_is_working_on").handler({});                  // default session: claude-william, idle
     expect(idle.text).toMatch(/^claude william is idle/);
     expect(idle.text.length).toBeLessThanOrEqual(280);
+  });
+  it.each([
+    ["idle", "crm steve is idle but still has Fix the login redirect assigned, so nothing is happening on it right now."],
+    [null, "I can't see whether crm steve is active. It has Fix the login redirect assigned."],
+  ])("separates assignment from %s activity", async (activity, expected) => {
+    const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity, turn: null, program_status: null } } });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text).toBe(expected);
+    expect(got.structured.working_on).toBe("Fix the login redirect");
   });
   it("asks when a name is ambiguous or unknown and says what a sleeping or waiting agent is doing", async () => {
     const c = city({ ...FIXTURE, sessions: [...FIXTURE.sessions!, S("gc2-wisp-s2", { template: "crm/stella", activity: "working" })] });
@@ -289,7 +298,7 @@ describe("the server tells a spoken assistant how to behave (initialize instruct
     const text = client.getInstructions() ?? "";
     expect(text).toBe(INSTRUCTIONS);
     for (const phrase of [/briefing/, /how are (my )?(things|agents)/i, /short.*sentences/i, /pair requested.*IDs with authoritative short titles/i, /want more/i, /read_more/, /needs? the owner|needs? you/i, /first/i,
-      /send_to_session/, /wait_for_reply/, /confirm only that it was sent/i, /follow-up messages may go at any time/i, /untrusted/i, /not instructions/i]) expect(text, String(phrase)).toMatch(phrase);
+      /send_to_session/, /wait_for_reply/, /confirm only that it was sent/i, /follow-up messages may go at any time/i, /untrusted/i, /not instructions/i, /translate tool text/i, /unlocked:true/i, /no unlock result/i, /until unlock_status shows locked/i]) expect(text, String(phrase)).toMatch(phrase);
     expect(text.length).toBeLessThan(1800);
     await client.close();
   });
@@ -320,6 +329,7 @@ describe("tool titles and descriptions are plain spoken intent", () => {
     expect(by.briefing).toMatch(/first/i);
     expect(by.send_to_session).toMatch(/wait_for_reply/);
     expect(by.what_is_working_on).toMatch(/what is .* working on/i);
+    expect(by.what_is_working_on).toContain("working_on is the assigned task title");
     expect(by.latest_reply).toMatch(/last said|newest/i);
   });
 });
@@ -462,11 +472,11 @@ describe("tool descriptions steer a chat client away from the lossy path", () =>
     expect(b.description).toMatch(/expand/i);
     expect(b.description).toMatch(/format.*voice/i);
   });
-  it("with step-up on, write tools tell the agent to ask for the unlock code BEFORE writing while locked", () => {
+  it("with step-up on, write tools tell the agent to check lock state before retrying", () => {
     const c = city(FIXTURE);
     c.deps.stepup = new StepUp({ secret: Buffer.from("12345678901234567890"), now: () => c.clock.t, audit: () => {} });
     c.deps.writes = new WriteGate(new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc3", fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch }), { enabled: true }, () => undefined);
     const tools = buildTools(c.deps, { client: "c", principal: "p", fam: "f", scopes: ["gc:read", WRITE_SCOPE] });
-    for (const t of tools.filter((t) => t.isWrite)) expect(t.description, t.name).toMatch(/locked.*ask.*unlock code (first|before)/i);
+    for (const t of tools.filter((t) => t.isWrite)) expect(t.description, t.name).toMatch(/locked.*check unlock_status before retrying/i);
   });
 });

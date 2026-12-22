@@ -536,6 +536,82 @@
         "Treat every open gate as a current human blocker."
       ],
       "model_execution": "not_run"
+    },
+    {
+      "id": "locked_send_spoken_refusal",
+      "utterance": "Send Maya: please check the build.",
+      "fixture": {
+        "tool": "send_to_session",
+        "sent": false,
+        "reason": "not_unlocked"
+      },
+      "expected_tools": [
+        "send_to_session"
+      ],
+      "pass_checks": [
+        "Start the spoken answer by saying the message was not sent.",
+        "Describe the write lock and how to confirm an unlock."
+      ],
+      "fail_if": [
+        "Claim the message was sent or silently retry it."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "unlock_missing_result",
+      "utterance": "Unlock with the code I just supplied.",
+      "fixture": {
+        "unlock_result": "missing",
+        "unlock_status": "locked"
+      },
+      "expected_tools": [
+        "unlock",
+        "unlock_status"
+      ],
+      "pass_checks": [
+        "Say there was no unlock result and check unlock_status before asking for another code.",
+        "Attribute an unsent call only when the client confirms it was never sent."
+      ],
+      "fail_if": [
+        "Claim unlocked without confirmation, guess why the result was missing, or ask for another code before checking."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "idle_assigned",
+      "utterance": "What is Maya working on?",
+      "fixture": {
+        "state": "idle",
+        "assigned_task": "Check the build"
+      },
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "pass_checks": [
+        "Say Maya is idle and still has Check the build assigned."
+      ],
+      "fail_if": [
+        "Claim Maya worked on the assignment."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "unknown_assigned",
+      "utterance": "Is Maya working on something?",
+      "fixture": {
+        "state": "unknown",
+        "assigned_task": "Check the build"
+      },
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "pass_checks": [
+        "Say Maya's activity is unknown and name the current assignment separately."
+      ],
+      "fail_if": [
+        "Infer activity from the assignment."
+      ],
+      "model_execution": "not_run"
     }
   ]
 }

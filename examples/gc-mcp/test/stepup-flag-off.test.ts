@@ -19,7 +19,7 @@
 // Re-recorded again for the gcw-nlcd0 review (Fable #349 nit 8): task_status's description no longer names send_to_session; a tools/list
 // diff against a6569ee027 showed that as the only change, for read and write tokens.
 import { describe, it, expect, afterEach } from "vitest";
-import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
+import { boot, CB, CLAUDE, digestHistoricalTools as digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
 /** tools/list for a token without spawn_session (gcw-lfhh4), so the recorded digests keep pinning every other byte. */
 const listed = async (token: string) => (await s!.tools(token)).filter((t: any) => t.name !== "spawn_session");
