@@ -302,6 +302,23 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(got.text).toBe(`${status} It has Fix the login redirect assigned.`);
     expect(got.structured.working_on).toBe("Fix the login redirect");
   });
+  it("ignores a stale list assignment when the detail response omits it", async () => {
+    const seen: NonNullable<Fix["seen"]> = [];
+    const c = city({
+      ...FIXTURE,
+      detail: { "gc2-wisp-s1": { activity: "idle", active_bead: undefined } },
+      seen,
+    });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text).toBe("crm steve is idle with nothing assigned.");
+    expect(got.structured.working_on).toBeUndefined();
+    expect(seen.map(({ path }) => path)).not.toContain("/bead/gcw-a111");
+  });
+  it("uses the list assignment when the detail request fails", async () => {
+    const c = city({ ...FIXTURE, fail: ["detail"] });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.structured.working_on).toBe("Fix the login redirect");
+  });
   it("asks when a name is ambiguous or unknown and says what a sleeping or waiting agent is doing", async () => {
     const c = city({ ...FIXTURE, sessions: [...FIXTURE.sessions!, S("gc2-wisp-s2", { template: "crm/stella", activity: "working" })] });
     expect((await c.tool("what_is_working_on").handler({ session: "crm" })).text).toMatch(/which one\?/);

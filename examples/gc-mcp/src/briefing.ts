@@ -349,7 +349,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
           if (p?.pending && (p.pending.request_id || p.pending.prompt)) { isWaiting = true; waitingFor = spokenTitle(p.pending.prompt ?? "", 120); }
         } catch { /* none or unsupported */ }
         const state = deriveState(full, hit, isWaiting);
-        const beadId = String(full?.active_bead ?? hit.active_bead ?? "");
+        const beadId = String(full?.active_bead ?? "");
         let title = "";
         if (beadId) { try { title = spokenTitle(((await gc.get(`/bead/${encodeURIComponent(beadId)}`)) as any).title, 80); } catch { /* no title */ } }
         const assigned = title || (beadId ? "a task" : "");
