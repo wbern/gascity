@@ -333,7 +333,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "what_is_working_on", title: "What is an agent working on",
-      description: "Use when the person asks what is Steve working on. Reports observed activity and the assigned task separately. working_on is the assigned task title. Use read_session to see what the agent is actually doing. Say a name, or leave it out for your own session.",
+      description: "Use when the person asks what is Steve working on. Reports observed activity and the active task separately. working_on is the in-progress task title. A missing active task does not rule out queued work. Use read_session to see what the agent is actually doing. Say a name, or leave it out for your own session.",
       inputShape: { session: z.string().min(1).max(128).optional() }, annotations: RO,
       handler: guard(async (a): Promise<ToolResult> => {
         const f = await target(d, who, a.session);
@@ -363,15 +363,15 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
           : ` I couldn't confirm its current assignment.${assigned ? ` Last seen with ${assigned} assigned.` : ""}`;
         const text = state === "working" ? (!detailOk ? `${name} is busy.${assignment}` : assigned
           ? `${name} is busy. It has ${assigned} assigned, but I can't confirm that's what it's on.`
-          : `${name} is busy with something that isn't an assigned task. read_session shows what.`)
+          : `${name} is busy, with no active task shown. read_session shows what.`)
           : state === "waiting for input" ? `${name} is waiting for you${prompt ? `: ${prompt}` : "."}${assignment}`
           : state === "stuck" ? `${name} looks stuck.${assignment}`
           : state === "not running" ? `${name} is not running.${assignment}`
           : state === "idle" ? (!detailOk ? `${name} is idle.${assignment}` : assigned
             ? `${name} is idle but still has ${assigned} assigned, so nothing is happening on it right now.`
-            : `${name} is idle with nothing assigned.`)
+            : `${name} is idle with no active task shown.`)
           : state === "reporting an error" ? `${name} is reporting an error.${assignment}`
-          : `I can't see whether ${name} is active${(!detailOk || assigned) ? `.${assignment}` : ", and it has nothing assigned."}`;
+          : `I can't see whether ${name} is active${(!detailOk || assigned) ? `.${assignment}` : ". The session shows no active task."}`;
         return { text: clip(text, 280), structured: { found: true, name, state, derived: true, source: stateSource(full, isWaiting), ...(detailOk ? { working_on: title || undefined } : { assignment_known: false, last_seen_working_on: title || undefined }), waiting_for: waitingFor || undefined, untrusted: !!(title || waitingFor) } };
       }),
     },

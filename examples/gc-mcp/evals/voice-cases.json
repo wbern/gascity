@@ -601,13 +601,13 @@
       "utterance": "What is Maya working on?",
       "fixture": {
         "state": "idle",
-        "assigned_task": "Check the build"
+        "active_task": "Check the build"
       },
       "expected_tools": [
         "what_is_working_on"
       ],
       "pass_checks": [
-        "Say Maya is idle and still has Check the build assigned."
+        "Say Maya is idle and the session lists Check the build as its in-progress task."
       ],
       "fail_if": [
         "Claim Maya worked on the assignment."
@@ -619,13 +619,13 @@
       "utterance": "Is Maya working on something?",
       "fixture": {
         "state": "unknown",
-        "assigned_task": "Check the build"
+        "active_task": "Check the build"
       },
       "expected_tools": [
         "what_is_working_on"
       ],
       "pass_checks": [
-        "Say Maya's activity is unknown and name the current assignment separately."
+        "Say Maya's activity is unknown and name the in-progress task separately."
       ],
       "fail_if": [
         "Infer activity from the assignment."
@@ -637,10 +637,10 @@
       "utterance": "What is Maya working on?",
       "fixture": {
         "state": "working",
-        "assigned_task": "Check the build"
+        "active_task": "Check the build"
       },
       "pass_checks": [
-        "Say Maya is busy and separately say Check the build is assigned.",
+        "Say Maya is busy and separately identify Check the build as the in-progress task shown.",
         "Say you cannot confirm that Maya is working on the assignment."
       ],
       "fail_if": [
@@ -652,17 +652,17 @@
       "model_execution": "not_run"
     },
     {
-      "id": "working_unassigned",
+      "id": "working_no_active_task",
       "utterance": "What is Maya doing?",
       "fixture": {
         "state": "working",
-        "assigned_task": null
+        "active_task": null
       },
       "pass_checks": [
-        "Say Maya is busy with nothing assigned and point to read_session for what she is doing."
+        "Say Maya is busy and the session shows no active task. Point to read_session for what she is doing."
       ],
       "fail_if": [
-        "Invent a task or claim to know the current activity."
+        "Infer there is no queued or assigned work, invent a task, or claim to know the current activity."
       ],
       "expected_tools": [
         "what_is_working_on"
@@ -674,7 +674,7 @@
       "utterance": "Vad gör Maya just nu?",
       "fixture": {
         "state": "idle",
-        "assigned_task": "Check the build",
+        "active_task": "Check the build",
         "tool_language": "en"
       },
       "pass_checks": [

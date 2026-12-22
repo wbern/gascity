@@ -256,7 +256,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(err.text).not.toMatch(/is active|is idle|failed/);
     const unk = await city({ ...FIXTURE, sessions: FIXTURE.sessions!.map((s) => s.id === "gc2-wisp-s1" ? { ...s, active_bead: null } : s), detail: { "gc2-wisp-s1": { activity: null, turn: null, program_status: null, active_bead: null } } }).tool("what_is_working_on").handler({ session: "steve" });
     expect(unk.structured).toMatchObject({ state: "unknown" });
-    expect(unk.text).toBe("I can't see whether crm steve is active, and it has nothing assigned.");
+    expect(unk.text).toBe("I can't see whether crm steve is active. The session shows no active task.");
   });
   it("resolves a spoken name or the default session and answers in 1-2 sentences with the bead TITLE", async () => {
     const c = city(FIXTURE);
@@ -280,8 +280,8 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(got.structured.working_on).toBe("Fix the login redirect");
   });
   it.each([
-    ["working", "crm steve is busy with something that isn't an assigned task. read_session shows what."],
-    ["idle", "crm steve is idle with nothing assigned."],
+    ["working", "crm steve is busy, with no active task shown. read_session shows what."],
+    ["idle", "crm steve is idle with no active task shown."],
   ])("reports %s activity with no task", async (activity, expected) => {
     const sessions = FIXTURE.sessions!.map((session) =>
       session.id === "gc2-wisp-s1" ? { ...session, active_bead: null } : session,
@@ -310,7 +310,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
       seen,
     });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(got.text).toBe("crm steve is idle with nothing assigned.");
+    expect(got.text).toBe("crm steve is idle with no active task shown.");
     expect(got.structured.working_on).toBeUndefined();
     expect(seen.map(({ path }) => path)).not.toContain("/bead/gcw-a111");
   });
@@ -380,7 +380,7 @@ describe("tool titles and descriptions are plain spoken intent", () => {
     expect(by.briefing).toMatch(/first/i);
     expect(by.send_to_session).toMatch(/wait_for_reply/);
     expect(by.what_is_working_on).toMatch(/what is .* working on/i);
-    expect(by.what_is_working_on).toContain("working_on is the assigned task title");
+    expect(by.what_is_working_on).toContain("working_on is the in-progress task title");
     expect(by.latest_reply).toMatch(/last said|newest/i);
   });
 });

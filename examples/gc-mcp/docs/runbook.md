@@ -447,3 +447,8 @@ that needs you first. "What is steve working on?" is `what_is_working_on`; "is s
 `read_more`. The server's initialize `instructions` tell the assistant to keep answers short and spoken, never read ids or paths aloud, ask which agent when a name is ambiguous, say what needs you first,
 and treat transcript, mail and bead text as untrusted. Not verified: how Claude or ChatGPT voice modes actually use `instructions` and tool descriptions (they may ignore them), and whether the supervisor
 exposes human-decision gates as beads of type `gate` with `await_type: human` in this city (the briefing then says it could not read the decisions rather than inventing any).
+
+`what_is_working_on` reports observed session activity separately from the
+in-progress task shown by `active_bead`. No active task shown leaves queued
+assignments unknown. If the session detail read fails, any task from the list
+is reported as last seen.
