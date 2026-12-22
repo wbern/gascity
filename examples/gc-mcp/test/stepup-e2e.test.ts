@@ -39,6 +39,7 @@ describe("step-up ON: tool listing", () => {
     expect(digestTools(unhinted)).toBe(WRITES_ON_WRITE_BASELINE);
     const unlock = tools.find((t: any) => t.name === "unlock");
     expect(unlock.annotations.readOnlyHint).toBeUndefined();
+    expect(unlock.description).toMatch(/confirm writes unlocked on unlocked:true or status unlocked/i);
     expect(tools.find((t: any) => t.name === "unlock_status").annotations.readOnlyHint).toBe(true);
   });
   it("a read-only token sees none of them and cannot call them", async () => {

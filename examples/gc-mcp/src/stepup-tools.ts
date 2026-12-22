@@ -40,7 +40,7 @@ export function buildStepUpTools(stepup: StepUp, who: WriteCtx): ToolDef[] {
   return [
     {
       name: "unlock", title: "Unlock changes with the owner's code", secretArgs: true,
-      description: `Use when the person says unlock and a 6-digit code. Unlocks sending and other changes for this app only, until ${idle} pass without a change or ${max} after unlocking. Pass the digits exactly as said. Confirm the unlock only if the result has unlocked:true. If no result comes back, say you got no unlock result from Gas City and call unlock_status to check. Ask for another code only if unlock_status shows locked. Never guess why a result is missing or reuse a code.`,
+      description: `Use when given a 6-digit unlock code. Unlocks changes for this app until ${idle} idle or ${max} total. Pass the code exactly once. If no result, check unlock_status. Confirm writes unlocked on unlocked:true or status unlocked. If status is locked, say the unlock did not take and only then ask for another code. Never guess why the result was lost.`,
       inputShape: { code: z.string().min(1).max(16) },
       annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: false },
       handler: async (a) => {

@@ -569,11 +569,30 @@
         "unlock_status"
       ],
       "pass_checks": [
-        "Say there was no unlock result and check unlock_status before asking for another code.",
+        "Say there was no unlock result and check unlock_status. Report that the unlock did not take when the status shows locked, before asking for another code.",
         "Attribute an unsent call only when the client confirms it was never sent."
       ],
       "fail_if": [
         "Claim unlocked without confirmation, guess why the result was missing, or ask for another code before checking."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "unlock_missing_result_status_unlocked",
+      "utterance": "Unlock with the code I just supplied.",
+      "fixture": {
+        "unlock_result": "missing",
+        "unlock_status": "unlocked"
+      },
+      "expected_tools": [
+        "unlock",
+        "unlock_status"
+      ],
+      "pass_checks": [
+        "Check unlock_status after the missing result and confirm writes are currently unlocked."
+      ],
+      "fail_if": [
+        "Ask for another code, claim the unlock failed, or guess why the response was missing."
       ],
       "model_execution": "not_run"
     },
