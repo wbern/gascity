@@ -71,7 +71,7 @@ describe("briefing: how are my agents doing, in one call", () => {
     const r = await city(CALM).brief();
     expect(r.structured).toMatchObject({ counts: { working: 3, idle: 2, waiting: 0, stuck: 0, not_running: 1 } });
     expect(r.text.startsWith("Needs you:")).toBe(true);
-    expect(r.text).toMatch(/3 agents are working: crm steve on Fix the login redirect, devops on Renew the certificate for mcp.gc3 and mayor on Write the quarterly plan\./);
+    expect(r.text).toMatch(/3 agents are working: crm steve \(task: Fix the login redirect\), devops \(task: Renew the certificate for mcp.gc3\) and mayor \(task: Write the quarterly plan\)\./);
     expect(r.text).toMatch(/In the last 12 hours, 2 tasks finished, including Fix the flaky login test and Update the pricing page\./);
     expect(r.text).toContain("3 unread mail");
     const order = ["Needs you:", "agents are working", "tasks finished", "unread mail"].map((k) => r.text.indexOf(k));
@@ -98,7 +98,7 @@ describe("briefing: how are my agents doing, in one call", () => {
   it("when nothing needs the owner it says so, plainly", async () => {
     const c = city({ ...FIXTURE, pending: [], gates: [], sessions: FIXTURE.sessions!.filter((s) => s.state !== "stranded"), status: { ...FIXTURE.status, agents: { running: 7, total: 9, quarantined: 0 } } });
     const r = await c.brief();
-    expect(r.text.startsWith("Nothing needs you")).toBe(true);
+    expect(r.text.startsWith("No items needing you were found")).toBe(true);
     expect((r.structured as any).attention).toEqual([]);
   });
   it("is 3 to 5 short spoken sentences within the length cap, even for a huge city", async () => {
@@ -182,7 +182,7 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     const r = await city(noisy).brief();
     expect(r.text).not.toMatch(/Gate:|Gate human|gate: human/i);
     expect(r.text).not.toMatch(/Ad-hoc|blocking|crm-/);
-    expect(r.text).toMatch(/Needs you: 49 open decisions, but many look stale: the oldest is 99 days old\. Newest: /);
+    expect(r.text).toMatch(/Needs you: 49 open decisions, oldest 99 days old\. Newest: /);
     const newest = /Newest: ([^.]*)\./.exec(r.text)![1].split("; ");
     expect(newest.length).toBe(2);
     expect(newest[0]).toMatch(/^your decision on verified phone permit boundary/i);       // the newest gate has a real title: used (Gate: and William removed)
@@ -204,14 +204,14 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     expect(ten.text).toMatch(/Needs you: 10 decisions, newest first:/);
     expect(ten.text).not.toMatch(/stale/);
     const eleven = await city({ ...noisy, gates: some(11) }).brief();
-    expect(eleven.text).toMatch(/11 open decisions, but many look stale: the oldest is 10 hours old/);
+    expect(eleven.text).toMatch(/11 open decisions, oldest 10 hours old/);
   });
   it("does not headline a pile of notices: no number, and nothing 'flagged' from the system's own reminders", async () => {
     const r = await city(noisy).brief();
     expect(r.text).not.toMatch(/3016|3,016|unread mail/);
     expect((r.structured as any).mail).toMatchObject({ unread: 3016, flagged: 0 });
     const quiet = await city({ ...noisy, gates: [], events: [], sessions: [S("gc2-wisp-w1", { alias: "claude-william", activity: "idle" })] }).brief();
-    expect(quiet.text).toMatch(/A lot of unread notices, nothing flagged for you\./);
+    expect(quiet.text).toMatch(/Unread mail, none flagged\./);
   });
   it("says 'N tasks finished' counting only real tasks, naming at most two by title, never automation or agent identities", async () => {
     const r = await city(noisy).brief();
@@ -220,17 +220,20 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     const roomy = await city({ ...CALM, events: noisyEvents }).brief();                      // with room, two are named
     expect(roomy.text).toMatch(/3 tasks finished, including Align contact detail groups and comments and Fix the flaky login test\./);
     const none = await city({ ...noisy, events: [closedEv("order:x"), closedEv("crm/gastown.furiosa")] }).brief();
-    expect(none.text).toMatch(/nothing finished/);
+    expect(none.text).toMatch(/no finished tasks were found/);
   });
-  it("an agent in a turn, or holding a bead, is working, never idle; and 'nobody' is said plainly", async () => {
+  it("reports turn activity without counting idle agents with in-progress tasks as working", async () => {
     const holds = await city({ ...noisy, sessions: [S("gc2-wisp-a1", { alias: "crm/steve", activity: "idle", active_bead: "gcw-a111" }), S("gc2-wisp-a2", { alias: "gc-architect", activity: "in-turn" }),
       S("gc2-wisp-a3", { alias: "devops", activity: "idle" }), S("gc2-wisp-a4", { alias: "marketer" })], inprogress: [{ assignee: "devops", title: "Renew the certificate", updated_at: iso(T0) }] }).brief();
-    expect(holds.text).toMatch(/3 agents are working: crm steve on Fix the login redirect.*devops on Renew the certificate|3 agents are working: devops on Renew the certificate.*crm steve on Fix the login redirect/);
-    expect((holds.structured as any).counts).toMatchObject({ working: 3, idle: 0, unknown: 1 });
+    expect(holds.text).toMatch(/1 agent is working: gc architect/);
+    expect((holds.structured as any).counts).toMatchObject({ working: 1, idle: 2, unknown: 1 });
+    expect(holds.structured.agents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ session_id: "gc2-wisp-a1", state: "idle", task: { id: "gcw-a111", title: "" } }),
+    ]));
     const nobody = await city({ ...noisy, sessions: [S("gc2-wisp-a3", { alias: "devops", activity: "idle" }), S("gc2-wisp-a4", { alias: "marketer" })] }).brief();
     expect(nobody.text).toContain("unknown activity");
     const idle = await city({ ...noisy, sessions: [S("gc2-wisp-a3", { alias: "devops", activity: "idle" })], inprogress: [] }).brief();
-    expect(idle.text).toContain("Nobody is working right now.");
+    expect(idle.text).toContain("No working activity is shown.");
   });
   it("stays within 400 characters, in the order needs, working, finished, with no ellipsis characters and no ids", async () => {
     const r = await city(noisy).brief();
@@ -271,7 +274,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(idle.text.length).toBeLessThanOrEqual(280);
   });
   it.each([
-    ["idle", "crm steve is idle but still has Fix the login redirect assigned, so nothing is happening on it right now."],
+    ["idle", "crm steve is idle. Its session shows Fix the login redirect in progress."],
     [null, "I can't see whether crm steve is active. It has Fix the login redirect assigned."],
   ])("separates assignment from %s activity", async (activity, expected) => {
     const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity, turn: null, program_status: null } } });
@@ -280,7 +283,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(got.structured.working_on).toBe("Fix the login redirect");
   });
   it.each([
-    ["working", "crm steve is busy, with no active task shown. read_session shows what."],
+    ["working", "crm steve is busy, with no active task shown. Check read_session for recent activity."],
     ["idle", "crm steve is idle with no active task shown."],
   ])("reports %s activity with no task", async (activity, expected) => {
     const sessions = FIXTURE.sessions!.map((session) =>

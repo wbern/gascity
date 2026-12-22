@@ -451,4 +451,5 @@ exposes human-decision gates as beads of type `gate` with `await_type: human` in
 `what_is_working_on` reports observed session activity separately from the
 in-progress task shown by `active_bead`. No active task shown leaves queued
 assignments unknown. If the session detail read fails, any task from the list
-is reported as last seen.
+is reported as last seen. An idle session with an in-progress task reports
+both observations. Session activity alone cannot establish task progress.

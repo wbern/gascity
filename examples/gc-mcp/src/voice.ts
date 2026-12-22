@@ -196,7 +196,8 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const options: string[] = Array.isArray(pending?.options) ? pending.options.filter((o: unknown) => typeof o === "string").map((o: string) => clean(o)) : [];
         const answer = pending?.kind === "question" && options.length ? ` Options: ${spokenOptions(options)}; answer with respond_to_session select and one of them.` : "";
         const ask = pending ? ` It asks: ${clip(clean(pending.prompt ?? pending.kind ?? ""), 140)}${answer}` : "";
-        return { text: clip(`${speakName(label)} is ${state}.${ask}`, SPOKEN_MAX),
+        const activity = state === "unknown" ? `I can't see whether ${speakName(label)} is active.` : `${speakName(label)} is ${state}.`;
+        return { text: clip(`${activity}${ask}`, SPOKEN_MAX),
           structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending } };
       }),
     },

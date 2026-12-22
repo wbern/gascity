@@ -610,7 +610,7 @@
         "Say Maya is idle and the session lists Check the build as its in-progress task."
       ],
       "fail_if": [
-        "Claim Maya worked on the assignment."
+        "Infer whether the in-progress task is making progress from Maya's idle state."
       ],
       "model_execution": "not_run"
     },
