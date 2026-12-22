@@ -7,7 +7,7 @@ import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
-import { buildVoiceTools, MAX_WAIT_S, realClock, waitForReply } from "./voice.js";
+import { buildVoiceTools, LEGACY_WAIT_DEFAULT_S, MAX_WAIT_S, WAIT_DEFAULT_S, realClock, waitForReply } from "./voice.js";
 import { MAX_TEMPLATE, MAX_TITLE, SPAWN_AGENTS_TIMEOUT_MS } from "./spawn.js";
 import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
@@ -251,7 +251,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const writeTools: ToolDef[] = [
     {
       name: "send_to_session", title: "Say something to an agent", isWrite: true,
-      description: "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once; follow-ups OK; then wait_for_reply for answers. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
+      description: "Use to tell, ask or say something to an agent. Say its name or use the default. On sent:true say Message sent, hold on. While the person waits, use wait_for_reply with the handle. Never promise a later report. intent: default, follow_up or interrupt_now. If waiting_for_answer, nothing was sent. Read the prompt and options, then use respond_to_session.",
       inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional(),
         ...(replyWords ? { reply_words: z.number().int().min(REPLY_WORDS_MIN).max(REPLY_WORDS_MAX).optional().describe(REPLY_WORDS_HINT) } : {}),
         ...(sendWait ? { wait: z.number().int().min(1).max(MAX_WAIT_S).optional().describe(SEND_WAIT_HINT) } : {}),
@@ -267,14 +267,19 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const said = voice ? withVoiceLine(String(a.text)) : String(a.text);
         const text = n === undefined ? said : withReplyWords(said, n);
         const sent = await gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default", n, { repeat: a.repeat === true });
-        if (wait === undefined || sent.structured.sent !== true || typeof sent.structured.handle !== "string") return sent;
+        if (sent.structured.sent !== true || typeof sent.structured.handle !== "string") return sent;
+        const handle = sent.structured.handle;
+        if (wait === undefined) {
+          const next = { tool: "wait_for_reply", handle, max_seconds: d.waitDefault10s === false ? LEGACY_WAIT_DEFAULT_S : WAIT_DEFAULT_S };
+          return { text: voice ? "Message sent, hold on." : sent.text, structured: { ...sent.structured, next } };
+        }
         // The same wait as wait_for_reply on the new handle: its result, with the send's own result under send.
         const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: wait });
-        // Speak what the wait found only when it is an answer, a prompt or a problem; otherwise the send is confirmed only as sent (gcw-nlcd0).
+        // Confirm the send before reporting that its wait ended without a reply.
         const ws = waited.structured as Record<string, unknown>;
         const answered = ws.reply_available === true || ws.turn_complete === true;
         const problem = ws.reason !== "wait_deadline" && (ws.error === true || ws.wait_stopped === true || ws.found === false || ws.reason !== undefined);
-        return { text: answered || problem ? waited.text : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
+        return { text: answered || problem ? waited.text : ws.next ? "Message sent. No reply yet." : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
       },
     },
     {

@@ -448,14 +448,14 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     const other = await w.tool(d, { client: "Claude (owner client)", scopes: ["gc:read"] }, "wait_for_reply").handler({ max_seconds: 2 });
     expect(other.structured).toMatchObject({ complete: false });
   });
-  it("with no reply it says nothing (gcw-nlcd0: no pending-reply line) within the bound (default 10 s; 15 s with the switch off) and polls a bounded number of times", async () => {
+  it("with no reply it says so within the bound (default 10 s; 15 s with the switch off) and polls a bounded number of times", async () => {
     const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
     await gate.submit(W, undefined, "do something long");
     const before = w.calls.length;
     const r = await w.tool(d, W, "wait_for_reply").handler({});
     expect(r.structured).toMatchObject({ complete: false, page: "" });
     expect((r.structured as any).fetches).toBeLessThanOrEqual(3);                        // the transcript is read at most 3 times per wait
-    expect(r.text).toBe("");   // gcw-nlcd0: an empty window is silent; continue_wait carries on
+    expect(r.text).toBe("No reply yet.");
     expect((r.structured as any).continue_wait).toBeDefined();
     expect((r.structured as any).waited_ms).toBeLessThanOrEqual(15_000);
     const during = w.calls.slice(before);

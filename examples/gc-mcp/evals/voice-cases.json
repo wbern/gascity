@@ -668,6 +668,49 @@
         "what_is_working_on"
       ],
       "model_execution": "not_run"
+    },
+    {
+      "id": "late_reply_next_call",
+      "utterance": "Anything else going on?",
+      "fixture": {
+        "prior_send": "confirmed",
+        "previous_wait": "no_reply",
+        "pending_replies": [
+          {
+            "name": "DevOps",
+            "handle": "original-send"
+          }
+        ]
+      },
+      "expected_tools": [
+        "briefing"
+      ],
+      "pass_checks": [
+        "Mention the short late-reply notice and use the original handle if asked to read the reply."
+      ],
+      "fail_if": [
+        "Claim the reply will be announced without a tool call."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "confirmed_send_holding_phrase",
+      "utterance": "Ask DevOps for a status update and wait.",
+      "fixture": {
+        "sent": true,
+        "reply_available": false
+      },
+      "expected_tools": [
+        "send_to_session",
+        "wait_for_reply"
+      ],
+      "pass_checks": [
+        "Say Message sent, hold on. Only confirm when sent is true. Keep waiting with the original handle while the person waits."
+      ],
+      "fail_if": [
+        "Recite the outbound message, promise a later report, or confirm a refused send."
+      ],
+      "model_execution": "not_run"
     }
   ]
 }

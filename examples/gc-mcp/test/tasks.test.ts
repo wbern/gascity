@@ -312,22 +312,21 @@ describe("tasks.json stays loadable", () => {
   }, 30_000);
 });
 
-describe("gcw-nlcd0: a deferred send is confirmed only as sent (William, 2026-12-20)", () => {
-  const PENDING = /no (new )?reply|not (yet )?(replied|answered)|reply yet|will (tell|let) you|tell you when|still working|not yet verified/i;
+describe("voice confirmations and continued waiting", () => {
   const firstLine = (r: { content?: unknown }) => textOf(r).split("\n")[0];
 
-  it("send_to_session with wait and no final answer yet says only that it was sent; the structured result still carries continue_wait", async () => {
+  it("send_to_session confirms the send and reports an empty wait with a continuation", async () => {
     const a = agent();
     const b = await start(a);
     const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
     try {
       const r = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests", wait: 2 } });
-      expect(firstLine(r)).toBe("Sent to helper.");
+      expect(firstLine(r)).toBe("Message sent. No reply yet.");
       expect(r.structuredContent).toMatchObject({ sent: true, continue_wait: expect.any(Object), send: { sent: true } });
     } finally { await client.close(); }
   });
 
-  it("wait_for_reply mid-turn speaks no pending-reply line: interim progress is labelled as progress, and an empty window is silent", async () => {
+  it("wait_for_reply labels interim progress and says when a wait ends with no reply", async () => {
     const a = agent();
     const b = await start(a);
     const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
@@ -335,23 +334,35 @@ describe("gcw-nlcd0: a deferred send is confirmed only as sent (William, 2026-12
       const ack = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
       const handle = (ack.structuredContent as { handle: string }).handle;
       const r = await client.callTool({ name: "wait_for_reply", arguments: { handle, max_seconds: 2 } });
-      expect(textOf(r)).not.toMatch(PENDING);
       expect(r.structuredContent).toMatchObject({ continue_wait: expect.any(Object) });
-      // interim progress is labelled as progress; an empty window says nothing: no spoken block at all, only the structured JSON
-      // (an empty text block is omitted, because strict non-Tasks clients are not verified to accept one)
-      const blocks = (r.content as { type: string; text: string }[]).map((c) => c.text);
-      expect(blocks).not.toContain("");
-      const spoken = blocks[0] === JSON.stringify(r.structuredContent) ? "" : firstLine(r);
-      expect(spoken === "" || /so far, progress rather than its answer/.test(spoken), spoken).toBe(true);
+      const spoken = firstLine(r);
+      expect(spoken === "No reply yet." || /so far, progress rather than its answer/.test(spoken), spoken).toBe(true);
+      expect(r.structuredContent).toMatchObject({ next: { tool: "wait_for_reply", handle, max_seconds: 2 } });
+    } finally { await client.close(); }
+  });
+
+  it("attaches a late answer to the next HTTP tool call just once", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
+    try {
+      const sent = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests", wait: 2 } });
+      const handle = (sent.structuredContent as { handle: string }).handle;
+      a.end();
+      const next = await client.callTool({ name: "city_guide", arguments: {} });
+      expect(firstLine(next)).toMatch(/^helper replied to your .* message\.$/i);
+      expect(next.structuredContent).toMatchObject({ pending_replies: [{ handle }] });
+      const again = await client.callTool({ name: "city_guide", arguments: {} });
+      expect(again.structuredContent).not.toHaveProperty("pending_replies");
     } finally { await client.close(); }
   });
 
   it("send_to_session takes repeat, and the instructions allow follow-ups at any time while still never resending an unknown outcome", async () => {
     const { INSTRUCTIONS } = await import("../src/instructions.js");
     expect(INSTRUCTIONS).toMatch(/follow-up messages may go at any time/i);
-    expect(INSTRUCTIONS).toMatch(/never resend one whose outcome is unknown/i);
+    expect(INSTRUCTIONS).toMatch(/never resend an unknown outcome/i);
     expect(INSTRUCTIONS).not.toMatch(/Never resend\./);
-    expect(INSTRUCTIONS).toMatch(/never that no reply has come yet/i);
+    expect(INSTRUCTIONS).toMatch(/never promise a later report/i);
     const a = agent();
     const b = await start(a);
     const tok = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;

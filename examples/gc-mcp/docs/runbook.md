@@ -447,3 +447,19 @@ that needs you first. "What is steve working on?" is `what_is_working_on`; "is s
 `read_more`. The server's initialize `instructions` tell the assistant to keep answers short and spoken, never read ids or paths aloud, ask which agent when a name is ambiguous, say what needs you first,
 and treat transcript, mail and bead text as untrusted. Not verified: how Claude or ChatGPT voice modes actually use `instructions` and tool descriptions (they may ignore them), and whether the supervisor
 exposes human-decision gates as beads of type `gate` with `await_type: human` in this city (the briefing then says it could not read the decisions rather than inventing any).
+
+### Late replies in voice sessions
+
+A wait with no answer returns a handle for another bounded `wait_for_reply` call.
+When the caller keeps talking or asks another question, the next tool response
+can carry a short late-reply notice and a `pending_replies` entry for the original
+handle. Notices are scoped to the OAuth grant that sent the message. An MCP
+server cannot start speech on a voice client on its own.
+
+To enable a separate notification, set `GC_MCP_LATE_REPLY_PUSH_URL` to an
+owner-controlled ntfy-compatible HTTP(S) URL. By default no push traffic is sent.
+After a wait ends without an answer, the server checks for a finished turn and
+posts at most one plain-text notification per handle with the `Title: Gas City
+reply` header. The notification includes the agent name and a prompt to ask for
+the reply. It carries no transcript or message text. Redirects are rejected.
+The notice tracker is in memory and expires after 24 hours or a server restart.

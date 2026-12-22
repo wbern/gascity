@@ -130,10 +130,12 @@ describe("S2 send_to_session wait: send, then wait for the answer in the same ca
     const r = await f.tool("send_to_session").handler({ text: "status?", wait: 2 });
     expect(r.structured).toMatchObject({ sent: true, complete: false, completion: "not_proven", interim: true, turn_complete: false });
     expect(r.structured.continue_wait).toEqual({ tool: "wait_for_reply", arguments: { handle: r.structured.send.handle, max_seconds: 2 } });
+    expect(r.structured.next).toEqual({ tool: "wait_for_reply", handle: r.structured.send.handle, max_seconds: 2 });
+    expect(r.text).toBe("Message sent. No reply yet.");
     expect(f.posts).toHaveLength(1);
   });
 
-  it("without wait the result is the send's, byte for byte as before: no waiting", async () => {
+  it("without wait the send returns a continuation without reading the transcript", async () => {
     const f = fixture({ endsAt: T0 + 1_000, final: "x" });
     const r = await f.tool("send_to_session").handler({ text: "status?" });
     expect(Object.keys(r.structured).sort()).not.toContain("turn_complete");
@@ -174,6 +176,7 @@ describe("S3 send_to_session voice: one standard line, reply_words 60 by default
     const r = await f.tool("send_to_session").handler({ text: "how is the deploy?", voice: true });
     expect(f.posts[0].body.message).toBe(withReplyWords(`how is the deploy?\n${VOICE_LINE}`, VOICE_REPLY_WORDS));
     expect(f.posts[0].body.message.split(VOICE_LINE)).toHaveLength(2);
+    expect(r.text).toBe("Message sent, hold on.");
     expect(f.markers.resolve("client-a", r.structured.handle)?.replyWords).toBe(VOICE_REPLY_WORDS);
   });
 

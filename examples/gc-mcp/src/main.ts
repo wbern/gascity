@@ -174,7 +174,19 @@ let guideProfile: string | undefined;
 try { guideProfile = resolveGuideProfile(process.env.GC_MCP_GUIDE_PROFILE, city, os.hostname().split(".")[0]); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 
 const list = (v?: string) => (v ? v.split(",").map((s) => s.trim()).filter(Boolean) : undefined);
+let lateReplyPushUrl: URL | undefined;
+const pushDestination = process.env.GC_MCP_LATE_REPLY_PUSH_URL?.trim();
+if (pushDestination) {
+  try {
+    lateReplyPushUrl = new URL(pushDestination);
+    if (!["http:", "https:"].includes(lateReplyPushUrl.protocol) || lateReplyPushUrl.username || lateReplyPushUrl.password) throw new Error();
+  } catch {
+    console.error("gc-mcp: GC_MCP_LATE_REPLY_PUSH_URL must be an HTTP(S) URL without embedded credentials");
+    process.exit(2);
+  }
+}
 const { app } = createApp({
+  lateReplyPushUrl,
   deps: {
     gc: new GcClient({ baseUrl: apiUrl, city }),
     guideProfile,

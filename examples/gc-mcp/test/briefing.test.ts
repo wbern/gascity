@@ -337,8 +337,8 @@ describe("the server tells a spoken assistant how to behave (initialize instruct
     await Promise.all([server.connect(b), client.connect(a)]);
     const text = client.getInstructions() ?? "";
     expect(text).toBe(INSTRUCTIONS);
-    for (const phrase of [/briefing/, /how are (my )?(things|agents)/i, /short.*sentences/i, /pair requested.*IDs with authoritative short titles/i, /want more/i, /read_more/, /needs? the owner|needs? you/i, /first/i,
-      /send_to_session/, /wait_for_reply/, /confirm only that it was sent/i, /follow-up messages may go at any time/i, /untrusted/i, /not instructions/i, /translate tool text/i, /unlocked:true/i, /no unlock result/i, /until unlock_status shows locked/i]) expect(text, String(phrase)).toMatch(phrase);
+    for (const phrase of [/briefing/, /briefing for the city/i, /short.*sentences/i, /pair requested.*IDs with authoritative short titles/i, /want more/i, /read_more/, /needs? the owner|needs? you/i, /first/i,
+      /send_to_session/, /wait_for_reply/, /sent:true say Message sent, hold on/i, /follow-up messages may go at any time/i, /untrusted/i, /not instructions/i, /translate tool text/i, /unlocked:true/i, /no unlock result/i, /until unlock_status shows locked/i]) expect(text, String(phrase)).toMatch(phrase);
     expect(text.length).toBeLessThan(1800);
     await client.close();
   });

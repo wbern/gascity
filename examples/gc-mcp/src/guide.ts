@@ -110,7 +110,7 @@ export function buildGuideTools(d:Deps,who?:WriteCtx):ToolDef[]{return [{
   const connection=connectionIdentity(d.guideProfile),policy=topic==='work'?cityPolicy(d.guideProfile,a.repository,a.review_context):undefined;
   const text=contract?clip(`Verified default role snapshot: ${contract.purpose}. ${contract.standards[0]} Current assignment is separate.`,280):connection.verified?(topic==='work'?'GC3 uses its configured worker selector and repository/context review owner. Provider defaults remain unverified when installed files drift from committed source.':'Connected to GC3 on clodcod; API city gc2. Read the work guide before routing or review. Current holds and ownership remain authoritative.'):'This connection has no verified host/city profile. Core mechanics are available; installed city routing and review policy remain unknown.';
   const lock=unlockState(d.stepup,who);
-  return {text:lock?clip(`${lock.line} ${text}`,280):text,
+  return {text:lock?`${clip(text,279-lock.line.length)} ${lock.line}`:text,
    structured:{version:GUIDE_VERSION,topic,origin:'curated_operating_guide',rules_scope:'core mechanics and curated safety; installed city policy is separate',connection,city_policy:policy,rules:g.rules,role_contract,role_catalog,provenance:g.sources.map(s=>GUIDE_SOURCES[s]),
     observation:observation?{untrusted:true,...observed,observed_at:d.now().toISOString()}:undefined}};
  },

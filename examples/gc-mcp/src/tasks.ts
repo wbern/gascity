@@ -67,7 +67,7 @@ export function outcomeOf(r: ToolResult): ProbeOutcome {
   if (s.turn_complete === true) return { state: "completed", message: "The agent finished its turn.", result: toCallToolResult(r) };
   if (s.reason === "wait_cancelled") return { state: "cancelled", message: r.text };
   if (typeof s.reason === "string" && LOST.has(s.reason)) return { state: "failed", message: r.text };
-  return { state: "working", message: r.text };
+  return { state: "working", message: r.text === "No reply yet." ? "" : r.text };
 }
 
 const RecordSchema = z.object({
@@ -197,7 +197,7 @@ export async function runMaybeAsTask(t: ToolDef, args: Record<string, unknown>, 
   if (declared && t.name === "wait_for_reply" && typeof args.handle === "string") {
     const r = await t.handler({ ...args, max_seconds: 1 });
     if ((r.structured as Record<string, unknown>).turn_complete === true || (r.structured as Record<string, unknown>).continue_wait === undefined) return r;
-    return { task: await tasks!.extension.create(ctx, { context: { kind: "reply", handle: args.handle, client: who!.client, principal: who!.principal!, ack: r.text } satisfies ReplyTask }) };
+    return { task: await tasks!.extension.create(ctx, { context: { kind: "reply", handle: args.handle, client: who!.client, principal: who!.principal!, ack: r.text === "No reply yet." ? "" : r.text } satisfies ReplyTask }) };
   }
   return t.handler(args);
 }

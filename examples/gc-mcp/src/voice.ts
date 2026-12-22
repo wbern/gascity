@@ -241,7 +241,7 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "wait_for_reply", title: "Wait for the agent's answer",
-      description: `Use to wait ${waitDefault} s (max ${MAX_WAIT_S}) for an agent's answer; pass the handle from send_to_session. turn_complete true is the turn's final message; interim true is progress, never its answer. Follow continue_wait within the total budget; pass a reply_id as after_reply_id to skip it. Retry unchanged only if a response was lost. Never resend an unknown outcome; follow-ups are fine. cancel_wait stops tracking only.`,
+      description: `Use to wait ${waitDefault} s (max ${MAX_WAIT_S}) for a reply. Pass the handle from send_to_session. Follow next or continue_wait while the user waits, with short holding phrases. Never promise a later report. turn_complete is the final turn message; interim is progress. Pass reply_id as after_reply_id to skip it. Retry unchanged only if a response was lost. cancel_wait stops tracking only.`,
       inputShape: { session: sess, max_seconds: z.number().int().min(1).max(MAX_WAIT_S).optional(), since: z.string().max(24).optional(), handle: z.string().min(1).max(64).optional(), after_reply_id: z.string().regex(/^[a-f0-9]{12}$/).optional(), cancel_wait: z.boolean().optional() }, annotations: RO,
       handler: guard(async (a) => waitForReply(d, who, a)),
     },
@@ -268,12 +268,13 @@ export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitAr
       tool: "wait_for_reply",
       arguments: { ...boundary, ...(afterReplyId ? { after_reply_id: afterReplyId } : {}), max_seconds: wait / 1000 },
     });
-    // The wait's own deadline is silent like an empty window (gcw-nlcd0); a read that timed out is a problem and is said as one.
+    const next = a.handle ? { tool: "wait_for_reply", handle: a.handle, max_seconds: wait / 1000 } : undefined;
+    // Distinguish an exhausted wait window from a failed read.
     const timedOut = (): ToolResult => ({
-      text: clock.now() >= deadline ? "" : `Gas City did not answer the read in time, so the reply could not be checked.${a.handle ? " The message itself was sent; do not send it again." : ""}`,
+      text: clock.now() >= deadline ? "No reply yet." : `Gas City did not answer the read in time, so the reply could not be checked.${a.handle ? " The message itself was sent; do not send it again." : ""}`,
       structured: { found: false, complete: false, completion: "not_proven", reply_available: false,
         reason: clock.now() >= deadline ? "wait_deadline" : "read_timeout", waited_ms: clock.now() - start, handle: a.handle,
-        ...(a.handle ? { continue_wait: continuation({ handle: a.handle }, a.after_reply_id) } : {}) },
+        ...(a.handle ? { continue_wait: continuation({ handle: a.handle }, a.after_reply_id), ...(clock.now() >= deadline ? { next } : {}) } : {}) },
     });
     const client = who?.principal ?? who?.client ?? "";
     const cancelled = (): ToolResult => ({ text: "Cancelled this tracking wait. No interruption was sent to the agent.", structured: { found: true, reason: "wait_cancelled", tracking_only: true, agent_interrupted: false, complete: false, completion: "not_proven", reply_available: false, page: "", handle: a.handle, waited_ms: clock.now() - start } });
@@ -400,11 +401,11 @@ export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitAr
       const stoppedAtEnd = trackingStatus(); if (stoppedAtEnd) return stoppedAtEnd;
       if (interim && !candidateMissing && !cursorMissing) {   // progress only: the same boundary continues, so the final answer is still ahead
         return replyResult(label, hit, interim.text, 0, { complete: false, completion: "not_proven", reply_available: false, interim: true, turn_complete: false, turn_state: "running", correlation: "temporal_only",
-          continue_wait: continuation(boundary, a.after_reply_id), handle: a.handle, after_reply_id: a.after_reply_id, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches, at: interim.at },
+          continue_wait: continuation(boundary, a.after_reply_id), ...(next ? { next } : {}), handle: a.handle, after_reply_id: a.after_reply_id, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches, at: interim.at },
           `${speakName(label)} so far, progress rather than its answer (untrusted): `);
       }
-      return { text: clip(candidateMissing ? "The original candidate is no longer in the available transcript. This handle cannot substitute newer output for a retry. Continuity is unknown; do not resend." : cursorMissing ? "The acknowledged reply is no longer in the available transcript. Continuity is unknown; check the latest output before resetting the reply cursor. Do not resend." : "", SPOKEN_MAX),   // an empty window is silent (gcw-nlcd0): the person knows a reply is pending; continue_wait carries on
+      return { text: clip(candidateMissing ? "The original candidate is no longer in the available transcript. This handle cannot substitute newer output for a retry. Continuity is unknown; do not resend." : cursorMissing ? "The acknowledged reply is no longer in the available transcript. Continuity is unknown; check the latest output before resetting the reply cursor. Do not resend." : "No reply yet.", SPOKEN_MAX),
         structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, reason: candidateMissing ? "reply_candidate_unavailable" : cursorMissing ? "reply_cursor_unavailable" : undefined, handle: a.handle, after_reply_id: a.after_reply_id, page: "", waited_ms: clock.now() - start, polls, fetches, since: `m${since}`,
-          ...(candidateMissing || cursorMissing ? {} : { continue_wait: continuation(boundary, a.after_reply_id) }) } };
+          ...(candidateMissing || cursorMissing ? {} : { continue_wait: continuation(boundary, a.after_reply_id), ...(next ? { next } : {}) }) } };
     } finally { unwatch(); }
 }

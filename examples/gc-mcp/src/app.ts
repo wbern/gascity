@@ -1,3 +1,4 @@
+import { LateReplies } from "./late-replies.js";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
@@ -44,6 +45,7 @@ export interface AppOpts {
   chatgpt?: ChatgptClientSpec; // optional second STATIC client for ChatGPT (exact https://chatgpt.com/ redirects; empty = cannot authorize)
   stateFile?: string;
   sendJournalFile?: string;    // durable session submit/respond guard
+  lateReplyPushUrl?: URL;        // opt-in destination for late-reply notices
   replyStateFile?: string;     // private handle/candidate metadata only; omit for memory-only embedding/tests
   tasksFile?: string;          // private MCP task records (gcw-1j6ex); omit for memory-only embedding/tests
   controlDir?: string;         // holds the DISABLED and REVOKE_ALL flag files
@@ -94,6 +96,23 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     probe: async (t) => outcomeOf(await replyTool(t).handler({ handle: t.handle, max_seconds: 1 })),
     onCancel: async (t) => { await replyTool(t).handler({ handle: t.handle, cancel_wait: true }); } });
   const toolDeps = { ...deps, tasks };
+  const pushUrl = o.lateReplyPushUrl;
+  const lateReplies = new LateReplies(toolDeps, pushUrl ? async (text) => {
+    const response = await fetch(pushUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain; charset=utf-8", Title: "Gas City reply" },
+      body: text,
+      redirect: "error",
+      signal: AbortSignal.timeout(3000),
+    });
+    await response.body?.cancel();
+    if (!response.ok) throw new Error("Late reply push rejected");
+  } : undefined, now);
+  if (pushUrl) {
+    setInterval(() => {
+      void lateReplies.poll().catch(() => console.error("gc-mcp: late reply push failed"));
+    }, 10_000).unref();
+  }
   const provider = new OwnerApprovalProvider({
     writesEnabled: writesOn,
     domainWrites: writesOn && o.writes?.domainWrites !== false,
@@ -274,7 +293,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     return createMcpServer(toolDeps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
       // fam (the token family) is passed only with step-up on: it binds the unlock, and the write gate's replay and journal keys follow it.
       { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: authInfo?.scopes ?? [], grant: grantOf(authInfo), ...(stepup && typeof authInfo?.extra?.fam === "string" ? { fam: authInfo.extra.fam } : {}) },
-      era === "modern" ? taskRuntime(tasks) : undefined);
+      era === "modern" ? taskRuntime(tasks) : undefined, lateReplies);
   }, { onerror: logMcpError }), { onerror: logMcpError });
 
   app.all(mcpPath, (req, res, next) => {
