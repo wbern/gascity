@@ -2718,6 +2718,7 @@ export interface components {
             PreStartAppend: string[] | null;
             PromptTemplate: string | null;
             Provider: string | null;
+            ProviderPool: string[] | null;
             ResumeCommand: string | null;
             Rig: string;
             ScaleCheck: string | null;
