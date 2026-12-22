@@ -3,7 +3,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { boot, CB, CLAUDE, digestHistoricalTools as digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
+import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 import { LOCKED_WRITE_HINT } from "../src/stepup-tools.js";
 import { totp, LOCKED_SEND_TEXT } from "../src/stepup.js";
 
@@ -11,7 +11,7 @@ const SECRET = Buffer.from("0123456789abcdefghij");
 const T0 = 1_800_000_000_000;
 const MIN = 60_000;
 const STEPUP_TOOLS = ["unlock", "lock_now", "unlock_status"];
-const WRITES_ON_WRITE_BASELINE = "4f3057347ddc90cd64f76be3f83b722d4596c6e705ca634e23ae5b173f9c8837";   // test/stepup-flag-off.test.ts
+const WRITES_ON_WRITE_BASELINE = "d4c650449cbfb501396dbaa43ebe85a7269e158d628278e5a0f690323741b112";   // test/stepup-flag-off.test.ts
 
 let s: Booted | undefined;
 afterEach(() => { s?.close(); s = undefined; });
@@ -30,7 +30,7 @@ describe("step-up ON: tool listing", () => {
     const tools = await s.tools(token.access_token);
     const names = tools.map((t: any) => t.name);
     for (const n of STEPUP_TOOLS) expect(names).toContain(n);
-    // The one deliberate difference: each write tool's description ends with the hint to ask for the code first (gcw-pswkf).
+    // Eligible write descriptions carry the lock hint when step-up is enabled.
     const writes = tools.filter((t: any) => t.annotations?.destructiveHint === true);
     expect(writes.length).toBeGreaterThan(0);
     for (const t of writes) expect(t.description, t.name).toMatch(new RegExp(`${LOCKED_WRITE_HINT.replace(/[.?]/g, "\\$&")}$`));
@@ -60,10 +60,12 @@ describe("step-up ON: the unlock lifecycle", () => {
     expect(r.structuredContent).toMatchObject({ sent: false, reason: "not_unlocked" });
     const m = await s.call(token.access_token, "mail_send", { to: "mayor", subject: "Hi" });
     expect(text(m)).toMatch(/^Not sent: writes are locked\./);
+    const create = await s.call(token.access_token, "bead_create", { rig: "crm", title: "Check the build" });
+    expect(text(create)).toMatch(/^Not run: writes are locked\./);
     expect(s.sup.posts()).toHaveLength(0);
     const a = s.audit();
-    expect(a.filter((e) => e.note === "stepup write_refused_not_unlocked")).toHaveLength(2);
-    expect(a.filter((e) => e.kind === "write").map((e) => e.result)).toEqual(["not_unlocked", "not_unlocked"]);
+    expect(a.filter((e) => e.note === "stepup write_refused_not_unlocked")).toHaveLength(3);
+    expect(a.filter((e) => e.kind === "write").map((e) => e.result)).toEqual(["not_unlocked", "not_unlocked", "not_unlocked"]);
   });
   it("shows write lock state in session and city orientation reads", async () => {
     const { s, code } = await start();

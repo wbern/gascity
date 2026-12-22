@@ -13,8 +13,8 @@ export function spokenDuration(seconds: number): string {
   return `${m} minute${m === 1 ? "" : "s"}`;
 }
 
-/** Appended to every write tool's description while step-up is on: ask for the code BEFORE a write fails on the lock. */
-export const LOCKED_WRITE_HINT = " Locked? Check unlock_status before retrying.";
+/** Appended to write tool descriptions when step-up applies. */
+export const LOCKED_WRITE_HINT = " Locked? Ask for the unlock code first.";
 
 /** One line saying whether this caller's writes are locked, for read answers (briefing, city_status, list_sessions, city_guide) to carry. Only when step-up is on and the token
  *  can write at all; checking does not keep it unlocked. */

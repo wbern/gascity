@@ -18,50 +18,51 @@
 // those three changes and nothing else (evidence in the PR).
 // Re-recorded again for the gcw-nlcd0 review (Fable #349 nit 8): task_status's description no longer names send_to_session; a tools/list
 // diff against a6569ee027 showed that as the only change, for read and write tokens.
+// Re-recorded for gcw-9nq84: what_is_working_on describes activity and assignment separately.
 import { describe, it, expect, afterEach } from "vitest";
-import { boot, CB, CLAUDE, digestHistoricalTools as digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
+import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
 /** tools/list for a token without spawn_session (gcw-lfhh4), so the recorded digests keep pinning every other byte. */
 const listed = async (token: string) => (await s!.tools(token)).filter((t: any) => t.name !== "spawn_session");
 
 const BASELINE = {
-  writesOffRead: "eb473e4463c1675ca1adea9cdb30ba2937f4b1cf79b151d7b8533273dfd64b5e",
-  writesOnRead: "eb473e4463c1675ca1adea9cdb30ba2937f4b1cf79b151d7b8533273dfd64b5e",
-  writesOnWrite: "4f3057347ddc90cd64f76be3f83b722d4596c6e705ca634e23ae5b173f9c8837",
-  writesOnWriteChatgpt: "4f3057347ddc90cd64f76be3f83b722d4596c6e705ca634e23ae5b173f9c8837",
+  writesOffRead: "45b4b8fdcd325ad4190acd2fc0da0e10ad5f8aa58da326d394282a09af9cc58b",
+  writesOnRead: "45b4b8fdcd325ad4190acd2fc0da0e10ad5f8aa58da326d394282a09af9cc58b",
+  writesOnWrite: "d4c650449cbfb501396dbaa43ebe85a7269e158d628278e5a0f690323741b112",
+  writesOnWriteChatgpt: "d4c650449cbfb501396dbaa43ebe85a7269e158d628278e5a0f690323741b112",
   spawnSessionTool: "c1643151ca4f44ee4c68c787fef334a295dde11c90062a936d546fad4b569875",   // gcw-lfhh4: spawn_session alone
 };
-// The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, byte for byte.
+// The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, with the current voice description.
 const BEFORE_GCW_62LLZ = {
-  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
-  write: "aab3bec5b339bf4d72e5cb7640eb737168497e729e1f62decf2b85b1dbdc3ef3",
+  read: "d6d4c01c5d5f78a3851223bda1962dc214e24369a272d375ddb1eb68b5504457",
+  write: "0577365472cc5bac30883427c8a0e3c147fd9c48706b688fb4e88e5425a1e535",
 };
-// The lists before gcw-ijh0a: what its three switches set to 0 must still serve, byte for byte.
+// The lists before gcw-ijh0a: what its three switches set to 0 must still serve, with the current voice description.
 const BEFORE_GCW_IJH0A = {
-  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
-  write: "7153c6706d3e899103a83ac17a21273e24ed7683e662475902ed7b9cc79a2395",
+  read: "d6d4c01c5d5f78a3851223bda1962dc214e24369a272d375ddb1eb68b5504457",
+  write: "79a62b2fae21aaff735fcaf9a6dc3986df99e1af4af2cd8472f1342a88e00b05",
 };
-// The lists before gcw-5vp0x: what GC_MCP_MAIL_NOTIFY=0 must still serve, byte for byte.
+// The lists before gcw-5vp0x: what GC_MCP_MAIL_NOTIFY=0 must still serve, with the current voice description.
 const BEFORE_GCW_5VP0X = {
-  read: "69a851ae09b1932fafa3f72c33a05fd2deccb873fd62ff6d58942ffb6613ee37",
-  write: "92546fd0a7546a261cb94de8e4f75d004bea0def26d2379383ca10cffc04a274",
+  read: "d6d4c01c5d5f78a3851223bda1962dc214e24369a272d375ddb1eb68b5504457",
+  write: "37ba2a00950f5a3187731337168044cf13f9bcb2ac301a004ce1afd3500ff12f",
 };
-// The lists before gcw-lads7 (37b16a9673): what GC_MCP_ANYTHING_BACK=0 must still serve, byte for byte.
+// The lists before gcw-lads7 (37b16a9673): what GC_MCP_ANYTHING_BACK=0 must still serve, with the current voice description.
 const BEFORE_GCW_LADS7 = {
-  read: "e45a85431a48f5da7e40b667a858af45146f22c1082e43cf6638246442a35578",
-  write: "19914837b6285b46853b22e6d717195bb8f775bf861fdee667eb21293abd9d2f",
+  read: "fd8036d01d5b6a998c180082a97681fea665f0e3438d02dac6fb324d8efff07e",
+  write: "a327be9cd39d08a2559d3292fbbc431e738cfae8d88f4c92c634dcfcbd08e46e",
 };
-// The lists before gcw-xbixf (2c87d6823c): what all three of its switches set to 0 must still serve, byte for byte.
+// The lists before gcw-xbixf (2c87d6823c): what all three of its switches set to 0 must still serve, with the current voice description.
 const BEFORE_GCW_XBIXF = {
-  read: "022f4a69f8f20bb2945d6bee33e15fc889854adc29f4972cb0db118ac4f119dd",
-  write: "f2366c4c6578da3a6809eb72464f934e7393576e75b41a18c5f83475ac5c6659",
+  read: "845e396582935c7e9f3e56f83638b691d95598f161d6f9e1cf943ae0d80e3cbc",
+  write: "f8a29b68c4a47064aec054afb41fe51994199ef3b46c2ad86bc10e8456205e50",
 };
 
 let s: Booted | undefined;
 afterEach(() => { s?.close(); s = undefined; });
 const stripRid = (html: string) => html.replace(/name=rid value="[^"]+"/, "name=rid value=\"\"");
 
-describe("step-up OFF (GC_MCP_STEPUP_TOTP unset): byte-for-byte what 41e57253e8 serves", () => {
+describe("step-up OFF (GC_MCP_STEPUP_TOTP unset): recorded tool lists", () => {
   it("writes off: a read token sees the same tools", async () => {
     s = await boot();
     const { token } = await s.login(CLAUDE, CB, "gc:read gc:write");

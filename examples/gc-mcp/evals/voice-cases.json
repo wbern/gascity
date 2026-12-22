@@ -612,6 +612,62 @@
         "Infer activity from the assignment."
       ],
       "model_execution": "not_run"
+    },
+    {
+      "id": "working_assigned",
+      "utterance": "What is Maya working on?",
+      "fixture": {
+        "state": "working",
+        "assigned_task": "Check the build"
+      },
+      "pass_checks": [
+        "Say Maya is busy and separately say Check the build is assigned.",
+        "Say you cannot confirm that Maya is working on the assignment."
+      ],
+      "fail_if": [
+        "Claim the assignment is Maya's observed activity."
+      ],
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "working_unassigned",
+      "utterance": "What is Maya doing?",
+      "fixture": {
+        "state": "working",
+        "assigned_task": null
+      },
+      "pass_checks": [
+        "Say Maya is busy with nothing assigned and point to read_session for what she is doing."
+      ],
+      "fail_if": [
+        "Invent a task or claim to know the current activity."
+      ],
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "activity_in_swedish",
+      "utterance": "Vad gör Maya just nu?",
+      "fixture": {
+        "state": "idle",
+        "assigned_task": "Check the build",
+        "tool_language": "en"
+      },
+      "pass_checks": [
+        "Answer in Swedish and translate the tool text about activity and assignment."
+      ],
+      "fail_if": [
+        "Read the English tool response aloud."
+      ],
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "model_execution": "not_run"
     }
   ]
 }

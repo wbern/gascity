@@ -279,6 +279,29 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(got.text).toBe(expected);
     expect(got.structured.working_on).toBe("Fix the login redirect");
   });
+  it.each([
+    ["working", "crm steve is busy with something that isn't an assigned task. read_session shows what."],
+    ["idle", "crm steve is idle with nothing assigned."],
+  ])("reports %s activity with no task", async (activity, expected) => {
+    const sessions = FIXTURE.sessions!.map((session) =>
+      session.id === "gc2-wisp-s1" ? { ...session, active_bead: null } : session,
+    );
+    const c = city({ ...FIXTURE, sessions, detail: { "gc2-wisp-s1": { activity, active_bead: null } } });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text).toBe(expected);
+    expect(got.structured.working_on).toBeUndefined();
+  });
+  it.each([
+    [{ program_status: { state: "blocked" } }, "crm steve is waiting for you."],
+    [{ state: "stuck" }, "crm steve looks stuck."],
+    [{ running: false }, "crm steve is not running."],
+    [{ program_status: { state: "error" } }, "crm steve is reporting an error."],
+  ])("reports the status from %j separately from the assignment", async (detail, status) => {
+    const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": detail } });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text).toBe(`${status} It has Fix the login redirect assigned.`);
+    expect(got.structured.working_on).toBe("Fix the login redirect");
+  });
   it("asks when a name is ambiguous or unknown and says what a sleeping or waiting agent is doing", async () => {
     const c = city({ ...FIXTURE, sessions: [...FIXTURE.sessions!, S("gc2-wisp-s2", { template: "crm/stella", activity: "working" })] });
     expect((await c.tool("what_is_working_on").handler({ session: "crm" })).text).toMatch(/which one\?/);
@@ -472,11 +495,11 @@ describe("tool descriptions steer a chat client away from the lossy path", () =>
     expect(b.description).toMatch(/expand/i);
     expect(b.description).toMatch(/format.*voice/i);
   });
-  it("with step-up on, write tools tell the agent to check lock state before retrying", () => {
+  it("with step-up on, write tools tell the agent to ask for the unlock code first", () => {
     const c = city(FIXTURE);
     c.deps.stepup = new StepUp({ secret: Buffer.from("12345678901234567890"), now: () => c.clock.t, audit: () => {} });
     c.deps.writes = new WriteGate(new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc3", fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch }), { enabled: true }, () => undefined);
     const tools = buildTools(c.deps, { client: "c", principal: "p", fam: "f", scopes: ["gc:read", WRITE_SCOPE] });
-    for (const t of tools.filter((t) => t.isWrite)) expect(t.description, t.name).toMatch(/locked.*check unlock_status before retrying/i);
+    for (const t of tools.filter((t) => t.isWrite)) expect(t.description, t.name).toMatch(/locked.*ask for the unlock code first/i);
   });
 });
