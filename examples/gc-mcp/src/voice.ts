@@ -241,7 +241,7 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "wait_for_reply", title: "Wait for the agent's answer",
-      description: `Use to wait ${waitDefault} s (max ${MAX_WAIT_S}) for a reply. Pass the handle from send_to_session. Follow next or continue_wait while the user waits, with short holding phrases. Never promise a later report. turn_complete is the final turn message; interim is progress. Pass reply_id as after_reply_id to skip it. Retry unchanged only if a response was lost. cancel_wait stops tracking only.`,
+      description: `Use to wait ${waitDefault} s (max ${MAX_WAIT_S}) for a reply. Pass the handle from send_to_session. While they wait, follow next or continue_wait. Keep speech brief and in their language. Never narrate or promise later updates. turn_complete is the final turn message; interim is progress. Pass reply_id as after_reply_id to skip it. Retry unchanged only if a response was lost. cancel_wait stops tracking only.`,
       inputShape: { session: sess, max_seconds: z.number().int().min(1).max(MAX_WAIT_S).optional(), since: z.string().max(24).optional(), handle: z.string().min(1).max(64).optional(), after_reply_id: z.string().regex(/^[a-f0-9]{12}$/).optional(), cancel_wait: z.boolean().optional() }, annotations: RO,
       handler: guard(async (a) => waitForReply(d, who, a)),
     },

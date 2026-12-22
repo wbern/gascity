@@ -321,7 +321,7 @@ describe("voice confirmations and continued waiting", () => {
     const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
     try {
       const r = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests", wait: 2 } });
-      expect(firstLine(r)).toBe("Message sent. No reply yet.");
+      expect(firstLine(r)).toMatch(/sent.*no reply yet/i);
       expect(r.structuredContent).toMatchObject({ sent: true, continue_wait: expect.any(Object), send: { sent: true } });
     } finally { await client.close(); }
   });

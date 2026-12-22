@@ -251,7 +251,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const writeTools: ToolDef[] = [
     {
       name: "send_to_session", title: "Say something to an agent", isWrite: true,
-      description: "Use to tell, ask or say something to an agent. Say its name or use the default. On sent:true say Message sent, hold on. While the person waits, use wait_for_reply with the handle. Never promise a later report. intent: default, follow_up or interrupt_now. If waiting_for_answer, nothing was sent. Read the prompt and options, then use respond_to_session.",
+      description: "Use to message an agent. For sent:true, briefly confirm and ask them to wait in their language. Use wait_for_reply with the handle. Avoid reading back, narration or later promises. intent: default, follow_up or interrupt_now. If waiting_for_answer, nothing was sent. Read the prompt and options, then use respond_to_session.",
       inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional(),
         ...(replyWords ? { reply_words: z.number().int().min(REPLY_WORDS_MIN).max(REPLY_WORDS_MAX).optional().describe(REPLY_WORDS_HINT) } : {}),
         ...(sendWait ? { wait: z.number().int().min(1).max(MAX_WAIT_S).optional().describe(SEND_WAIT_HINT) } : {}),
@@ -271,7 +271,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const handle = sent.structured.handle;
         if (wait === undefined) {
           const next = { tool: "wait_for_reply", handle, max_seconds: d.waitDefault10s === false ? LEGACY_WAIT_DEFAULT_S : WAIT_DEFAULT_S };
-          return { text: voice ? "Message sent, hold on." : sent.text, structured: { ...sent.structured, next } };
+          return { text: sent.text, structured: { ...sent.structured, next } };
         }
         // The same wait as wait_for_reply on the new handle: its result, with the send's own result under send.
         const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: wait });
@@ -279,7 +279,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const ws = waited.structured as Record<string, unknown>;
         const answered = ws.reply_available === true || ws.turn_complete === true;
         const problem = ws.reason !== "wait_deadline" && (ws.error === true || ws.wait_stopped === true || ws.found === false || ws.reason !== undefined);
-        return { text: answered || problem ? waited.text : ws.next ? "Message sent. No reply yet." : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
+        return { text: answered || problem ? waited.text : ws.next ? `${sent.text} No reply yet.` : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
       },
     },
     {

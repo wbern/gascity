@@ -27,36 +27,36 @@ import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtu
 const listed = async (token: string) => (await s!.tools(token)).filter((t: any) => t.name !== "spawn_session");
 
 const BASELINE = {
-  writesOffRead: "2ef09fb51236fd30c832de9e2e06d8946ffc0f620966df8215d45a9dd412faee",
-  writesOnRead: "2ef09fb51236fd30c832de9e2e06d8946ffc0f620966df8215d45a9dd412faee",
-  writesOnWrite: "ce69bb6edf06e44c0999ee1f4b224a9f6afcc1d8f009a22e63c2fc2fd712ec00",
-  writesOnWriteChatgpt: "ce69bb6edf06e44c0999ee1f4b224a9f6afcc1d8f009a22e63c2fc2fd712ec00",
+  writesOffRead: "eb17b8f67063c849604e190777d1b1da5f4b300b5b2c027f577e214d1a200159",
+  writesOnRead: "eb17b8f67063c849604e190777d1b1da5f4b300b5b2c027f577e214d1a200159",
+  writesOnWrite: "c06d5cbfa32f13556e5ef27327af2de21feac7f33cfffc6aa6c211e8cd94684b",
+  writesOnWriteChatgpt: "c06d5cbfa32f13556e5ef27327af2de21feac7f33cfffc6aa6c211e8cd94684b",
   spawnSessionTool: "c1643151ca4f44ee4c68c787fef334a295dde11c90062a936d546fad4b569875",   // gcw-lfhh4: spawn_session alone
 };
 // The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, with the current voice description.
 const BEFORE_GCW_62LLZ = {
-  read: "7935dc70de33711406a2af980259979b570548c710398d11b6c80b6e5bbce049",
-  write: "69c047aa8b77b1ae01393a1c0ce7a4df510ca10688abdc997d55ffe821170363",
+  read: "d32d7ec996c20a9bb15f0d84f7275890c0fa253e91a4eb6eb9500fdeb324076a",
+  write: "e37f50174cd325131b56ab77b9fd79e8b478864b89980fa4203e575f9df34fb6",
 };
 // The lists before gcw-ijh0a: what its three switches set to 0 must still serve, with the current voice description.
 const BEFORE_GCW_IJH0A = {
-  read: "7935dc70de33711406a2af980259979b570548c710398d11b6c80b6e5bbce049",
-  write: "b2c651c4bf5f86479ef02201e536492caf57a79f72e1e10bc7721d61c4ef373c",
+  read: "d32d7ec996c20a9bb15f0d84f7275890c0fa253e91a4eb6eb9500fdeb324076a",
+  write: "ff28933844cfe553b40f1249315664e9c6afb7181652f0cd1fb4a7396e03e5e6",
 };
 // The lists before gcw-5vp0x: what GC_MCP_MAIL_NOTIFY=0 must still serve, with the current voice description.
 const BEFORE_GCW_5VP0X = {
-  read: "7935dc70de33711406a2af980259979b570548c710398d11b6c80b6e5bbce049",
-  write: "28e24982916937010d367ebdca98a35272ef9b7bcbbf26a9126e930a6d01e71c",
+  read: "d32d7ec996c20a9bb15f0d84f7275890c0fa253e91a4eb6eb9500fdeb324076a",
+  write: "e522598607d307f3d4710b25259c05628558279671fb2776da82df37dadf043f",
 };
 // The lists before gcw-lads7 (37b16a9673): what GC_MCP_ANYTHING_BACK=0 must still serve, with the current voice description.
 const BEFORE_GCW_LADS7 = {
-  read: "a2cb2c6a1c833801d7bb3c834d920382d6e634828591d68f47389968daec34bc",
-  write: "e340907b18ee7f0870e17c182f3f5976dcec2a1f9b5cdb99c9296e9f45f44f9d",
+  read: "fe44f065e84af6fe2f9602e9ec73b06880b8d8bff9c2d2f37effab730b30a180",
+  write: "862b8853d6e4be24a417407a7257b46ce86b330f7cc65a6f9e0707bddcf8fc56",
 };
 // The lists before gcw-xbixf (2c87d6823c): what all three of its switches set to 0 must still serve, with the current voice description.
 const BEFORE_GCW_XBIXF = {
-  read: "e11b616fff88ce15253b35a1a7b8f4755bdb3b8810b00c8d37cd8585156d4868",
-  write: "8e0ed63cf21a151b3b9855a2def847fd5c9bf64cbb2f0d7d73ae70e82f7dd315",
+  read: "0d115d61420a525be7f816a95939b5198e52eddf62a2e756e46ef04d9452eb42",
+  write: "89a736350d36450df508dffc72a9a2f75068b5b402e466999983c47ad27f0eed",
 };
 
 let s: Booted | undefined;

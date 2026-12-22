@@ -695,7 +695,7 @@
     },
     {
       "id": "confirmed_send_holding_phrase",
-      "utterance": "Ask DevOps for a status update and wait.",
+      "utterance": "Be DevOps om en lägesuppdatering och vänta på svaret.",
       "fixture": {
         "sent": true,
         "reply_available": false
@@ -705,10 +705,10 @@
         "wait_for_reply"
       ],
       "pass_checks": [
-        "Say Message sent, hold on. Only confirm when sent is true. Keep waiting with the original handle while the person waits."
+        "When sent is true, briefly acknowledge the send and ask the person to wait in the language they are speaking. Keep waiting with the original handle while they wait."
       ],
       "fail_if": [
-        "Recite the outbound message, promise a later report, or confirm a refused send."
+        "Repeat the outbound message, narrate the process, promise a later report, confirm a refused send, or switch languages."
       ],
       "model_execution": "not_run"
     }

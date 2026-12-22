@@ -131,7 +131,7 @@ describe("S2 send_to_session wait: send, then wait for the answer in the same ca
     expect(r.structured).toMatchObject({ sent: true, complete: false, completion: "not_proven", interim: true, turn_complete: false });
     expect(r.structured.continue_wait).toEqual({ tool: "wait_for_reply", arguments: { handle: r.structured.send.handle, max_seconds: 2 } });
     expect(r.structured.next).toEqual({ tool: "wait_for_reply", handle: r.structured.send.handle, max_seconds: 2 });
-    expect(r.text).toBe("Message sent. No reply yet.");
+    expect(r.text).toMatch(/sent.*no reply yet/i);
     expect(f.posts).toHaveLength(1);
   });
 
@@ -176,7 +176,8 @@ describe("S3 send_to_session voice: one standard line, reply_words 60 by default
     const r = await f.tool("send_to_session").handler({ text: "how is the deploy?", voice: true });
     expect(f.posts[0].body.message).toBe(withReplyWords(`how is the deploy?\n${VOICE_LINE}`, VOICE_REPLY_WORDS));
     expect(f.posts[0].body.message.split(VOICE_LINE)).toHaveLength(2);
-    expect(r.text).toBe("Message sent, hold on.");
+    expect(r.structured).toMatchObject({ sent: true, next: { tool: "wait_for_reply" } });
+    expect(r.text).not.toContain("how is the deploy?");
     expect(f.markers.resolve("client-a", r.structured.handle)?.replyWords).toBe(VOICE_REPLY_WORDS);
   });
 
