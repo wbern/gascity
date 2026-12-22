@@ -314,10 +314,21 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(got.structured.working_on).toBeUndefined();
     expect(seen.map(({ path }) => path)).not.toContain("/bead/gcw-a111");
   });
-  it("uses the list assignment when the detail request fails", async () => {
+  it("labels the list assignment as last seen when the detail request fails", async () => {
     const c = city({ ...FIXTURE, fail: ["detail"] });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(got.structured.working_on).toBe("Fix the login redirect");
+    expect(got.text).toContain("I couldn't confirm its current assignment.");
+    expect(got.text).toContain("Last seen with Fix the login redirect assigned.");
+    expect(got.structured).toMatchObject({ assignment_known: false, last_seen_working_on: "Fix the login redirect" });
+    expect(got.structured.working_on).toBeUndefined();
+  });
+  it("does not claim there is no assignment when the detail request fails and the list has none", async () => {
+    const c = city({ ...FIXTURE, fail: ["detail"] });
+    const got = await c.tool("what_is_working_on").handler({});
+    expect(got.text).toBe("claude william is idle. I couldn't confirm its current assignment.");
+    expect(got.structured).toMatchObject({ assignment_known: false });
+    expect(got.structured.working_on).toBeUndefined();
+    expect(got.structured.last_seen_working_on).toBeUndefined();
   });
   it("asks when a name is ambiguous or unknown and says what a sleeping or waiting agent is doing", async () => {
     const c = city({ ...FIXTURE, sessions: [...FIXTURE.sessions!, S("gc2-wisp-s2", { template: "crm/stella", activity: "working" })] });

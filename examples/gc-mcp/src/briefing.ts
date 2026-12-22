@@ -340,7 +340,11 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         if ("say" in f) return f.say;
         const hit = f.hit, name = spokenName(hit);
         let full: any = hit;
-        try { full = await gc.get(`/session/${encodeURIComponent(hit.id)}`); } catch { /* the list entry is enough */ }
+        let detailOk = false;
+        try {
+          full = await gc.get(`/session/${encodeURIComponent(hit.id)}`);
+          detailOk = true;
+        } catch { /* keep the list observation */ }
         let waitingFor = "";
         let isWaiting = false;
         try { isWaiting = itemsOf(await gc.get("/pending")).some((p: any) => String(p.session_id) === hit.id); } catch { /* fall back to the session's own pending */ }
@@ -354,19 +358,21 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         if (beadId) { try { title = spokenTitle(((await gc.get(`/bead/${encodeURIComponent(beadId)}`)) as any).title, 80); } catch { /* no title */ } }
         const assigned = title || (beadId ? "a task" : "");
         const prompt = waitingFor && !/[.!?]$/.test(waitingFor) ? `${waitingFor}.` : waitingFor;
-        const assignment = assigned ? ` It has ${assigned} assigned.` : "";
-        const text = state === "working" ? (assigned
+        const assignment = detailOk
+          ? (assigned ? ` It has ${assigned} assigned.` : "")
+          : ` I couldn't confirm its current assignment.${assigned ? ` Last seen with ${assigned} assigned.` : ""}`;
+        const text = state === "working" ? (!detailOk ? `${name} is busy.${assignment}` : assigned
           ? `${name} is busy. It has ${assigned} assigned, but I can't confirm that's what it's on.`
           : `${name} is busy with something that isn't an assigned task. read_session shows what.`)
           : state === "waiting for input" ? `${name} is waiting for you${prompt ? `: ${prompt}` : "."}${assignment}`
           : state === "stuck" ? `${name} looks stuck.${assignment}`
           : state === "not running" ? `${name} is not running.${assignment}`
-          : state === "idle" ? (assigned
+          : state === "idle" ? (!detailOk ? `${name} is idle.${assignment}` : assigned
             ? `${name} is idle but still has ${assigned} assigned, so nothing is happening on it right now.`
             : `${name} is idle with nothing assigned.`)
           : state === "reporting an error" ? `${name} is reporting an error.${assignment}`
-          : `I can't see whether ${name} is active${assigned ? `.${assignment}` : ", and it has nothing assigned."}`;
-        return { text: clip(text, 280), structured: { found: true, name, state, derived: true, source: stateSource(full, isWaiting), working_on: title || undefined, waiting_for: waitingFor || undefined, untrusted: !!(title || waitingFor) } };
+          : `I can't see whether ${name} is active${(!detailOk || assigned) ? `.${assignment}` : ", and it has nothing assigned."}`;
+        return { text: clip(text, 280), structured: { found: true, name, state, derived: true, source: stateSource(full, isWaiting), ...(detailOk ? { working_on: title || undefined } : { assignment_known: false, last_seen_working_on: title || undefined }), waiting_for: waitingFor || undefined, untrusted: !!(title || waitingFor) } };
       }),
     },
   ];
