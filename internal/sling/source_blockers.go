@@ -3,6 +3,7 @@ package sling
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gastownhall/gascity/internal/beads"
 )
@@ -24,8 +25,14 @@ func (deps SlingDeps) sourceEntryBlockers(sourceID string) ([]beads.Dep, error) 
 		if !beads.IsReadyBlockingDependencyType(dep.Type) {
 			continue
 		}
-		target, capability := beads.ExternalBlockerTarget(dep.DependsOnID)
-		if capability || target == "" || seen[target] {
+		target := strings.TrimSpace(dep.DependsOnID)
+		// Copy only local edges. Resolving an explicit external target by
+		// its bare ID can accidentally pick up a different, local bead.
+		if strings.HasPrefix(strings.ToLower(target), "external:") {
+			SlingTracef("skip source entry blocker source=%s blocker=%s type=%s reason=explicit-external-reference", sourceID, target, dep.Type)
+			continue
+		}
+		if target == "" || seen[target] {
 			continue
 		}
 		seen[target] = true

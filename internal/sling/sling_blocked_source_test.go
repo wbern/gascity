@@ -195,3 +195,20 @@ func TestSlingBlockedSourceBatchAttachmentCarriesBlocker(t *testing.T) {
 		t.Fatalf("batch entry blocker type = %q, want waits-for", got)
 	}
 }
+
+func TestSourceEntryBlockersIgnoresExplicitExternalRefWithLocalID(t *testing.T) {
+	store := beads.NewMemStoreFrom(0, []beads.Bead{
+		{ID: "SRC-1", Type: "task", Status: "open"},
+		{ID: "SRC-2", Type: "task", Status: "open"},
+	}, nil)
+	if err := store.DepAdd("SRC-1", "external:SRC-2", "blocks"); err != nil {
+		t.Fatal(err)
+	}
+	blockers, err := withStore(SlingDeps{}, store).sourceEntryBlockers("SRC-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blockers) != 0 {
+		t.Fatalf("entry blockers = %+v, want none for the external edge", blockers)
+	}
+}
