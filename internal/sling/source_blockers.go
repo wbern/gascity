@@ -7,23 +7,21 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 )
 
-// openSourceBlockerIDs returns the IDs of the beads that currently block
-// sourceID: the targets of its "blocks" dependencies whose bead is not closed.
-// Closed blockers, non-blocking edges (parent-child, tracks, related), bd
-// capability refs, and targets this store does not hold block nothing and are
-// left out, so a source with no live blocker yields nil.
-func openSourceBlockerIDs(store beads.Store, sourceID string) ([]string, error) {
-	if store == nil || sourceID == "" {
+// sourceEntryBlockers returns the unsatisfied local readiness dependencies
+// that can be copied to the workflow entry steps.
+func (deps SlingDeps) sourceEntryBlockers(sourceID string) ([]beads.Dep, error) {
+	store := deps.Store
+	if store == (beads.WorkStore{}) || sourceID == "" {
 		return nil, nil
 	}
-	deps, err := store.DepList(sourceID, "down")
+	edges, err := store.DepList(sourceID, "down")
 	if err != nil {
 		return nil, fmt.Errorf("listing dependencies of %s: %w", sourceID, err)
 	}
-	var open []string
-	seen := make(map[string]bool, len(deps))
-	for _, dep := range deps {
-		if dep.Type != "blocks" {
+	var open []beads.Dep
+	seen := make(map[string]bool, len(edges))
+	for _, dep := range edges {
+		if !beads.IsReadyBlockingDependencyType(dep.Type) {
 			continue
 		}
 		target, capability := beads.ExternalBlockerTarget(dep.DependsOnID)
@@ -38,10 +36,14 @@ func openSourceBlockerIDs(store beads.Store, sourceID string) ([]string, error) 
 		if err != nil {
 			return nil, fmt.Errorf("reading blocker %s of %s: %w", target, sourceID, err)
 		}
-		if blocker.Status == "closed" {
+		if beads.DependencySatisfied(blocker.Status, beads.ReadinessWorkOutcome(blocker.Metadata)) {
 			continue
 		}
-		open = append(open, target)
+		open = append(open, beads.Dep{DependsOnID: target, Type: dep.Type})
+	}
+	if len(open) > 0 && deps.graphRelocated() {
+		SlingTracef("skip source entry blockers source=%s count=%d reason=graph-store-relocated", sourceID, len(open))
+		return nil, nil
 	}
 	return open, nil
 }

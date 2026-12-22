@@ -4628,7 +4628,7 @@ func TestInstantiateEntryBlockersBlockOnlyEntrySteps(t *testing.T) {
 	}
 
 	result, err := Instantiate(context.Background(), beadstest.GraphMolecule(store), recipe, Options{
-		EntryBlockers: []string{blocker.ID, blocker.ID},
+		EntryBlockers: []beads.Dep{{DependsOnID: blocker.ID, Type: "blocks"}, {DependsOnID: blocker.ID, Type: "blocks"}},
 	})
 	if err != nil {
 		t.Fatalf("Instantiate: %v", err)
@@ -4652,18 +4652,25 @@ func TestEntryBlockerDepsSkipsStepsWithPrerequisites(t *testing.T) {
 	recipe := &formula.Recipe{
 		Steps: []formula.RecipeStep{
 			{ID: "wf", IsRoot: true},
-			{ID: "wf.a"}, {ID: "wf.b"}, {ID: "wf.c"},
+			{ID: "wf.a"},
+			{ID: "wf.b"},
+			{ID: "wf.c"},
+			{ID: "wf.d"},
+			{ID: "wf.e"},
 		},
 		Deps: []formula.RecipeDep{
 			{StepID: "wf.a", DependsOnID: "wf", Type: "parent-child"},
 			{StepID: "wf.b", DependsOnID: "wf.a", Type: "blocks"},
 			{StepID: "wf.c", DependsOnID: "wf.a", Type: "waits-for"},
+			{StepID: "wf.d", DependsOnID: "wf.a", Type: "conditional-blocks"},
 		},
 	}
-	got := entryBlockerDeps(recipe, []string{" x-1 ", "", "x-1", "x-2"})
+	got := entryBlockerDeps(recipe, []beads.Dep{{DependsOnID: " x-1 ", Type: "blocks"}, {Type: "blocks"}, {DependsOnID: "x-1", Type: "blocks"}, {DependsOnID: "x-2", Type: "blocks"}})
 	want := []ExternalDep{
 		{StepID: "wf.a", DependsOnID: "x-1", Type: "blocks"},
 		{StepID: "wf.a", DependsOnID: "x-2", Type: "blocks"},
+		{StepID: "wf.e", DependsOnID: "x-1", Type: "blocks"},
+		{StepID: "wf.e", DependsOnID: "x-2", Type: "blocks"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("entryBlockerDeps = %+v, want %+v", got, want)

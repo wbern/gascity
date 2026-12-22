@@ -39,12 +39,12 @@ type Options struct {
 	// correct before the recipe becomes visible to workers.
 	ExternalDeps []ExternalDep
 
-	// EntryBlockers lists existing bead IDs that must close before the
+	// EntryBlockers lists existing readiness dependencies that must be satisfied before the
 	// recipe's entry steps (non-root steps with no in-recipe prerequisite)
 	// become ready. Instantiate expands them into blocking ExternalDeps so a
 	// workflow cooked for a blocked source stays unready until its blockers
 	// close, with no polling.
-	EntryBlockers []string
+	EntryBlockers []beads.Dep
 
 	// ParentID attaches the molecule to an existing bead. When set, the
 	// root bead's ParentID is set to this value.
@@ -1987,23 +1987,25 @@ func RecipeClass(recipe *formula.Recipe) coordclass.Class {
 // no "blocks" or "waits-for" dep makes wait on another step; parent-child and
 // tracking edges are structure, not prerequisites. Blank and duplicate
 // blocker IDs are dropped.
-func entryBlockerDeps(recipe *formula.Recipe, blockerIDs []string) []ExternalDep {
-	if recipe == nil || len(blockerIDs) == 0 {
+func entryBlockerDeps(recipe *formula.Recipe, blockers []beads.Dep) []ExternalDep {
+	if recipe == nil || len(blockers) == 0 {
 		return nil
 	}
-	var blockers []string
-	seenBlocker := make(map[string]bool, len(blockerIDs))
-	for _, id := range blockerIDs {
-		id = strings.TrimSpace(id)
-		if id == "" || seenBlocker[id] {
+	valid := make([]beads.Dep, 0, len(blockers))
+	seen := make(map[string]bool, len(blockers))
+	for _, blocker := range blockers {
+		blocker.DependsOnID = strings.TrimSpace(blocker.DependsOnID)
+		if blocker.DependsOnID == "" || seen[blocker.DependsOnID] || !beads.IsReadyBlockingDependencyType(blocker.Type) {
 			continue
 		}
-		seenBlocker[id] = true
-		blockers = append(blockers, id)
+		seen[blocker.DependsOnID] = true
+		valid = append(valid, blocker)
 	}
+	// Only recipe entry steps inherit source blockers. A step behind an
+	// asynchronous gate still follows that gate if it closes first.
 	waiting := make(map[string]bool, len(recipe.Deps))
 	for _, dep := range recipe.Deps {
-		if dep.Type == "blocks" || dep.Type == "waits-for" {
+		if beads.IsReadyBlockingDependencyType(dep.Type) {
 			waiting[dep.StepID] = true
 		}
 	}
@@ -2012,8 +2014,8 @@ func entryBlockerDeps(recipe *formula.Recipe, blockerIDs []string) []ExternalDep
 		if step.IsRoot || waiting[step.ID] {
 			continue
 		}
-		for _, blocker := range blockers {
-			deps = append(deps, ExternalDep{StepID: step.ID, DependsOnID: blocker, Type: "blocks"})
+		for _, blocker := range valid {
+			deps = append(deps, ExternalDep{StepID: step.ID, DependsOnID: blocker.DependsOnID, Type: blocker.Type})
 		}
 	}
 	return deps

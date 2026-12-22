@@ -777,7 +777,7 @@ func attachFormulaToBead(opts SlingOpts, deps SlingDeps, querier BeadQuerier, be
 			if err != nil {
 				return result, fmt.Errorf("instantiating %s %q on %s: %w", errLabel, formulaName, beadID, err)
 			}
-			blockers, err := openSourceBlockerIDs(deps.Store, beadID)
+			blockers, err := deps.sourceEntryBlockers(beadID)
 			if err != nil {
 				return result, fmt.Errorf("instantiating %s %q on %s: %w", errLabel, formulaName, beadID, err)
 			}
@@ -2053,7 +2053,7 @@ func attachBatchFormula(ctx context.Context, opts SlingOpts, deps SlingDeps, chi
 		return res, err
 	}
 	runGraph := func() (pendingSourceWorkflowLaunch, error) {
-		blockers, err := openSourceBlockerIDs(deps.Store, child.ID)
+		blockers, err := deps.sourceEntryBlockers(child.ID)
 		if err != nil {
 			return pendingSourceWorkflowLaunch{}, fmt.Errorf("instantiating %s %q on %s: %w", formulaLabel, formulaName, child.ID, err)
 		}
