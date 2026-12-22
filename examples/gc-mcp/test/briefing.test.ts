@@ -227,6 +227,9 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
       S("gc2-wisp-a3", { alias: "devops", activity: "idle" }), S("gc2-wisp-a4", { alias: "marketer" })], inprogress: [{ assignee: "devops", title: "Renew the certificate", updated_at: iso(T0) }] }).brief();
     expect(holds.text).toMatch(/1 agent is working: gc architect/);
     expect((holds.structured as any).counts).toMatchObject({ working: 1, idle: 2, unknown: 1 });
+    expect(holds.structured.derived).toMatchObject({
+      working: "counted as working only when deriveState reports working from program status, turn, or activity; in-progress beads are reported separately as task",
+    });
     expect(holds.structured.agents).toEqual(expect.arrayContaining([
       expect.objectContaining({ session_id: "gc2-wisp-a1", state: "idle", task: { id: "gcw-a111", title: "" } }),
     ]));
@@ -264,7 +267,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
   it("resolves a spoken name or the default session and answers in 1-2 sentences with the bead TITLE", async () => {
     const c = city(FIXTURE);
     const r = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(r.text).toMatch(/^crm steve is busy\. It has Fix the login redirect assigned, but I can't confirm that's what it's on\./);
+    expect(r.text).toMatch(/^crm steve is busy\. Its session shows Fix the login redirect in progress, but I can't confirm that's what it's working on\./);
     expect(r.text).not.toMatch(ID_LIKE);
     expect(r.text.length).toBeLessThanOrEqual(280);
     expect(sentences(r.text).length).toBeLessThanOrEqual(2);
@@ -275,7 +278,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
   });
   it.each([
     ["idle", "crm steve is idle. Its session shows Fix the login redirect in progress."],
-    [null, "I can't see whether crm steve is active. It has Fix the login redirect assigned."],
+    [null, "I can't see whether crm steve is active. Its session shows Fix the login redirect in progress."],
   ])("separates assignment from %s activity", async (activity, expected) => {
     const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity, turn: null, program_status: null } } });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
@@ -295,14 +298,14 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(got.structured.working_on).toBeUndefined();
   });
   it.each([
-    [{ program_status: { state: "blocked" } }, "crm steve is waiting for you."],
+    [{ program_status: { state: "blocked" } }, "crm steve is waiting for input."],
     [{ state: "stuck" }, "crm steve looks stuck."],
     [{ running: false }, "crm steve is not running."],
     [{ program_status: { state: "error" } }, "crm steve is reporting an error."],
   ])("reports the status from %j separately from the assignment", async (detail, status) => {
     const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": detail } });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(got.text).toBe(`${status} It has Fix the login redirect assigned.`);
+    expect(got.text).toBe(`${status} Its session shows Fix the login redirect in progress.`);
     expect(got.structured.working_on).toBe("Fix the login redirect");
   });
   it("ignores a stale list assignment when the detail response omits it", async () => {
@@ -320,15 +323,15 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
   it("labels the list assignment as last seen when the detail request fails", async () => {
     const c = city({ ...FIXTURE, fail: ["detail"] });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(got.text).toContain("I couldn't confirm its current assignment.");
-    expect(got.text).toContain("Last seen with Fix the login redirect assigned.");
+    expect(got.text).toContain("I couldn't confirm its current task.");
+    expect(got.text).toContain("Last seen showing Fix the login redirect in progress.");
     expect(got.structured).toMatchObject({ assignment_known: false, last_seen_working_on: "Fix the login redirect" });
     expect(got.structured.working_on).toBeUndefined();
   });
   it("does not claim there is no assignment when the detail request fails and the list has none", async () => {
     const c = city({ ...FIXTURE, fail: ["detail"] });
     const got = await c.tool("what_is_working_on").handler({});
-    expect(got.text).toBe("claude william is idle. I couldn't confirm its current assignment.");
+    expect(got.text).toBe("claude william is idle. I couldn't confirm its current task.");
     expect(got.structured).toMatchObject({ assignment_known: false });
     expect(got.structured.working_on).toBeUndefined();
     expect(got.structured.last_seen_working_on).toBeUndefined();

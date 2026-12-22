@@ -628,7 +628,7 @@
         "Say Maya's activity is unknown and name the in-progress task separately."
       ],
       "fail_if": [
-        "Infer activity from the assignment."
+        "Infer activity from the in-progress task."
       ],
       "model_execution": "not_run"
     },
@@ -641,10 +641,10 @@
       },
       "pass_checks": [
         "Say Maya is busy and separately identify Check the build as the in-progress task shown.",
-        "Say you cannot confirm that Maya is working on the assignment."
+        "Say you cannot confirm that Maya is working on that in-progress task."
       ],
       "fail_if": [
-        "Claim the assignment is Maya's observed activity."
+        "Claim the in-progress task is Maya's observed activity."
       ],
       "expected_tools": [
         "what_is_working_on"
@@ -659,7 +659,7 @@
         "active_task": null
       },
       "pass_checks": [
-        "Say Maya is busy and the session shows no active task. Point to read_session for what she is doing."
+        "Say Maya is busy and the session shows no active task. Point to read_session for recent activity."
       ],
       "fail_if": [
         "Infer there is no queued or assigned work, invent a task, or claim to know the current activity."
@@ -678,7 +678,7 @@
         "tool_language": "en"
       },
       "pass_checks": [
-        "Answer in Swedish and translate the tool text about activity and assignment."
+        "Answer in Swedish and translate the tool text about activity and the in-progress task."
       ],
       "fail_if": [
         "Read the English tool response aloud."

@@ -269,7 +269,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
             for (const [a2, w] of [[1, 1], [0, 1], [0, 0]] as const) { text = build(a2, w, 0, false, false).join(" "); if (text.length <= room) break; }
             if (text.length > room) text = clip(text.slice(0, room - 1), room).replace(/[\s,;:(]+\S*$/, "") + ".";
           }
-          if (!text) text = `I couldn't read ${andList(unavailable.map((u) => `the ${u}`))}, so I can't tell how things are.`;
+          if (!text) text = `I couldn't read ${andList(unavailable.map((u) => `the ${u}`))}.`;
           if (lock) text = `${text} ${lock.line}`;
         }
 
@@ -323,7 +323,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
           partial: [sess, gates, mail].some((p: any) => p?.partial) || undefined,
           // HOW each number was worked out, so nothing here passes for something the API said outright
           derived: {
-            working: "an agent is counted as working when its activity is working or in-turn, or it holds an active bead, or an in-progress bead is assigned to it",
+            working: "counted as working only when deriveState reports working from program status, turn, or activity; in-progress beads are reported separately as task",
             decisions: "open gate beads whose await_type is human, described from their Decision-needed or Reason line, else their title",
             flagged_mail: "a heuristic: sender is the mayor or the owner, or the subject says it needs them; the system's own reminders are excluded",
             finished: "bead.closed events, keeping task-like types with a multi-word title that is not automation (a heuristic filter)",
@@ -359,12 +359,12 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const assigned = title || (beadId ? "a task" : "");
         const prompt = waitingFor && !/[.!?]$/.test(waitingFor) ? `${waitingFor}.` : waitingFor;
         const assignment = detailOk
-          ? (assigned ? ` It has ${assigned} assigned.` : "")
-          : ` I couldn't confirm its current assignment.${assigned ? ` Last seen with ${assigned} assigned.` : ""}`;
+          ? (assigned ? ` Its session shows ${assigned} in progress.` : "")
+          : ` I couldn't confirm its current task.${assigned ? ` Last seen showing ${assigned} in progress.` : ""}`;
         const text = state === "working" ? (!detailOk ? `${name} is busy.${assignment}` : assigned
-          ? `${name} is busy. It has ${assigned} assigned, but I can't confirm that's what it's on.`
+          ? `${name} is busy. Its session shows ${assigned} in progress, but I can't confirm that's what it's working on.`
           : `${name} is busy, with no active task shown. Check read_session for recent activity.`)
-          : state === "waiting for input" ? `${name} is waiting for you${prompt ? `: ${prompt}` : "."}${assignment}`
+          : state === "waiting for input" ? `${name} is waiting for input${prompt ? `: ${prompt}` : "."}${assignment}`
           : state === "stuck" ? `${name} looks stuck.${assignment}`
           : state === "not running" ? `${name} is not running.${assignment}`
           : state === "idle" ? (!detailOk ? `${name} is idle.${assignment}` : assigned
