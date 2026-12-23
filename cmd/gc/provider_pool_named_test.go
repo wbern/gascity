@@ -115,3 +115,29 @@ func TestLegacyDrainFinalizeRotatesProviderPoolAtFreshCycle(t *testing.T) {
 		})
 	}
 }
+
+// Quota health is read once per build pass: every pooled resolution on one
+// agentBuildParams sees the same demoted set, even if the file changes mid-pass.
+func TestPoolBoundAgentReadsQuotaStateOncePerPass(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testProviderPoolCityConfig()
+	agent := &config.Agent{
+		Name:         "mayor",
+		ProviderPool: []string{"codex-crew", "claude-sonnet-polecat-kb", "gemini-helium-medium"},
+	}
+	cfg.Agents = []config.Agent{*agent}
+	writeQuotaState(t, dir, map[string]string{"codex": "demoted", "claude": "healthy", "gemini": "healthy"})
+	bp := baseAgentBuildParams("test-city", dir, cfg, runtime.NewFake(), time.Now().UTC(), nil, io.Discard)
+
+	if got := poolBoundAgent(bp, agent, session.Info{}).Provider; got != "claude-sonnet-polecat-kb" {
+		t.Fatalf("first resolution = %q, want claude-sonnet-polecat-kb", got)
+	}
+	writeQuotaState(t, dir, map[string]string{"codex": "healthy", "claude": "demoted", "gemini": "healthy"})
+	if got := poolBoundAgent(bp, agent, session.Info{}).Provider; got != "claude-sonnet-polecat-kb" {
+		t.Fatalf("second resolution in the same pass = %q, want the pass's first read (claude-sonnet-polecat-kb)", got)
+	}
+	fresh := baseAgentBuildParams("test-city", dir, cfg, runtime.NewFake(), time.Now().UTC(), nil, io.Discard)
+	if got := poolBoundAgent(fresh, agent, session.Info{}).Provider; got != "codex-crew" {
+		t.Fatalf("next pass = %q, want codex-crew from the updated file", got)
+	}
+}

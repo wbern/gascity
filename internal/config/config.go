@@ -5088,6 +5088,16 @@ func ValidateAgents(agents []Agent) error {
 				}
 				seenPool[name] = true
 			}
+			// start_command bypasses provider resolution entirely, so a
+			// pool would never be used.
+			if strings.TrimSpace(a.StartCommand) != "" {
+				return fmt.Errorf("agent %q: provider_pool cannot be combined with start_command", a.QualifiedName())
+			}
+			// Rotation selects among pool entries only. A provider outside
+			// the pool would apply to new seats once and never again.
+			if p := strings.TrimSpace(a.Provider); p != "" && !seenPool[p] {
+				return fmt.Errorf("agent %q: provider %q is not one of its provider_pool entries", a.QualifiedName(), p)
+			}
 		}
 	}
 

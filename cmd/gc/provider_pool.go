@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/session"
@@ -104,6 +105,10 @@ func providerQuotaEngine(providerName string, cfg *config.City) string {
 	}
 }
 
+// loadDemotedQuotaEnginesBestEffort fails open: an unreadable, malformed or
+// incompatible quota state file is logged and treated as no engine demoted,
+// so a broken monitor file never changes routing. Pools then rotate and start
+// as if every engine were healthy.
 func loadDemotedQuotaEnginesBestEffort(cityPath string, stderr io.Writer) map[string]bool {
 	demoted, err := readDemotedQuotaEngines(cityPath)
 	if err != nil {
@@ -254,11 +259,30 @@ func poolBoundAgent(bp *agentBuildParams, cfgAgent *config.Agent, info session.I
 	if cfgAgent == nil || len(cfgAgent.ProviderPool) == 0 {
 		return cfgAgent
 	}
-	selected := selectInitialPoolProvider(loadDemotedQuotaEnginesBestEffort(bp.cityPath, bp.stderr), bp.city, cfgAgent.ProviderPool, info.Provider)
+	selected := selectInitialPoolProvider(bp.demotedQuotaEngines(), bp.city, cfgAgent.ProviderPool, info.Provider)
 	if selected == "" || selected == cfgAgent.Provider {
 		return cfgAgent
 	}
 	cloned := *cfgAgent
 	cloned.Provider = selected
 	return &cloned
+}
+
+// quotaDemotedCache memoizes one build pass's quota-health read.
+type quotaDemotedCache struct {
+	once    sync.Once
+	demoted map[string]bool
+}
+
+// demotedQuotaEngines returns the pass's demoted quota engines, reading
+// .gc/quota/state.json at most once per agentBuildParams. Without a cache it
+// reads per call.
+func (bp *agentBuildParams) demotedQuotaEngines() map[string]bool {
+	if bp.quotaDemoted == nil {
+		return loadDemotedQuotaEnginesBestEffort(bp.cityPath, bp.stderr)
+	}
+	bp.quotaDemoted.once.Do(func() {
+		bp.quotaDemoted.demoted = loadDemotedQuotaEnginesBestEffort(bp.cityPath, bp.stderr)
+	})
+	return bp.quotaDemoted.demoted
 }

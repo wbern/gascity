@@ -27,6 +27,38 @@ func TestValidateAgents_ProviderPool(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects provider outside the pool", func(t *testing.T) {
+		err := ValidateAgents([]Agent{{
+			Name:         "mayor",
+			Provider:     "claude-x",
+			ProviderPool: []string{"codex-crew", "gemini-helium"},
+		}})
+		if err == nil || !strings.Contains(err.Error(), "not one of its provider_pool") {
+			t.Fatalf("err = %v, want provider-not-in-pool validation error", err)
+		}
+	})
+
+	t.Run("accepts provider inside the pool", func(t *testing.T) {
+		if err := ValidateAgents([]Agent{{
+			Name:         "mayor",
+			Provider:     "gemini-helium",
+			ProviderPool: []string{"codex-crew", "gemini-helium"},
+		}}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("rejects provider_pool with start_command", func(t *testing.T) {
+		err := ValidateAgents([]Agent{{
+			Name:         "mayor",
+			StartCommand: "my-agent --run",
+			ProviderPool: []string{"codex-crew", "gemini-helium"},
+		}})
+		if err == nil || !strings.Contains(err.Error(), "start_command") {
+			t.Fatalf("err = %v, want provider_pool + start_command validation error", err)
+		}
+	})
+
 	t.Run("rejects duplicate entry", func(t *testing.T) {
 		err := ValidateAgents([]Agent{{
 			Name:         "mayor",
