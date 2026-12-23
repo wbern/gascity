@@ -247,6 +247,135 @@ func TestMailSendDedupFallsBackWithoutCapability(t *testing.T) {
 	}
 }
 
+func TestMailSendThreadJoinsExistingThread(t *testing.T) {
+	store := beads.NewMemStore()
+	mp := newTestBeadMail(store)
+	recipients := map[string]bool{"human": true, "mayor": true}
+	first, err := mp.Send("devops", "human", "disk 80%", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	opts := mailSendOptions{threadMsgID: first.ID}
+	code := doMailSendWithOptions(mp, events.Discard, recipients, "devops", []string{"human", "disk 85%", "second"}, nil, opts, false, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("send = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if !strings.HasPrefix(stdout.String(), "Sent message ") || !strings.HasSuffix(strings.TrimSpace(stdout.String()), " to human") {
+		t.Fatalf("stdout = %q, want the standard receipt line", stdout.String())
+	}
+	thread, err := mp.Thread(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(thread) != 2 {
+		t.Fatalf("thread has %d messages, want 2", len(thread))
+	}
+}
+
+func TestMailSendThreadRefusesDifferentRecipientAndMissingID(t *testing.T) {
+	store := beads.NewMemStore()
+	mp := newTestBeadMail(store)
+	recipients := map[string]bool{"human": true, "mayor": true}
+	rec := events.NewFake()
+	first, err := mp.Send("devops", "human", "s", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, ref := range map[string]string{"different recipient": first.ID, "missing id": "nope-1"} {
+		to := "human"
+		if name == "different recipient" {
+			to = "mayor"
+		}
+		var stdout, stderr bytes.Buffer
+		code := doMailSendWithOptions(mp, rec, recipients, "devops", []string{to, "s2", "b2"}, nil, mailSendOptions{threadMsgID: ref}, false, &stdout, &stderr)
+		if code == 0 {
+			t.Fatalf("%s: send = 0, want refusal", name)
+		}
+		if stdout.Len() != 0 || !strings.Contains(stderr.String(), "gc mail send:") {
+			t.Fatalf("%s: stdout=%q stderr=%q", name, stdout.String(), stderr.String())
+		}
+	}
+	if len(rec.Events) != 0 {
+		t.Fatalf("recorded %d events for refused sends", len(rec.Events))
+	}
+	if inbox, _ := mp.Inbox("mayor"); len(inbox) != 0 {
+		t.Fatalf("mayor inbox has %d messages, want 0", len(inbox))
+	}
+	if thread, _ := mp.Thread(first.ID); len(thread) != 1 {
+		t.Fatalf("thread has %d messages, want 1", len(thread))
+	}
+}
+
+// providerWithoutThreads hides every optional capability of its embedded
+// provider, standing in for a backend that cannot continue a thread.
+type providerWithoutThreads struct{ mail.Provider }
+
+func TestMailSendThreadRefusesProviderWithoutCapability(t *testing.T) {
+	fake := mail.NewFake()
+	first, err := fake.Send("devops", "human", "s", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := doMailSendWithOptions(providerWithoutThreads{fake}, events.Discard, map[string]bool{"human": true}, "devops", []string{"human", "s2", "b2"}, nil, mailSendOptions{threadMsgID: first.ID}, false, &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("send = 0, want refusal")
+	}
+	if !strings.Contains(stderr.String(), "does not support --thread") {
+		t.Fatalf("stderr = %q, want capability refusal", stderr.String())
+	}
+	if got := len(fake.Messages()); got != 1 {
+		t.Fatalf("provider has %d messages, want 1 (no silent new thread)", got)
+	}
+}
+
+func TestMailSendThreadNudgesAndEmitsJSON(t *testing.T) {
+	store := beads.NewMemStore()
+	mp := newTestBeadMail(store)
+	recipients := map[string]bool{"human": true, "mayor": true}
+	first, err := mp.Send("devops", "mayor", "s", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nudged []string
+	nf := func(to, id string) (string, error) { nudged = append(nudged, to+":"+id); return "", nil }
+	var stdout, stderr bytes.Buffer
+	code := doMailSendWithOptions(mp, events.Discard, recipients, "devops", []string{"mayor", "s2", "b2"}, nf, mailSendOptions{threadMsgID: first.ID}, true, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("send = %d; stderr: %s", code, stderr.String())
+	}
+	if len(nudged) != 1 || !strings.HasPrefix(nudged[0], "mayor:") {
+		t.Fatalf("nudged = %v, want one nudge to mayor", nudged)
+	}
+	var got struct {
+		OK       bool `json:"ok"`
+		Notified bool `json:"notified"`
+		Messages []struct {
+			ThreadID string `json:"thread_id"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("stdout not JSON: %v\n%s", err, stdout.String())
+	}
+	if !got.OK || !got.Notified || len(got.Messages) != 1 || got.Messages[0].ThreadID != first.ThreadID {
+		t.Fatalf("payload = %+v, want ok, notified, thread %q", got, first.ThreadID)
+	}
+}
+
+func TestMailSendThreadFlagConflicts(t *testing.T) {
+	for _, flags := range [][]string{{"--thread", "x", "--dedup", "k"}, {"--thread", "x", "--all"}} {
+		cmd := newMailSendCmd(&bytes.Buffer{}, &bytes.Buffer{})
+		cmd.SetArgs(append([]string{"human", "body"}, flags...))
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "none of the others can be") {
+			t.Fatalf("flags %v: err = %v, want mutual exclusion", flags, err)
+		}
+	}
+}
+
 func TestMailSendMissingArgs(t *testing.T) {
 	store := beads.NewMemStore()
 	mp := newTestBeadMail(store)

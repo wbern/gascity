@@ -17,6 +17,10 @@ var ErrAlreadyArchived = errors.New("already archived")
 // ErrNotFound is returned when a message ID does not exist.
 var ErrNotFound = errors.New("message not found")
 
+// ErrThreadRecipientMismatch is returned by [ThreadSender.SendInThread] when
+// the referenced message is addressed to a different recipient than the send.
+var ErrThreadRecipientMismatch = errors.New("thread message is addressed to a different recipient")
+
 const (
 	// AutoHandoffLabel marks mail created by gc handoff --auto for provider
 	// context-cycle delivery.
@@ -115,6 +119,21 @@ type DedupSender interface {
 	// otherwise the newly created message, stamped with key under
 	// [DedupKeyMetadataKey].
 	SendDeduped(from, to, subject, body, key string) (msg Message, suppressed bool, err error)
+}
+
+// ThreadSender is an optional [Provider] capability: send a message that joins
+// an existing thread. Producers that emit recurring messages to one recipient
+// (watchdog alerts, status digests) use it to continue their own thread, which
+// [Provider.Reply] cannot do because a reply is always addressed to the
+// original sender. Providers that cannot continue a thread simply don't
+// implement the interface and callers must refuse rather than start a new one.
+type ThreadSender interface {
+	// SendInThread creates a message that inherits the thread of the message
+	// identified by threadMsgID. The referenced message must exist and be
+	// addressed to the same recipient as to; otherwise it returns an error
+	// and sends nothing ([ErrNotFound] when the message does not exist,
+	// [ErrThreadRecipientMismatch] when the recipients differ).
+	SendInThread(from, to, subject, body, threadMsgID string) (Message, error)
 }
 
 // Provider is the internal interface for mail backends and the canonical

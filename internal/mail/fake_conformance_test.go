@@ -1,6 +1,7 @@
 package mail_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -56,5 +57,34 @@ func TestFakeUsesSuppliedClockAndThreadIDs(t *testing.T) {
 	}
 	if first.ThreadID != threadIDs[0] || reply.ThreadID != threadIDs[0] || second.ThreadID != threadIDs[1] {
 		t.Errorf("ThreadID values = [%q %q %q], want [%q %q %q]", first.ThreadID, reply.ThreadID, second.ThreadID, threadIDs[0], threadIDs[0], threadIDs[1])
+	}
+}
+
+var _ mail.ThreadSender = (*mail.Fake)(nil)
+
+func TestFakeSendInThread(t *testing.T) {
+	f := mail.NewFake()
+	first, err := f.Send("devops", "human", "s", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.SendInThread("devops", "human", "s2", "b2", first.ID)
+	if err != nil {
+		t.Fatalf("SendInThread: %v", err)
+	}
+	if second.ThreadID != first.ThreadID || second.To != "human" {
+		t.Fatalf("second = %+v, first = %+v", second, first)
+	}
+	if thread, _ := f.Thread(first.ID); len(thread) != 2 {
+		t.Fatalf("thread has %d messages, want 2", len(thread))
+	}
+	if _, err := f.SendInThread("devops", "mayor", "s", "b", first.ID); !errors.Is(err, mail.ErrThreadRecipientMismatch) {
+		t.Fatalf("different recipient err = %v", err)
+	}
+	if _, err := f.SendInThread("devops", "human", "s", "b", "nope"); !errors.Is(err, mail.ErrNotFound) {
+		t.Fatalf("missing id err = %v", err)
+	}
+	if got := len(f.Messages()); got != 2 {
+		t.Fatalf("fake has %d messages, want 2 (refusals send nothing)", got)
 	}
 }
