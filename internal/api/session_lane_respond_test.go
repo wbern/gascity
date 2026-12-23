@@ -562,7 +562,7 @@ func TestRespondUnderLaneAnswersFromTheOutcome(t *testing.T) {
 		{"succeeded", opjournal.ArmSucceeded, "", http.StatusAccepted, ""},
 		{"stale", opjournal.ArmSkipped, opjournal.ReasonStale, http.StatusConflict, "no_pending"},
 		{"unsupported", opjournal.ArmFailed, opjournal.ReasonUnsupported, http.StatusNotImplemented, ""},
-		{"refused action", opjournal.ArmFailed, opjournal.ReasonRefusedAction, http.StatusConflict, "invalid_interaction"},
+		{"refused action", opjournal.ArmFailed, opjournal.ReasonRefusedAction, http.StatusConflict, "action_unavailable"},
 		{"ambiguous", opjournal.ArmFailed, opjournal.ReasonAmbiguousDelivery, http.StatusConflict, opAlreadyFailedCode},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -596,7 +596,7 @@ func TestRespondUnderLaneSameProcessRetryReadsTheOpAgain(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"refused", opjournal.Outcome{Arm: opjournal.ArmFailed, Reason: opjournal.ReasonRefusedAction}, http.StatusConflict, "invalid_interaction"},
+		{"refused", opjournal.Outcome{Arm: opjournal.ArmFailed, Reason: opjournal.ReasonRefusedAction}, http.StatusConflict, "action_unavailable"},
 		{"succeeded", opjournal.Outcome{Arm: opjournal.ArmSucceeded}, http.StatusAccepted, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -662,8 +662,8 @@ func TestRespondUnderLaneReusedKeyForAnotherRequestIsMismatch(t *testing.T) {
 	t.Run("the key's row, after a refusal in the same process", func(t *testing.T) {
 		e, _, info := laneRespondEnv(t, outcome(opjournal.ArmFailed, opjournal.ReasonRefusedAction))
 		first := e.post(t, "/session/"+info.ID+"/respond", "r-1", respondBody("approve"))
-		if first.Code != http.StatusConflict || !strings.Contains(first.Body.String(), "invalid_interaction") {
-			t.Fatalf("first: %d %s, want 409 invalid_interaction", first.Code, first.Body.String())
+		if first.Code != http.StatusConflict || !strings.Contains(first.Body.String(), "action_unavailable") {
+			t.Fatalf("first: %d %s, want 409 action_unavailable", first.Code, first.Body.String())
 		}
 		wantMismatch(t, e, info, "r-1", respondBody("deny"))
 	})

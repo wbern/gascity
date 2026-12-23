@@ -38,6 +38,78 @@ func TestSessionLogAdapterTailMetaForProviderUsesCodexSchema(t *testing.T) {
 	}
 }
 
+// TestSessionLogAdapterTailMetaForProviderReadsAntigravityTurns: an
+// Antigravity session's activity comes from its trajectory's turns, so one
+// whose last turn ended reads idle however often its TUI repaints (gcw-x0quw).
+func TestSessionLogAdapterTailMetaForProviderReadsAntigravityTurns(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a1466429", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir antigravity transcript dir: %v", err)
+	}
+	writeLines(t, path,
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-09T10:20:00Z"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-09T10:25:50Z"}`,
+	)
+
+	meta, err := (SessionLogAdapter{SearchPaths: []string{root}}).TailMetaForProvider("antigravity", path)
+	if err != nil {
+		t.Fatalf("TailMetaForProvider(antigravity): %v", err)
+	}
+	if meta == nil {
+		t.Fatal("TailMetaForProvider(antigravity) = nil, want the trajectory's activity")
+	}
+	if got, want := meta.Activity, "idle"; got != want {
+		t.Fatalf("Activity = %q, want %q", got, want)
+	}
+}
+
+// TestSessionLogAdapterTailActivityForProviderReadsAntigravityTurns: the
+// lifecycle's activity probe reads Antigravity the way TailMetaForProvider
+// does: idle after a recorded end, unknown (never in-turn) while a turn is
+// open, so a turn left open by a killed agent never reads busy.
+func TestSessionLogAdapterTailActivityForProviderReadsAntigravityTurns(t *testing.T) {
+	cases := []struct {
+		name  string
+		lines []string
+		want  TailActivity
+	}{
+		{
+			name: "ended",
+			lines: []string{
+				`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-09T10:20:00Z"}`,
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-09T10:25:50Z"}`,
+			},
+			want: TailActivityIdle,
+		},
+		{
+			name: "open",
+			lines: []string{
+				`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-09T10:20:00Z"}`,
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-09T10:20:05Z","tool_calls":[{"name":"run_command"}]}`,
+			},
+			want: TailActivityUnknown,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "a1466429", ".system_generated", "logs", "transcript.jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatalf("mkdir antigravity transcript dir: %v", err)
+			}
+			writeLines(t, path, tc.lines...)
+			got, err := (SessionLogAdapter{SearchPaths: []string{root}}).TailActivityForProvider("antigravity", path)
+			if err != nil {
+				t.Fatalf("TailActivityForProvider(antigravity): %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("activity = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSessionLogAdapterLoadHistoryClaude(t *testing.T) {
 	t.Parallel()
 

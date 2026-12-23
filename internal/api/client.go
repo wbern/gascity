@@ -925,10 +925,28 @@ func (c *Client) ListSessions(opts ListSessionsOpts) (CachedRead[SessionList], e
 // the last-output preview; peekLines selects the preview line count (0 means
 // "use the server default").
 func (c *Client) GetSession(id string, peek bool, peekLines int) (CachedRead[SessionView], error) {
+	return c.getSession(id, false, false, peek, peekLines)
+}
+
+// GetSessionLive fetches one session bypassing the supervisor's in-memory bead
+// cache via GET /v0/city/{cityName}/session/{id}?live=true. When exactID is
+// true, it also passes exact_id=true so {id} resolves as a single point read
+// without name/alias fallback scans.
+func (c *Client) GetSessionLive(id string, exactID, peek bool, peekLines int) (CachedRead[SessionView], error) {
+	return c.getSession(id, exactID, true, peek, peekLines)
+}
+
+func (c *Client) getSession(id string, exactID, live, peek bool, peekLines int) (CachedRead[SessionView], error) {
 	if err := c.requireCityScope(); err != nil {
 		return CachedRead[SessionView]{}, err
 	}
 	params := &genclient.GetV0CityByCityNameSessionByIdParams{}
+	if exactID {
+		params.ExactId = &exactID
+	}
+	if live {
+		params.Live = &live
+	}
 	if peek {
 		params.Peek = &peek
 	}

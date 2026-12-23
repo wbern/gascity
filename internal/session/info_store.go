@@ -93,7 +93,18 @@ func (s *Store) Get(id string) (Info, error) {
 // present-but-non-session bead, and the wrapped store not-found error (NOT
 // ErrSessionNotFound) for an absent id.
 func (s *Store) GetPersistedResponse(id string) (Info, PersistedResponse, error) {
-	b, err := s.validatedBead(id)
+	return s.persistedResponseFrom(id, s.validatedBead)
+}
+
+// GetPersistedResponseLive is GetPersistedResponse bypassing any CachingStore
+// layer via beads.LiveFor so callers can observe out-of-band store mutations
+// immediately.
+func (s *Store) GetPersistedResponseLive(id string) (Info, PersistedResponse, error) {
+	return s.persistedResponseFrom(id, s.validatedBeadLive)
+}
+
+func (s *Store) persistedResponseFrom(id string, load func(string) (beads.Bead, error)) (Info, PersistedResponse, error) {
+	b, err := load(id)
 	if err != nil {
 		return Info{}, PersistedResponse{}, err
 	}
@@ -108,6 +119,18 @@ func (s *Store) GetPersistedResponse(id string) (Info, PersistedResponse, error)
 // bead"). Note the split: absence yields the wrapped store error, NOT
 // ErrSessionNotFound — that sentinel is reserved for a present non-session bead.
 func (s *Store) validatedBead(id string) (beads.Bead, error) {
+	return s.validatedBeadWith(id, func(target string) (beads.Bead, error) {
+		return s.store.Get(target)
+	})
+}
+
+func (s *Store) validatedBeadLive(id string) (beads.Bead, error) {
+	return s.validatedBeadWith(id, func(target string) (beads.Bead, error) {
+		return beads.LiveFor(s.store).Get(target)
+	})
+}
+
+func (s *Store) validatedBeadWith(id string, get func(string) (beads.Bead, error)) (beads.Bead, error) {
 	// Absent-store short-circuit, mirroring ListAll's listAllBeads guard (a nil
 	// door or a zero handle): an absent backing store cannot produce the bead, so treat it as absence — the wrapped store not-found error, matching
 	// the absent-id path below and NOT the ErrSessionNotFound sentinel (reserved
@@ -116,7 +139,7 @@ func (s *Store) validatedBead(id string) (beads.Bead, error) {
 	if s == nil || s.store == (beads.SessionStore{}) {
 		return beads.Bead{}, fmt.Errorf("loading session %q: %w", id, beads.ErrNotFound)
 	}
-	b, err := s.store.Get(id)
+	b, err := get(id)
 	if err != nil {
 		return beads.Bead{}, fmt.Errorf("loading session %q: %w", id, err)
 	}

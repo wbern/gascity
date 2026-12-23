@@ -6912,9 +6912,11 @@ func TestHandleSessionRespondMismatchedRequest(t *testing.T) {
 
 // TestHandleSessionRespondRuntimeRefusals pins the statuses /respond answers
 // for the refusals the runtime names (OJ-16): a prompt that cleared between
-// the session's pending check and the runtime's own pre-verify, and an action
-// the prompt does not offer, are 409 invalid_interaction; a pane the runtime
-// could not read is 503 runtime_unavailable. Each sent nothing.
+// the session's pending check and the runtime's own pre-verify, is 409
+// invalid_interaction; an action the prompt does not offer, or one unknown
+// to it, is 409 action_unavailable, its detail the runtime's refusal naming
+// what the prompt takes; a pane the runtime could not read is 503
+// runtime_unavailable. Each sent nothing.
 func TestHandleSessionRespondRuntimeRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -6923,7 +6925,8 @@ func TestHandleSessionRespondRuntimeRefusals(t *testing.T) {
 		code   string
 	}{
 		{"prompt cleared", fmt.Errorf("approval req-1 is gone: %w", runtime.ErrInteractionGone), http.StatusConflict, "invalid_interaction"},
-		{"unknown action", fmt.Errorf("%w: unknown action %q", runtime.ErrInteractionResponseInvalid, "answer"), http.StatusConflict, "invalid_interaction"},
+		{"unknown action", fmt.Errorf("%w: unknown action %q", runtime.ErrInteractionResponseInvalid, "answer"), http.StatusConflict, "action_unavailable"},
+		{"action not offered", fmt.Errorf("%w: 0 menu options match action %q (menu: 1. Yes | 2. No)", runtime.ErrInteractionActionUnavailable, "approve_always"), http.StatusConflict, "action_unavailable"},
 		{"pane unreadable", fmt.Errorf("pre-verify capture failed: %w: %w", runtime.ErrRuntimeUnavailable, errors.New("server busy")), http.StatusServiceUnavailable, "runtime_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -6938,11 +6941,83 @@ func TestHandleSessionRespondRuntimeRefusals(t *testing.T) {
 			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
 				t.Fatalf("respond = %d %s, want %d %s", rec.Code, rec.Body.String(), tc.status, tc.code)
 			}
+			if tc.code == "action_unavailable" && strings.Contains(rec.Body.String(), "invalid_interaction") {
+				t.Fatalf("respond = %s, want action_unavailable alone: the request id matched", rec.Body.String())
+			}
 			if got := fs.sp.Responses[info.SessionName]; len(got) != 0 {
 				t.Fatalf("runtime answers %+v, want none", got)
 			}
 		})
 	}
+}
+
+// TestHandleSessionRespondDismissesAQuestion pins /respond for a pending
+// question (gcw-el7gy): action dismiss naming the question's request_id
+// reaches the runtime and answers 202; an action the question does not take
+// is 409 action_unavailable whose detail names the actions and options it
+// does take; and a request_id naming another prompt is still 409
+// invalid_interaction, nothing sent.
+func TestHandleSessionRespondDismissesAQuestion(t *testing.T) {
+	question := &runtime.PendingInteraction{
+		RequestID: "tmux-question-0123456789abcdef",
+		Kind:      "question",
+		Prompt:    "How do you want to proceed?",
+		Options:   []string{"Raise limit to 64 (Recommended)", "Waive code review", "Wait for pipeline fix"},
+	}
+	setup := func(t *testing.T) (*fakeState, http.Handler, session.Info) {
+		t.Helper()
+		fs := newSessionFakeState(t)
+		srv := New(fs)
+		h := newTestCityHandlerWith(t, fs, srv)
+		info := createTestSession(t, fs.cityBeadStore, fs.sp, "Asking")
+		fs.sp.SetPendingInteraction(info.SessionName, question)
+		return fs, h, info
+	}
+
+	t.Run("dismiss", func(t *testing.T) {
+		fs, h, info := setup(t)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newPostRequest(cityURL(fs, "/session/")+info.ID+"/respond", strings.NewReader(`{"request_id":"`+question.RequestID+`","action":"dismiss"}`)))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("respond dismiss = %d %s, want 202", rec.Code, rec.Body.String())
+		}
+		got := fs.sp.Responses[info.SessionName]
+		if len(got) != 1 || got[0].Action != "dismiss" || got[0].RequestID != question.RequestID {
+			t.Fatalf("runtime answers %+v, want one dismiss of %s", got, question.RequestID)
+		}
+	})
+
+	t.Run("an action the question does not take", func(t *testing.T) {
+		fs, h, info := setup(t)
+		fs.sp.RespondErrors[info.SessionName] = fmt.Errorf("session %q: %w: a question dialog (%s) takes action %q naming one of its options [%s] or %q to cancel it, not %q",
+			info.SessionName, runtime.ErrInteractionActionUnavailable, question.Prompt, "select", strings.Join(question.Options, " | "), "dismiss", "waive")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newPostRequest(cityURL(fs, "/session/")+info.ID+"/respond", strings.NewReader(`{"request_id":"`+question.RequestID+`","action":"waive"}`)))
+		body := rec.Body.String()
+		if rec.Code != http.StatusConflict || !strings.Contains(body, "action_unavailable") || strings.Contains(body, "invalid_interaction") {
+			t.Fatalf("respond waive = %d %s, want 409 action_unavailable", rec.Code, body)
+		}
+		for _, want := range []string{"select", "dismiss", "Waive code review"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("respond waive detail %s does not name %q", body, want)
+			}
+		}
+		if got := fs.sp.Responses[info.SessionName]; len(got) != 0 {
+			t.Fatalf("runtime answers %+v, want none", got)
+		}
+	})
+
+	t.Run("another request", func(t *testing.T) {
+		fs, h, info := setup(t)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newPostRequest(cityURL(fs, "/session/")+info.ID+"/respond", strings.NewReader(`{"request_id":"tmux-question-ffffffffffffffff","action":"dismiss"}`)))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "invalid_interaction") {
+			t.Fatalf("respond dismiss of another request = %d %s, want 409 invalid_interaction", rec.Code, rec.Body.String())
+		}
+		if got := fs.sp.Responses[info.SessionName]; len(got) != 0 {
+			t.Fatalf("runtime answers %+v, want none", got)
+		}
+	})
 }
 
 func TestHandleSessionStreamSSEHeaders(t *testing.T) {
@@ -9085,5 +9160,79 @@ func TestHandleSessionListActiveBeadSkipsSuspendedRig(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("session %s not listed in %+v", info.ID, resp.Items)
+	}
+}
+
+// TestHandleSessionGetAntigravityActivityNeedsTheKeyedTranscript: an
+// Antigravity session's activity is its own conversation's turn state, so it
+// reads idle from the keyed trajectory log, and unknown when only work-dir
+// discovery (a provisional gc-N key) found a conversation, which may be
+// another session's (gcw-x0quw).
+func TestHandleSessionGetAntigravityActivityNeedsTheKeyedTranscript(t *testing.T) {
+	ended := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-09T10:20:00Z"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-09T10:25:50Z","content":"done"}`,
+	}
+	writeTrajectory := func(t *testing.T, brain, conversation string) {
+		t.Helper()
+		dir := filepath.Join(brain, conversation, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(strings.Join(ended, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name         string
+		sessionKey   string
+		conversation string // the conversation the trajectory is written under
+		history      bool   // index the conversation under the session's work dir
+		want         string
+	}{
+		{name: "keyed", sessionKey: "0f0f0f0f-0000-4000-8000-00000000a9a0", conversation: "0f0f0f0f-0000-4000-8000-00000000a9a0", want: "idle"},
+		{name: "work-dir fallback", sessionKey: "gc-17", conversation: "0f0f0f0f-0000-4000-8000-00000000a9a1", history: true, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Antigravity discovery also searches the home directory's roots.
+			t.Setenv("HOME", t.TempDir())
+			fs := newSessionFakeState(t)
+			root := t.TempDir()
+			brain := filepath.Join(root, "brain")
+			srv := New(fs)
+			h := newTestCityHandlerWith(t, fs, srv)
+			srv.sessionLogSearchPaths = []string{brain}
+
+			mgr := session.NewManagerWithOptions(beadstest.Sessions(fs.cityBeadStore), fs.sp, session.WithCityPath(fs.cityPath))
+			workDir := t.TempDir()
+			info, err := mgr.CreateSession(context.Background(), session.CreateOptions{Template: "myrig/worker", Title: "Agy Activity", Command: "agy", WorkDir: workDir, Provider: "antigravity", Hints: runtime.Config{}, ExtraMeta: map[string]string{"session_origin": "manual", "provider_kind": "antigravity"}})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if err := fs.cityBeadStore.SetMetadata(info.ID, "session_key", tc.sessionKey); err != nil {
+				t.Fatalf("SetMetadata: %v", err)
+			}
+			writeTrajectory(t, brain, tc.conversation)
+			if tc.history {
+				line := fmt.Sprintf(`{"workspace":%q,"conversationId":%q,"timestamp":1797770000000}`, workDir, tc.conversation)
+				if err := os.WriteFile(filepath.Join(root, "history.jsonl"), []byte(line+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", cityURL(fs, "/session/")+info.ID, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("got status %d; body: %s", w.Code, w.Body.String())
+			}
+			var resp sessionResponse
+			if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if resp.Activity != tc.want {
+				t.Fatalf("Activity = %q, want %q", resp.Activity, tc.want)
+			}
+		})
 	}
 }

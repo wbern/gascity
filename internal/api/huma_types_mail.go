@@ -63,7 +63,33 @@ type MailSendInput struct {
 		To      string `json:"to" doc:"Recipient name." minLength:"1"`
 		Subject string `json:"subject" doc:"Message subject." minLength:"1"`
 		Body    string `json:"body,omitempty" doc:"Message body."`
+		Notify  bool   `json:"notify,omitempty" doc:"Ask Gas City for a recipient turn about this message, as gc mail send --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient."`
+		Dedup   string `json:"dedup,omitempty" doc:"Key for repeating alerts, as gc mail send --dedup: the send is skipped while an earlier message with this key is still unarchived in the recipient's mailbox. A skipped send stores nothing, emits no event and notifies no one; the response is the earlier message with suppressed true."`
 	}
+}
+
+// MailSendResult is the response body for POST /v0/city/{cityName}/mail:
+// the message (the earlier one when dedup suppressed the send) and what its
+// notify did.
+type MailSendResult struct {
+	mail.Message
+	Suppressed bool `json:"suppressed,omitempty" doc:"True when dedup skipped the send because an earlier message with the key is still unarchived; the message is that earlier one, and nothing was sent or notified."`
+	MailNotifyResult
+}
+
+// MailReplyResult is the response body for POST
+// /v0/city/{cityName}/mail/{id}/reply: the reply and what its notify did.
+type MailReplyResult struct {
+	mail.Message
+	MailNotifyResult
+}
+
+// MailNotifyResult is what a mail request's notify did. A notify that fails
+// does not fail the request, since the message is already stored.
+type MailNotifyResult struct {
+	Notified    bool     `json:"notified,omitempty" doc:"True when notify was requested and the recipient's notice was delivered, queued or proposed."`
+	NotifyOpIDs []string `json:"notify_op_ids,omitempty" doc:"Ids of the ops recording the notice, when the operation journal recorded it."`
+	NotifyError string   `json:"notify_error,omitempty" doc:"Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent."`
 }
 
 // MailReadInput is the Huma input for POST /v0/city/{cityName}/mail/{id}/read.
@@ -97,6 +123,7 @@ type MailReplyInput struct {
 		From    string `json:"from,omitempty" doc:"Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from)."`
 		Subject string `json:"subject,omitempty" doc:"Reply subject."`
 		Body    string `json:"body,omitempty" doc:"Reply body."`
+		Notify  bool   `json:"notify,omitempty" doc:"Ask Gas City for a recipient turn about this message, as gc mail reply --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient."`
 	}
 }
 

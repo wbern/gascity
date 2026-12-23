@@ -2266,7 +2266,7 @@ func structuredCodexFixtureFilename(localTimestamp, sessionKey string) string {
 	return "rollout-" + localTimestamp + "-" + sessionKey + ".jsonl"
 }
 
-func writeStructuredGeminiGrepFixture(t *testing.T, root, workDir, _ string) {
+func writeStructuredGeminiGrepFixture(t *testing.T, root, workDir, sessionKey string) {
 	t.Helper()
 	projectDir := filepath.Join(root, "gemini-project")
 	chatsDir := filepath.Join(projectDir, "chats")
@@ -2282,6 +2282,9 @@ func writeStructuredGeminiGrepFixture(t *testing.T, root, workDir, _ string) {
     {"id":"gemini-1","timestamp":"2026-06-01T00:00:00Z","type":"gemini","content":"searching","toolCalls":[{"id":"call-gemini-grep","name":"grep_search","args":{"pattern":"needle"},"result":[{"functionResponse":{"id":"call-gemini-grep","response":{"output":"main.go:7:needle\nREADME.md:1:needle\n"}}}]}]}
   ]
 }`
+	// The chat records the provider's own session id, which a real Gemini
+	// session's bead carries as its session_key.
+	body = strings.Replace(body, `"sessionId": "gemini-structured"`, fmt.Sprintf(`"sessionId": %q`, sessionKey), 1)
 	if err := os.WriteFile(filepath.Join(chatsDir, "session-structured.json"), []byte(body), 0o644); err != nil {
 		t.Fatalf("write gemini fixture: %v", err)
 	}
@@ -2306,7 +2309,7 @@ func writeStructuredGeminiErrorFixture(t *testing.T, root, workDir, _ string) {
 	}
 }
 
-func writeStructuredGeminiWriteFixture(t *testing.T, root, workDir, _ string) {
+func writeStructuredGeminiWriteFixture(t *testing.T, root, workDir, sessionKey string) {
 	t.Helper()
 	projectDir := filepath.Join(root, "gemini-project")
 	chatsDir := filepath.Join(projectDir, "chats")
@@ -2322,12 +2325,15 @@ func writeStructuredGeminiWriteFixture(t *testing.T, root, workDir, _ string) {
     {"id":"gemini-1","timestamp":"2026-06-01T00:00:00Z","type":"gemini","content":"writing","toolCalls":[{"id":"call-gemini-write","name":"write_file","args":{"file_path":"notes.txt","content":"hello gemini"},"result":[{"functionResponse":{"id":"call-gemini-write","response":{"output":"Successfully created and wrote to new file: notes.txt"}}}],"resultDisplay":{"fileDiff":"Index: notes.txt\n===================================================================\n--- notes.txt\tOriginal\n+++ notes.txt\tWritten\n@@ -0,0 +1 @@\n+hello gemini","filePath":"notes.txt","originalContent":"","newContent":"hello gemini"}}]}
   ]
 }`
+	// The chat records the provider's own session id, which a real Gemini
+	// session's bead carries as its session_key.
+	body = strings.Replace(body, `"sessionId": "gemini-structured"`, fmt.Sprintf(`"sessionId": %q`, sessionKey), 1)
 	if err := os.WriteFile(filepath.Join(chatsDir, "session-structured.json"), []byte(body), 0o644); err != nil {
 		t.Fatalf("write gemini fixture: %v", err)
 	}
 }
 
-func writeStructuredGeminiWriteContentPairFixture(t *testing.T, root, workDir, _ string) {
+func writeStructuredGeminiWriteContentPairFixture(t *testing.T, root, workDir, sessionKey string) {
 	t.Helper()
 	projectDir := filepath.Join(root, "gemini-project")
 	chatsDir := filepath.Join(projectDir, "chats")
@@ -2343,6 +2349,9 @@ func writeStructuredGeminiWriteContentPairFixture(t *testing.T, root, workDir, _
     {"id":"gemini-1","timestamp":"2026-06-01T00:00:00Z","type":"gemini","content":"writing","toolCalls":[{"id":"call-gemini-write","name":"write_file","args":{"file_path":"notes.txt","content":"hello gemini"},"result":[{"functionResponse":{"id":"call-gemini-write","response":{"output":"Successfully created and wrote to new file: notes.txt"}}}],"resultDisplay":{"filePath":"notes.txt","originalContent":"old text","newContent":"hello gemini"}}]}
   ]
 }`
+	// The chat records the provider's own session id, which a real Gemini
+	// session's bead carries as its session_key.
+	body = strings.Replace(body, `"sessionId": "gemini-structured"`, fmt.Sprintf(`"sessionId": %q`, sessionKey), 1)
 	if err := os.WriteFile(filepath.Join(chatsDir, "session-structured.json"), []byte(body), 0o644); err != nil {
 		t.Fatalf("write gemini fixture: %v", err)
 	}
@@ -2382,7 +2391,7 @@ func writeStructuredKimiEditPatchFixture(t *testing.T, root, workDir, sessionKey
 	}
 }
 
-func writeStructuredOpenCodeEditFixture(t *testing.T, root, workDir, _ string) {
+func writeStructuredOpenCodeEditFixture(t *testing.T, root, workDir, sessionKey string) {
 	t.Helper()
 	body := fmt.Sprintf(`{
   "info": {"id":"opencode-structured","directory":%q},
@@ -2390,10 +2399,12 @@ func writeStructuredOpenCodeEditFixture(t *testing.T, root, workDir, _ string) {
     {"info":{"id":"opencode-1","sessionID":"opencode-structured","role":"assistant","time":{"created":1780272000000}},"parts":[{"id":"part-tool","type":"tool","callID":"call-opencode-edit","tool":"Edit","state":{"status":"completed","input":{"filePath":"README.md","oldString":"old","newString":"new"},"output":"Edited README.md"}}]}
   ]
 }`, workDir)
-	writeStructuredOpenCodeExport(t, filepath.Join(root, "opencode", "session-structured.json"), body)
+	// The mirror is named by the provider's session id, the bead's session_key,
+	// directly under a search root, as gc's OpenCode mirror writes it.
+	writeStructuredOpenCodeExport(t, filepath.Join(root, sessionKey+".json"), body)
 }
 
-func writeStructuredOpenCodeEditPatchResultFixture(t *testing.T, root, workDir, _ string) {
+func writeStructuredOpenCodeEditPatchResultFixture(t *testing.T, root, workDir, sessionKey string) {
 	t.Helper()
 	body := fmt.Sprintf(`{
   "info": {"id":"opencode-structured","directory":%q},
@@ -2401,7 +2412,9 @@ func writeStructuredOpenCodeEditPatchResultFixture(t *testing.T, root, workDir, 
     {"info":{"id":"opencode-1","sessionID":"opencode-structured","role":"assistant","time":{"created":1780272000000}},"parts":[{"id":"part-tool","type":"tool","callID":"call-opencode-edit","tool":"Edit","state":{"status":"completed","input":{"filePath":"README.md","oldString":"old","newString":"new"},"output":{"output":"Edited README.md","filePath":"README.md","patch":"--- README.md\n+++ README.md\n@@\n-old\n+new"}}}]}
   ]
 }`, workDir)
-	writeStructuredOpenCodeExport(t, filepath.Join(root, "opencode", "session-structured.json"), body)
+	// The mirror is named by the provider's session id, the bead's session_key,
+	// directly under a search root, as gc's OpenCode mirror writes it.
+	writeStructuredOpenCodeExport(t, filepath.Join(root, sessionKey+".json"), body)
 }
 
 func writeStructuredMimoCodeBashFixture(t *testing.T, root, workDir, _ string) {

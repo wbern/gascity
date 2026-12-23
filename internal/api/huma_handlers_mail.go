@@ -385,7 +385,7 @@ func (s *Server) humaHandleMailGet(ctx context.Context, input *MailGetInput) (*I
 // humaHandleMailSend is the Huma-typed handler for POST /v0/mail.
 // Body validation (To and Subject required, minLength:"1") is enforced by
 // the framework from MailSendInput's struct tags.
-func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (*IndexOutput[mail.Message], error) {
+func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (*IndexOutput[MailSendResult], error) {
 	index := s.latestIndex()
 	if err := s.refuseUnconfiguredMailSender(ctx, input.Body.From); err != nil {
 		return nil, err
@@ -404,25 +404,34 @@ func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (
 	}
 
 	// Idempotency: send at most once per Idempotency-Key. On replay the closure
-	// is skipped entirely, so no duplicate Send, telemetry op, or MailSent event
-	// fires, and the index cached with the message is returned, not the current
-	// head. The helper guarantees the reservation is released on a send error.
+	// is skipped entirely, so no duplicate Send, notify, telemetry op, or
+	// MailSent event fires, and the result cached with the message is
+	// returned, not the current head. The helper guarantees the reservation
+	// is released on a send error. A dedup suppression is a success: its
+	// result, the earlier message, is cached like a send's.
 	res, err := withIndexedIdempotency(s.idem, "/v0/mail", input.IdempotencyKey, input.Body, index,
-		func() (mail.Message, error) {
-			sent, sendErr := mp.Send(input.Body.From, resolved, input.Body.Subject, input.Body.Body)
+		func() (MailSendResult, error) {
+			sent, suppressed, sendErr := sendMailDeduped(mp, input.Body.From, resolved, input.Body.Subject, input.Body.Body, input.Body.Dedup)
 			telemetry.RecordMailOp(ctx, "send", sendErr)
 			if sendErr != nil {
-				return mail.Message{}, apierr.Internal.Msg(sendErr.Error())
+				return MailSendResult{}, apierr.Internal.Msg(sendErr.Error())
 			}
 			sent.Rig = input.Body.Rig
+			if suppressed {
+				// Nothing was created: no mail.sent event and no notice, as
+				// the CLI's --dedup: the earlier message already told the
+				// recipient.
+				return MailSendResult{Message: sent, Suppressed: true}, nil
+			}
 			s.recordMailEvent(events.MailSent, sent.From, sent.ID, input.Body.Rig, &sent)
-			return sent, nil
+			notified := s.notifyMail(ctx, input.Body.Notify, sent.To, sent.From, sent.ID)
+			return MailSendResult{Message: sent, MailNotifyResult: notified.result()}, nil
 		})
 	if err != nil {
 		return nil, err
 	}
 
-	return &IndexOutput[mail.Message]{
+	return &IndexOutput[MailSendResult]{
 		Index: res.Index,
 		Body:  res.Body,
 	}, nil
@@ -653,7 +662,7 @@ func (s *Server) humaHandleMailArchive(ctx context.Context, input *MailArchiveIn
 }
 
 // humaHandleMailReply is the Huma-typed handler for POST /v0/mail/{id}/reply.
-func (s *Server) humaHandleMailReply(ctx context.Context, input *MailReplyInput) (*IndexOutput[mail.Message], error) {
+func (s *Server) humaHandleMailReply(ctx context.Context, input *MailReplyInput) (*IndexOutput[MailReplyResult], error) {
 	index := s.latestIndex()
 	id := input.ID
 	rig := input.Rig
@@ -668,31 +677,33 @@ func (s *Server) humaHandleMailReply(ctx context.Context, input *MailReplyInput)
 	// "/reply:" boundary and aliasing another (id, key) pair's scope. The
 	// provider lookup stays INSIDE the closure so a replay still succeeds
 	// after the original message was archived (the closure is skipped). A
-	// replay returns the index cached with the reply, not the current head.
+	// replay returns the index cached with the reply, not the current head,
+	// and does not notify again.
 	res, err := withIndexedIdempotency(s.idem, "/v0/mail/"+url.PathEscape(id)+"/reply", input.IdempotencyKey, input.Body, index,
-		func() (mail.Message, error) {
+		func() (MailReplyResult, error) {
 			mp, resolvedRig, mpErr := s.findMailProviderForMessage(id, rig)
 			if mpErr != nil {
-				return mail.Message{}, apierr.Internal.Msg(mpErr.Error())
+				return MailReplyResult{}, apierr.Internal.Msg(mpErr.Error())
 			}
 			if mp == nil {
-				return mail.Message{}, apierr.MailNotFound.Msg("message " + id + " not found")
+				return MailReplyResult{}, apierr.MailNotFound.Msg("message " + id + " not found")
 			}
 
 			sent, replyErr := mp.Reply(id, input.Body.From, input.Body.Subject, input.Body.Body)
 			telemetry.RecordMailOp(ctx, "reply", replyErr)
 			if replyErr != nil {
-				return mail.Message{}, apierr.Internal.Msg(replyErr.Error())
+				return MailReplyResult{}, apierr.Internal.Msg(replyErr.Error())
 			}
 			sent.Rig = resolvedRig
 			s.recordMailEvent(events.MailReplied, sent.From, sent.ID, resolvedRig, &sent)
-			return sent, nil
+			notified := s.notifyMail(ctx, input.Body.Notify, sent.To, sent.From, sent.ID)
+			return MailReplyResult{Message: sent, MailNotifyResult: notified.result()}, nil
 		})
 	if err != nil {
 		return nil, err
 	}
 
-	return &IndexOutput[mail.Message]{
+	return &IndexOutput[MailReplyResult]{
 		Index: res.Index,
 		Body:  res.Body,
 	}, nil

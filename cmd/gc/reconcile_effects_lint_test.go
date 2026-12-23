@@ -55,7 +55,8 @@ var effectBannedMethods = []string{
 	"ReserveClaimRelease", "ReserveDrainClaimRelease",
 	"SetContentHold", "ContentHoldItem", "ClearContentHold",
 	"MintIncarnation", "ConfirmIncarnation", // the Manager's and legacy's mint: a v2 effect mints in its own CAS section
-	"NewStore", // session.NewStore: the raw session front door
+	"StampLastNudgeDelivered", // an unconditional SetMarker of last_nudge_delivered_at after a live nudge
+	"NewStore",                // session.NewStore: the raw session front door
 }
 
 // effectBannedFuncs are package functions: the raw session front door, and
@@ -287,7 +288,8 @@ func TestEffectLintBansBlindWrites(t *testing.T) {
 // or (UpdateRowFenced) write only through a resolved conditional writer.
 var effectLintSessionReads = []string{
 	"Backed", "CircuitResetGeneration", "CircuitState", "CurrentClaimBeadID", "ExtmsgHandleSource", "Get",
-	"GetLocalString", "GetPersistedResponse", "GetState", "GetWait", "HasOpenSessionNamed", "List", "ListAddresses",
+	"GetLocalString", "GetPersistedResponse", "GetPersistedResponseLive",
+	"GetState", "GetWait", "HasOpenSessionNamed", "List", "ListAddresses",
 	"ListAll", "ListAllForReconcile", "ListAllForReconcileWithFingerprint", "ListAllWithResponses",
 	"ListByMetadataInfos", "ListLabeledSessionInfosUnfiltered", "ListStartupHealthEpisodes", "ListWaits",
 	"LoadStartupHealthEpisode", "LookupConfiguredNamed", "MailboxAddress", "MailboxAddresses", "PersistedMarkers",

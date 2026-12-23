@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,121 +173,8 @@ func canonicaliseFilePath(path, base string) string {
 	return filepath.Clean(path)
 }
 
-// effectiveAgentProvider returns the vendor/provider name used for
-// skill materialization, falling back from the per-agent `provider`
-// field to `workspace.provider` when the agent didn't override.
-// Matches how Gas City resolves the effective provider throughout
-// the binary (config.ResolveProvider's input chain). Returns ""
-// when both are empty.
-//
-// Empty string from this helper means "no provider configured" —
-// the materializer treats it as no vendor sink, skipping the agent.
-// A non-empty return value is still subject to materialize.VendorSink
-// for the actual sink-directory lookup.
-func effectiveAgentProvider(agent *config.Agent, workspaceProvider string) string {
-	if agent == nil {
-		return ""
-	}
-	if strings.TrimSpace(agent.Provider) != "" {
-		return agent.Provider
-	}
-	return workspaceProvider
-}
-
-// effectiveAgentProviderFamily resolves the agent's effective provider to
-// its built-in family name (e.g. a wrapped custom "my-fast-claude" with
-// base = "builtin:claude" resolves to "claude"). When the effective
-// provider is already a built-in, its name is returned unchanged. When it
-// has no built-in ancestor, the raw name is returned so downstream lookups
-// (e.g. materialize.VendorSink) fail closed on truly-unknown providers
-// rather than silently widening the match.
-//
-// Vendor-sink and hook-family lookups use this helper so wrapped providers
-// behave like their ancestor. cityProviders may be nil (tests, legacy
-// paths with no custom providers) — the helper degrades to identity
-// resolution.
-func effectiveAgentProviderFamily(agent *config.Agent, workspaceProvider string, cityProviders map[string]config.ProviderSpec) string {
-	raw := effectiveAgentProvider(agent, workspaceProvider)
-	if raw == "" {
-		return ""
-	}
-	if family := config.BuiltinFamily(raw, cityProviders); family != "" {
-		return family
-	}
-	return raw
-}
-
-// effectiveSkillsForAgent returns the post-precedence desired skill set
-// for one agent. Returns nil when the agent's effective provider has
-// no vendor sink, when no catalog produced any entries, or when the
-// agent is nil.
-//
-// Agent-catalog load failures are logged to stderr (matching the
-// city-catalog pattern in newAgentBuildParams) so a permissions
-// glitch on an agent's skills_dir is observable rather than silently
-// dropping agent-local skills.
-func effectiveSkillsForAgent(city *materialize.CityCatalog, agent *config.Agent, workspaceProvider string, cityProviders map[string]config.ProviderSpec, stderr io.Writer) []materialize.SkillEntry {
-	if agent == nil {
-		return nil
-	}
-	provider := effectiveAgentProviderFamily(agent, workspaceProvider, cityProviders)
-	if _, ok := materialize.VendorSink(provider); !ok {
-		return nil
-	}
-
-	var agentCat materialize.AgentCatalog
-	if agent.SkillsDir != "" {
-		c, err := materialize.LoadAgentCatalog(agent.SkillsDir)
-		switch {
-		case err != nil:
-			if stderr != nil {
-				fmt.Fprintf(stderr, "buildDesiredState: LoadAgentCatalog %q for agent %q: %v (agent-local skills will not contribute to fingerprints this tick)\n", //nolint:errcheck // best-effort stderr
-					agent.SkillsDir, agent.QualifiedName(), err)
-			}
-		default:
-			agentCat = c
-		}
-	}
-
-	sharedCatalog := materialize.CityCatalog{}
-	if city != nil {
-		sharedCatalog = *city
-	}
-	desired := filterSkillEntries(materialize.EffectiveSet(sharedCatalog, agentCat), agent.SkillInclude, agent.SkillExclude)
-	if len(desired) == 0 {
-		return nil
-	}
-	return desired
-}
-
 func hasSkillFilter(agent *config.Agent) bool {
 	return agent != nil && (len(agent.SkillInclude) > 0 || len(agent.SkillExclude) > 0)
-}
-
-// filterSkillEntries applies the supported per-agent filter to a combined,
-// post-precedence catalog. Empty include admits all; exclude always wins.
-func filterSkillEntries(entries []materialize.SkillEntry, include, exclude []string) []materialize.SkillEntry {
-	inc := make(map[string]struct{}, len(include))
-	exc := make(map[string]struct{}, len(exclude))
-	for _, name := range include {
-		inc[strings.TrimSpace(name)] = struct{}{}
-	}
-	for _, name := range exclude {
-		exc[strings.TrimSpace(name)] = struct{}{}
-	}
-	out := make([]materialize.SkillEntry, 0, len(entries))
-	for _, entry := range entries {
-		if len(inc) > 0 {
-			if _, ok := inc[entry.Name]; !ok {
-				continue
-			}
-		}
-		if _, ok := exc[entry.Name]; ok {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return out
 }
 
 // mergeSkillFingerprintEntries adds one "skills:<name>" → content-hash
@@ -365,13 +251,13 @@ func buildAssignedSkillsPromptFragment(
 	for _, e := range agentCat.Entries {
 		byAgentName[e.Name] = struct{}{}
 	}
-	agentCat.Entries = filterSkillEntries(agentCat.Entries, agent.SkillInclude, agent.SkillExclude)
+	agentCat.Entries = materialize.FilterSkillEntries(agentCat.Entries, agent.SkillInclude, agent.SkillExclude)
 	var shared []materialize.SkillEntry
 	if city != nil {
 		// Exclude entries that the agent-local catalog overrides —
 		// the agent's own entry wins precedence and will appear in
 		// the "assigned to you" section instead.
-		for _, e := range filterSkillEntries(city.Entries, agent.SkillInclude, agent.SkillExclude) {
+		for _, e := range materialize.FilterSkillEntries(city.Entries, agent.SkillInclude, agent.SkillExclude) {
 			if _, shadowed := byAgentName[e.Name]; shadowed {
 				continue
 			}

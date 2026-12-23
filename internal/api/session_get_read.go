@@ -35,7 +35,15 @@ import (
 // The ACP routing side effect loadSessionBead performed is preserved by
 // EnrichInfo, which routes ACP itself; nothing is silently dropped.
 func sessionGetEnriched(sessFront *session.Store, mgr *session.Manager, id string) (session.Info, session.PersistedResponse, error) {
-	info, pr, err := sessFront.GetPersistedResponse(id)
+	return sessionGetEnrichedWith(sessFront.GetPersistedResponse, sessFront, mgr, id)
+}
+
+func sessionGetEnrichedLive(sessFront *session.Store, mgr *session.Manager, id string) (session.Info, session.PersistedResponse, error) {
+	return sessionGetEnrichedWith(sessFront.GetPersistedResponseLive, sessFront, mgr, id)
+}
+
+func sessionGetEnrichedWith(fetch func(string) (session.Info, session.PersistedResponse, error), sessFront *session.Store, mgr *session.Manager, id string) (session.Info, session.PersistedResponse, error) {
+	info, pr, err := fetch(id)
 	if err != nil {
 		return session.Info{}, session.PersistedResponse{}, bridgeSessionGetError(id, err)
 	}

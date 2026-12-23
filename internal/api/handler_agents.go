@@ -83,6 +83,14 @@ type agentResponse struct {
 	Model         string `json:"model,omitempty"`
 	ContextPct    *int   `json:"context_pct,omitempty"`
 	ContextWindow *int   `json:"context_window,omitempty"`
+
+	// Skills and PromptTemplate are read from disk per request, so only
+	// the agent read carries them: the agent list is cached by config
+	// generation, which a SKILL.md edit does not change.
+	Skills []string `json:"skills,omitempty" doc:"Names of the skills the agent receives, sorted, as GET /skills resolves them. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent receives none."`
+	// SkillsPartial marks a Skills list that may be short.
+	SkillsPartial  bool   `json:"skills_partial,omitempty" doc:"True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills here, while the skill materializer keeps its last-good cached copy of it, so a running session can hold skills this list lacks. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete."`
+	PromptTemplate string `json:"prompt_template,omitempty" doc:"The agent's prompt template, relative to the city root, or to the directory declaring the agent when the template is outside the city; never absolute. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent has none."`
 }
 
 // poolLimits is the configured concurrent-session range of an agent: the

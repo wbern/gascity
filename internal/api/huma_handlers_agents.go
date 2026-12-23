@@ -402,6 +402,7 @@ func (s *Server) agentByName(ctx context.Context, name string) (*IndexOutput[age
 	}
 
 	pack, packDerived := agentPackProvenance(agentCfg, s.rawConfig(), cfg)
+	skills, skillsPartial := agentSkillNames(cfg, &agentCfg)
 
 	resp := agentResponse{
 		Name:              name,
@@ -416,6 +417,9 @@ func (s *Server) agentByName(ctx context.Context, name string) (*IndexOutput[age
 		PackDerived:       packDerived,
 		Pack:              pack,
 		PoolLimits:        agentPoolLimits(agentCfg),
+		Skills:            skills,
+		SkillsPartial:     skillsPartial,
+		PromptTemplate:    agentPromptTemplatePath(agentCfg, s.state.CityPath()),
 	}
 	if isMultiSessionAgent(agentCfg) {
 		resp.Pool = agentCfg.QualifiedName()

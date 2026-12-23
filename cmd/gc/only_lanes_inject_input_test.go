@@ -44,6 +44,7 @@ const laneInjectSessionPath = "github.com/gastownhall/gascity/internal/session"
 var laneInjectDirs = []struct{ dir, prefix string }{
 	{"cmd/gc", ""},
 	{"internal/api", "internal/api/"},
+	{"internal/mailnotify", "internal/mailnotify/"},
 }
 
 // laneInjectClass says when an allowlisted site may run (DES-O1 §9).
@@ -114,7 +115,7 @@ var laneInjectAllowlist = map[string]laneInjectEntry{
 	"internal/api/session_lane_ops.go:Server.deliverInitialMessage":            {laneInjectUnlisted, "a create's initial message (POST /sessions) delivers through handle.Message, queued behind a pending interaction (QueueBehindPending); with message listed it proposes a lane op"},
 	// Fallbacks: they run while their kind is listed.
 	"cmd_nudge.go:deliverSessionNudgeLegacy":                           {laneInjectFallback, "gc session nudge to a target with no session row (unreachable: resolution materializes the row or fails), or a runtime no lane serves (protocol mode, turn starts not recorded)"},
-	"cmd_nudge.go:deliverMailNotifyLegacy":                             {laneInjectFallback, "mail --notify (M7): with message listed, only for a session with no row in the city's sessions store, or a runtime no lane serves (protocol mode, turn starts not recorded)"},
+	"internal/mailnotify/notify.go:deliverLive":                        {laneInjectFallback, "mail --notify (M7): with message listed, only for a session with no row in the city's sessions store, or a runtime no lane serves (protocol mode, turn starts not recorded)"},
 	"cmd_nudge.go:tryDeliverQueuedNudgesByPoller":                      {laneInjectFallback, "the legacy queue's poller (M12): with message listed it delivers only what the fallback producers queue for a session no lane serves or a notice the op store refuses, and items queued before the flip"},
 	"cmd_sling.go:deliverSlingNudge":                                   {laneInjectFallback, "sling --nudge (M8): with message listed, only for a session with no row in the city's sessions store, or a runtime no lane serves (protocol mode, turn starts not recorded)"},
 	"drain_reminder.go:nudgeDrainReminder":                             {laneInjectFallback, "the drain reminder the gate holds (the drain protocol's own; lifecycle at OJ-21), or for a runtime no lane serves (protocol mode, turn starts not recorded); legacy reconciler only"},

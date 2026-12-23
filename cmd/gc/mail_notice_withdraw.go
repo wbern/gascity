@@ -30,6 +30,7 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/mail"
 	"github.com/gastownhall/gascity/internal/mail/beadmail"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/opjournal"
 )
 
@@ -187,10 +188,10 @@ func (w *mailNoticeWithdrawer) withdraw(id string) {
 		return
 	}
 	for _, op := range ops {
-		if op.Producer.Principal != mailNoticePrincipal {
+		if op.Producer.Principal != mailnotify.Principal {
 			continue
 		}
-		if _, _, err := st.Cancel(op.ID, mailNoticePrincipal, mailNoticeWithdrawReason); err != nil {
+		if _, _, err := st.Cancel(op.ID, mailnotify.Principal, mailNoticeWithdrawReason); err != nil {
 			w.warnf("withdrawing notice %s of %s: %v", op.ID, id, err)
 		}
 	}

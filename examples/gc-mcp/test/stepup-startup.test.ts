@@ -1,0 +1,115 @@
+// Process level: gc-mcp refuses to start on a bad step-up setting (before it touches the network), and the enrollment
+// helper creates a private secret and prints its otpauth URI and QR code. Built once into dist-test/ (gitignored).
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { base32Encode, hashPassphraseForTest, loadTotpSecret } from "./fixtures/stepup-startup.js";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const OUT = path.join(ROOT, "dist-test");
+const dirs: string[] = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-start-")); dirs.push(d); return d; };
+beforeAll(() => { execFileSync(process.execPath, [path.join(ROOT, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", OUT], { cwd: ROOT }); }, 120_000);
+afterAll(() => { dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })); fs.rmSync(OUT, { recursive: true, force: true }); });
+
+const HASH = hashPassphraseForTest();
+function startMain(env: Record<string, string>) {
+  const state = tmp();
+  // An unroutable API URL: a run that got past configuration would hang or fail on the network, never exit 2 with our message.
+  // It stops at the supervisor lookup, before listen, so the (valid: 0 is refused since #286) port is never bound.
+  const r = spawnSync(process.execPath, [path.join(OUT, "main.js")], { env: { PATH: process.env.PATH ?? "", HOME: state, GC_MCP_OWNER_HASH: HASH, GC_MCP_STATE_DIR: state, GC_MCP_API_URL: "http://127.0.0.1:1", GC_MCP_PORT: "47899", ...env }, encoding: "utf8", timeout: 20_000 });
+  return { code: r.status, err: r.stderr };
+}
+const secretFile = (mode: number) => { const f = path.join(tmp(), "totp"); fs.writeFileSync(f, base32Encode(Buffer.alloc(20, 9)) + "\n"); fs.chmodSync(f, mode); return f; };
+
+describe("gc-mcp startup with step-up settings", () => {
+  it("refuses GC_MCP_STEPUP_TOTP other than 0 or 1", () => {
+    const r = startMain({ GC_MCP_STEPUP_TOTP: "yes" });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/GC_MCP_STEPUP_TOTP must be 0 or 1/);
+  });
+  it("gcw-xbixf switches: on when unset, 0 turns each off, and anything else refuses to start before the network", () => {
+    expect(startMain({}).err).toContain("gc-mcp: chat reads ON, wait default 10 s, reply_words ON");
+    expect(startMain({ GC_MCP_CHAT_READS: "0", GC_MCP_WAIT_DEFAULT_10S: "0", GC_MCP_REPLY_WORDS: "0" }).err).toContain("gc-mcp: chat reads off, wait default 15 s, reply_words off");
+    for (const name of ["GC_MCP_CHAT_READS", "GC_MCP_WAIT_DEFAULT_10S", "GC_MCP_REPLY_WORDS"]) {
+      const r = startMain({ [name]: "yes" });
+      expect(r.code, name).toBe(2);
+      expect(r.err).toContain(`${name} must be 0 or 1`);
+      expect(r.err).not.toMatch(/city:/);
+    }
+  });
+  it("refuses step-up without writes", () => {
+    const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600) });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/needs GC_MCP_WRITES_ENABLED=1/);
+  });
+  it("refuses step-up without a secret file", () => {
+    const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1" });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/needs GC_MCP_TOTP_SECRET_FILE/);
+  });
+  it("refuses a group- or world-readable secret file and does not print the secret", () => {
+    const f = secretFile(0o644);
+    const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1", GC_MCP_TOTP_SECRET_FILE: f });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/group or other permissions/);
+    expect(r.err).not.toContain(fs.readFileSync(f, "utf8").trim());
+  });
+  it("refuses an idle timeout longer than the hard maximum", () => {
+    const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600), GC_MCP_STEPUP_IDLE_SECONDS: "7200", GC_MCP_STEPUP_MAX_SECONDS: "3600" });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/must be at most GC_MCP_STEPUP_MAX_SECONDS/);
+  });
+  it("refuses GC_MCP_SHELL=1 without step-up, and a bad shell directory", () => {
+    const r = startMain({ GC_MCP_WRITES_ENABLED: "1", GC_MCP_SHELL: "1" });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/GC_MCP_SHELL=1 needs GC_MCP_STEPUP_TOTP=1/);
+    const bad = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600), GC_MCP_SHELL: "1", GC_MCP_SHELL_CWD: "/nonexistent-gc-mcp-dir" });
+    expect(bad.code).toBe(2);
+    expect(bad.err).toMatch(/GC_MCP_SHELL_CWD .* is not an existing directory/);
+  });
+  it("with shell and step-up on, announces both", () => {
+    const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600), GC_MCP_SHELL: "1", GC_MCP_SHELL_CWD: tmp() });
+    expect(r.err).toMatch(/SHELL ON \(run_command as \S+ in \/.*; needs an unlock\)/);
+    expect(r.err).toMatch(/STEP-UP ON/);
+  });
+  it("with step-up unset, gets past configuration exactly as before (it fails only on the unreachable supervisor)", () => {
+    const r = startMain({ GC_MCP_WRITES_ENABLED: "1" });
+    expect(r.err).not.toMatch(/STEP-UP|STEPUP|TOTP|SHELL/);
+    expect(r.err).toMatch(/WRITES ENABLED/);
+  });
+  it("with valid settings, announces step-up and the lock file (and never the secret)", () => {
+    const f = secretFile(0o600);
+    const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1", GC_MCP_TOTP_SECRET_FILE: f });
+    expect(r.err).toMatch(/STEP-UP ON \(spoken TOTP; idle 1800s, hard 14400s\)\. Lock all: .*STEPUP_LOCK/);
+    expect(r.err).not.toContain(fs.readFileSync(f, "utf8").trim());
+  });
+});
+
+describe("totp-enroll", () => {
+  const enroll = (args: string[]) => spawnSync(process.execPath, [path.join(OUT, "totp-enroll.js"), ...args], { encoding: "utf8", cwd: ROOT, timeout: 20_000 });
+  it("--out creates a 0600 secret and prints its otpauth URI and a QR code; it never overwrites", () => {
+    const f = path.join(tmp(), "sub", "totp");
+    const r = enroll(["--out", f, "--issuer", "Gas City GC2"]);
+    expect(r.status).toBe(0);
+    expect(fs.statSync(f).mode & 0o777).toBe(0o600);
+    const secret = loadTotpSecret(f);
+    expect(r.stdout).toContain(`otpauth://totp/Gas%20City%20GC2:owner?secret=${base32Encode(secret)}&issuer=Gas+City+GC2&algorithm=SHA1&digits=6&period=30`);
+    expect(r.stdout).toMatch(/[▄▀█]/);
+    const again = enroll(["--out", f]);
+    expect(again.status).toBe(2);
+    expect(again.stderr).toMatch(/already exists/);
+    expect(loadTotpSecret(f).equals(secret)).toBe(true);
+  });
+  it("--show prints an existing secret again; bad arguments print usage", () => {
+    const f = path.join(tmp(), "totp");
+    enroll(["--out", f]);
+    const r = enroll(["--show", f]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(base32Encode(loadTotpSecret(f)));
+    expect(enroll(["--out"]).stderr).toMatch(/usage/);
+    expect(enroll(["--show", f, "--issuer", "<script>"]).stderr).toMatch(/--issuer and --account/);
+  });
+});

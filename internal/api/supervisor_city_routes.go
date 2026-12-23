@@ -53,6 +53,14 @@ func (sm *SupervisorMux) registerCityRoutes() {
 	cityGet(sm, "/config/validate", (*Server).humaHandleConfigValidate, errorStatuses(http.StatusNotFound))
 	cityGet(sm, "/config/defaults", (*Server).humaHandleConfigDefaults, errorStatuses(http.StatusNotFound))
 
+	// Skills — read-only catalog, computed from the config per request. An
+	// unknown query parameter is refused: a misspelled filter would
+	// otherwise widen the answer to every skill.
+	cityGet(sm, "/skills", (*Server).humaHandleSkillList, errorStatuses(http.StatusNotFound), describes(skillListDescription),
+		func(o *huma.Operation) { o.RejectUnknownQueryParameters = true })
+	cityGet(sm, "/skill/{name}", (*Server).humaHandleSkillGet, errorStatuses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusUnsupportedMediaType), describes(skillGetDescription),
+		func(o *huma.Operation) { o.RejectUnknownQueryParameters = true })
+
 	// Agents — read / CRUD. Agents can be addressed unqualified
 	// ({base}) or rig-qualified ({dir}/{base}); there is no third
 	// form, so two explicit routes cover every real case without a
@@ -448,10 +456,14 @@ func (sm *SupervisorMux) registerCityRoutes() {
 			"For a named session, the controller clears a tripped respawn circuit breaker when its next tick consumes the restart request through the restart path. Unlike `gc session reset`, this endpoint does not clear the breaker synchronously, so the clear does not happen if the controller never processes the request, and it also does not happen when a session drain-acks in the same window: the drain-ack path consumes the restart request without touching the breaker. Use `gc session reset` when clearing the breaker is itself the goal. "+
 			"This endpoint always requests an in-place restart. Unlike `gc session reset`, it never rolls back an unfinished create, so a session wedged mid-create is retried in place instead of being replaced; use `gc session reset` to roll one back."))
 	cityRegister(sm, huma.Operation{
-		OperationID:   "respond-session",
-		Method:        http.MethodPost,
-		Path:          "/session/{id}/respond",
-		Summary:       "Respond to a pending interaction",
+		OperationID: "respond-session",
+		Method:      http.MethodPost,
+		Path:        "/session/{id}/respond",
+		Summary:     "Respond to a pending interaction",
+		Description: "Answers the session's pending interaction with action (and text, where the action takes one). " +
+			"409 no_pending: nothing is pending. 409 invalid_interaction: request_id names a prompt that is no longer the pending one. " +
+			"409 action_unavailable: the pending prompt does not take the action; the detail names the actions (and a question's options) it does take. " +
+			"Each 409 sent nothing to the session.",
 		DefaultStatus: http.StatusAccepted,
 		Errors:        []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented, http.StatusServiceUnavailable},
 	}, (*Server).humaHandleSessionRespond)

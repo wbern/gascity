@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/api/apierr"
 	"github.com/gastownhall/gascity/internal/beads"
@@ -162,13 +164,26 @@ func (s *Server) humaHandleSessionGet(ctx context.Context, input *SessionGetInpu
 	cfg := s.state.Config()
 	sp := s.state.SessionProvider()
 
-	id, err := s.resolveSessionGetID(store, input)
-	if err != nil {
-		return nil, humaResolveError(err)
+	var (
+		id   string
+		info session.Info
+		pr   session.PersistedResponse
+		err  error
+	)
+	if input.Live {
+		id, info, pr, err = s.sessionGetLive(store, mgr, input)
+	} else {
+		id, err = s.resolveSessionGetID(store, input)
+		if err != nil {
+			return nil, humaResolveError(err)
+		}
+		info, pr, err = sessionGetEnriched(session.NewStore(store), mgr, id)
+		if err != nil {
+			return nil, humaSessionManagerError(err)
+		}
 	}
-	info, pr, err := sessionGetEnriched(session.NewStore(store), mgr, id)
 	if err != nil {
-		return nil, humaSessionManagerError(err)
+		return nil, err
 	}
 	var strictOutput string
 	if input.PeekStrict {
@@ -190,13 +205,39 @@ func (s *Server) humaHandleSessionGet(ctx context.Context, input *SessionGetInpu
 	if len(s.conversationLaneKinds()) > 0 {
 		resp.Turn = s.observedSessionTurn(id, info.Generation)
 	}
-	freshness := cacheAgeSeconds(store)
+	var freshness cacheFreshness
+	if !input.Live {
+		freshness = cacheAgeSeconds(store)
+	}
 	return &IndexOutput[sessionResponse]{
 		Index:        index,
 		CacheAgeS:    freshness.ageS,
 		CacheRefresh: freshness.refresh,
 		Body:         resp,
 	}, nil
+}
+
+func (s *Server) sessionGetLive(store beads.SessionStore, mgr *session.Manager, input *SessionGetInput) (string, session.Info, session.PersistedResponse, error) {
+	id := input.ID
+	if !input.ExactID {
+		var err error
+		id, err = s.resolveSessionGetID(store, input)
+		if err != nil {
+			return "", session.Info{}, session.PersistedResponse{}, humaResolveError(err)
+		}
+	}
+	sessFront := session.NewStore(store)
+	// Always perform an independent live read rather than sharing an in-flight
+	// fetch across callers: a request arriving after an external Dolt commit
+	// must never join a read that captured the pre-commit row.
+	info, pr, err := sessionGetEnrichedLive(sessFront, mgr, id)
+	if err != nil {
+		if input.ExactID && errors.Is(err, session.ErrNotSession) {
+			return "", session.Info{}, session.PersistedResponse{}, humaResolveError(fmt.Errorf("%w: %q", session.ErrSessionNotFound, id))
+		}
+		return "", session.Info{}, session.PersistedResponse{}, humaSessionManagerError(err)
+	}
+	return id, info, pr, nil
 }
 
 // --- Session Create ---
@@ -276,9 +317,11 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 				StructuredMessages: messages,
 				Pagination:         history.Pagination,
 			}, input.IncludeThinking)
+			body := structuredTranscriptResponseFromEvent(projection)
+			body.ProviderSessionID, body.TranscriptLastEntryAt = transcriptSource(path, info.SessionKey)
 			return &IndexOutput[sessionTranscriptGetResponse]{
 				Index: index,
-				Body:  structuredTranscriptResponseFromEvent(projection),
+				Body:  body,
 			}, nil
 		}
 
@@ -304,7 +347,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 					Format:     "raw",
 					Messages:   rawMessagesField(wrapRawFrameBytes(transcript.RawMessages)),
 					Pagination: transcript.Session.Pagination,
-				},
+				}.withSource(path, info.SessionKey),
 			}, nil
 		}
 
@@ -338,7 +381,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 				Format:     "conversation",
 				Turns:      turns,
 				Pagination: sess.Pagination,
-			},
+			}.withSource(path, info.SessionKey),
 		}, nil
 	}
 
@@ -708,3 +751,23 @@ type sessionStreamState struct {
 // resolveSessionStream is the shared resolution logic used by both the
 // precheck and the stream callback. It returns the resolved state or an
 // error suitable for HTTP response.
+
+// transcriptSource is what a transcript response says about where it was read
+// from: the session_key it was found under (the provider's conversation id)
+// and when the transcript file at path was last written. A stat that fails
+// leaves the time out and is logged; the transcript itself was read.
+func transcriptSource(path, sessionKey string) (string, *time.Time) {
+	info, err := os.Stat(path)
+	if err != nil {
+		log.Printf("gc api: transcript %s: reading its last write time: %v", path, err)
+		return strings.TrimSpace(sessionKey), nil
+	}
+	written := info.ModTime().UTC()
+	return strings.TrimSpace(sessionKey), &written
+}
+
+// withSource is r with its transcript source fields set (transcriptSource).
+func (r sessionTranscriptGetResponse) withSource(path, sessionKey string) sessionTranscriptGetResponse {
+	r.ProviderSessionID, r.TranscriptLastEntryAt = transcriptSource(path, sessionKey)
+	return r
+}

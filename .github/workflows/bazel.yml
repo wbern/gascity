@@ -345,6 +345,26 @@ jobs:
           # `gc init` no longer clones gascity-packs (#7005), and no
           # integration_packages target needs the network.
           lanes="$unit,$acceptance,$packages,$smoke"
+          # Mode local (a fork repository's own CI, or an rbe=off dispatch)
+          # executes every test on one hosted runner with no cache: 4 vCPU
+          # and 16 GB for a fork. //... there ran past the lane's 90-minute
+          # timeout (gci-nrxp37, wbern/gascity#332 run 2: 16:09-17:39 and
+          # cancelled), so //cmd/gc:gc_test, the long pole, gets its own lane
+          # and runner. That left unit at 84.7 min and still timing out under
+          # load (gci-sn3kwr, #335): the gc_sim_* variant tests wrap :gc_test,
+          # so unit kept compiling and nogo-checking it (~22 CPU-min) and ran
+          # ~27 min of //cmd/gc tests. unit-gc now owns //cmd/gc/... except
+          # gc_productmetrics_testhook_test: its gotags rebuild gc_test in a
+          # second configuration, and two gc_test compile+nogo graphs on one
+          # 16 GB runner lost the runner (#338 attempt 1), so that one stays in
+          # unit. Each lane's pattern file keeps //...'s manual-tag skipping
+          # and carries its negative pattern (the test step appends flags
+          # after the cmd, so a `--` target separator would swallow them).
+          if [ "$MODE" = local ]; then
+            unit='{"lane":"unit","cmd":"test --config=ci --keep_going --target_pattern_file=.github/bazel/unit-local.targets'"$fresh"'"}'
+            unitgc='{"lane":"unit-gc","cmd":"test --config=ci --keep_going --target_pattern_file=.github/bazel/unit-gc-local.targets'"$fresh"'"}'
+            lanes="$unit,$unitgc,$acceptance,$packages,$smoke"
+          fi
           # Dispatches and the nightly schedule only (rbe-ci-cost-latency-
           # study.md recommendation 5): evidence-only until G3, so paying its
           # wall time on every push to main bought nothing; bazel-nightly.yml
@@ -452,6 +472,69 @@ jobs:
       - uses: ./.github/actions/fresh-merge
         with:
           base-sha: ${{ needs.rbe.outputs.base-sha }}
+
+      # A fork repository's own CI (mode local) runs on plain ubuntu-24.04:
+      # 4 vCPU, 16 GB, no cache. Its unit lane lost the VM again and again
+      # (gas-city-infra gci-nrxp37, 2026-12-19): job 155804216376 stalled at
+      # [14,091 / 23,925] with 4 GoCompilePkg actions on
+      # cmd/gc/gc_test.internal.a, and then "The runner has received a shutdown
+      # signal". That is memory exhaustion, not a timeout (a run that finished
+      # took 65 min). Swap lets that compile peak page instead of killing the
+      # VM. The home rc caps keep Bazel's own scheduling and server below it.
+      # The home rc is read after .bazelrc and before setup-bazel's --bazelrc,
+      # so no lane command and no policed .bazelrc.local line changes. None of
+      # these flags can change an action key. Upstream modes are untouched.
+      - name: Swap and memory caps (fork repository's own CI)
+        if: needs.rbe.outputs.mode == 'local'
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          free -m
+          swapon --show || true
+          swap=/mnt/fork-ci.swap
+          sudo test -w /mnt || swap=/fork-ci.swap
+          sudo fallocate -l 12G "$swap" || sudo dd if=/dev/zero of="$swap" bs=1M count=12288 status=none
+          sudo chmod 600 "$swap"
+          sudo mkswap "$swap" >/dev/null
+          sudo swapon "$swap"
+          # Iteration 2 (PR #332's own unit run, 2026-12-19): with swap alone,
+          # the VM no longer died of OOM, but after 69 min the hosted runner
+          # "lost communication": the agent's heartbeat was starved by four
+          # compile actions plus paging. Keep one CPU for the agent (3 jobs),
+          # keep the agent's pages resident (low swappiness), and run it ahead
+          # of the build.
+          sudo sysctl -q vm.swappiness=10
+          for pid in $(pgrep -f 'Runner\.(Listener|Worker)' || true); do
+            sudo renice -n -10 -p "$pid" >/dev/null || true
+            sudo ionice -c2 -n0 -p "$pid" || true
+          done
+          {
+            echo 'startup --host_jvm_args=-Xmx3g'
+            echo 'build --jobs=3'
+            echo 'build --local_resources=cpu=HOST_CPUS-1'
+            echo 'build --local_resources=memory=HOST_RAM*.6'
+            echo 'build --worker_max_instances=2'
+          } >> "$HOME/.bazelrc"
+          # Iteration 3 (gci-sn3kwr, #338): unit-gc builds and nogo-checks
+          # gc_test, the biggest Go package, and then runs the gc_sim corpus
+          # against it. Under the caps above it still lost the runner twice
+          # (shutdown signal at 23 min during nogo gc_test; "lost
+          # communication" at 53 min). Give that lane more headroom; later
+          # home rc lines override the earlier ones.
+          if [ "$LANE" = unit-gc ]; then
+            {
+              echo 'build --jobs=2'
+              echo 'build --local_resources=memory=HOST_RAM*.45'
+            } >> "$HOME/.bazelrc"
+          fi
+          free -m
+          swapon --show
+          if [ "$LANE" = unit-gc ]; then
+            echo "fork CI: +12G swap at $swap, swappiness 10, runner agent reniced; home rc caps: Bazel server -Xmx3g, 2 jobs, cpu HOST_CPUS-1, local memory HOST_RAM*.45, 2 workers" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "fork CI: +12G swap at $swap, swappiness 10, runner agent reniced; home rc caps: Bazel server -Xmx3g, 3 jobs, cpu HOST_CPUS-1, local memory HOST_RAM*.6, 2 workers" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # worker-env (tools/rbe/worker-env-drift): rbe-west's schedulers match
       # the worker-env pin exactly, and pool workers serve the default
@@ -669,6 +752,16 @@ jobs:
         run: |
           set -o pipefail
           read -r -a args <<<"$CMD"
+          # Fork-local memory trace (gci-sn3kwr): a line every 60 s in this
+          # step's log, so a lost runner leaves evidence. It must start here;
+          # a loop started in an earlier step does not stream into this log.
+          trace=
+          if [ "$MODE" = local ]; then
+            ( while sleep 60; do
+                echo "[fork-ci mem] $(date -u +%T) $(free -m | awk '/^Mem/{printf "used=%sM avail=%sM", $3, $7} /^Swap/{printf " swap=%sM", $3}') load=$(cut -d' ' -f1 /proc/loadavg)"
+              done ) &
+            trace=$!
+          fi
           rc=0
           start=$(date +%s)
           bazel "${args[@]}" \
@@ -676,6 +769,7 @@ jobs:
             --build_event_json_file="$RUNNER_TEMP/bazel-bep.json" \
             --execution_log_compact_file="$RUNNER_TEMP/bazel-exec.log.zst" \
             --experimental_build_event_upload_strategy=local || rc=$?
+          [ -z "$trace" ] || kill "$trace" 2>/dev/null || true
           echo "bazel / $LANE: exit $rc, $(( $(date +%s) - start ))s wall, mode $MODE" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$rc" -ne 0 ] && [ "$EVIDENCE_ONLY" = true ]; then
             echo "::warning title=$LANE is evidence-only::bazel exited $rc; not gating (integration until G3)"
@@ -962,6 +1056,12 @@ jobs:
       # pins before running them, under the key it restored (its "Restore
       # Bazelisk and Bazel"), from the same lane on the same pushes, so the
       # other lanes download neither.
+      - name: Memory and kernel log (fork repository's own CI)
+        if: always() && needs.rbe.outputs.mode == 'local'
+        run: |
+          free -m || true
+          swapon --show || true
+          sudo dmesg -T 2>/dev/null | grep -iE 'oom|killed process|out of memory|hung task' | tail -20 || true
       - name: Save Bazelisk and Bazel
         if: always() && matrix.lane == 'unit' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bazel.outcome == 'success' && steps.bazel.outputs.bin-cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1234,6 +1334,7 @@ jobs:
           go run ./scripts/bazel-bep-summary.go --context "$context/$MODE" --allow-missing \
             --json-out "$dir/summary.json" \
             unit="$dir/bazel-bep-unit-$ATTEMPT/bazel-bep.json" \
+            unit-gc="$dir/bazel-bep-unit-gc-$ATTEMPT/bazel-bep.json" \
             acceptance="$dir/bazel-bep-acceptance-$ATTEMPT/bazel-bep.json" \
             integration-packages="$dir/bazel-bep-integration-packages-$ATTEMPT/bazel-bep.json" \
             integration-smoke="$dir/bazel-bep-integration-smoke-$ATTEMPT/bazel-bep.json" \
@@ -1251,6 +1352,7 @@ jobs:
           dir="$RUNNER_TEMP/bazel-bep"
           go run ./scripts/shard-budget.go \
             "$dir/bazel-bep-unit-${{ github.run_attempt }}/bazel-bep.json" \
+            "$dir/bazel-bep-unit-gc-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-acceptance-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-integration-packages-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-integration-smoke-${{ github.run_attempt }}/bazel-bep.json" \

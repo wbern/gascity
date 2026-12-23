@@ -1125,15 +1125,55 @@ export const zMailCountOutputBody = z.object({
 export const zMailReplyInputBody = z.object({
     body: z.string().optional(),
     from: z.string().optional(),
+    notify: z.boolean().optional(),
     subject: z.string().optional()
+});
+
+export const zMailReplyResult = z.object({
+    body: z.string(),
+    cc: z.array(z.string()).nullish(),
+    created_at: z.iso.datetime(),
+    from: z.string(),
+    id: z.string(),
+    notified: z.boolean().optional(),
+    notify_error: z.string().optional(),
+    notify_op_ids: z.array(z.string()).nullish(),
+    priority: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).optional(),
+    read: z.boolean(),
+    reply_to: z.string().optional(),
+    rig: z.string().optional(),
+    subject: z.string(),
+    thread_id: z.string().optional(),
+    to: z.string()
 });
 
 export const zMailSendInputBody = z.object({
     body: z.string().optional(),
+    dedup: z.string().optional(),
     from: z.string().optional(),
+    notify: z.boolean().optional(),
     rig: z.string().optional(),
     subject: z.string().min(1),
     to: z.string().min(1)
+});
+
+export const zMailSendResult = z.object({
+    body: z.string(),
+    cc: z.array(z.string()).nullish(),
+    created_at: z.iso.datetime(),
+    from: z.string(),
+    id: z.string(),
+    notified: z.boolean().optional(),
+    notify_error: z.string().optional(),
+    notify_op_ids: z.array(z.string()).nullish(),
+    priority: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).optional(),
+    read: z.boolean(),
+    reply_to: z.string().optional(),
+    rig: z.string().optional(),
+    subject: z.string(),
+    suppressed: z.boolean().optional(),
+    thread_id: z.string().optional(),
+    to: z.string()
 });
 
 export const zMaintenanceRunBody = z.object({
@@ -2288,10 +2328,13 @@ export const zAgentResponse = z.object({
     pool: z.string().optional(),
     pool_limits: zPoolLimits.optional(),
     program_status: zSessionProgramStatus.optional(),
+    prompt_template: z.string().optional(),
     provider: z.string().optional(),
     rig: z.string().optional(),
     running: z.boolean(),
     session: zSessionInfo.optional(),
+    skills: z.array(z.string()).nullish(),
+    skills_partial: z.boolean().optional(),
     state: z.string(),
     suspended: z.boolean(),
     unavailable_reason: z.string().optional()
@@ -3415,7 +3458,9 @@ export const zSessionTranscriptConversationResponse = z.object({
     id: z.string(),
     pagination: zPaginationInfo.optional(),
     provider: z.string(),
+    provider_session_id: z.string().optional(),
     template: z.string(),
+    transcript_last_entry_at: z.iso.datetime().optional(),
     turns: z.array(zOutputTurn).nullish()
 });
 
@@ -3425,7 +3470,9 @@ export const zSessionTranscriptRawResponse = z.object({
     messages: z.array(zSessionRawMessageFrame).nullable(),
     pagination: zPaginationInfo.optional(),
     provider: z.string(),
-    template: z.string()
+    provider_session_id: z.string().optional(),
+    template: z.string(),
+    transcript_last_entry_at: z.iso.datetime().optional()
 });
 
 /**
@@ -3440,9 +3487,11 @@ export const zSessionTranscriptStructuredResponse = z.object({
     operation: z.literal('snapshot'),
     pagination: zPaginationInfo.optional(),
     provider: z.string(),
+    provider_session_id: z.string().optional(),
     schema_version: z.literal('session.structured.v1'),
     structured_messages: z.array(zSessionStructuredMessage),
-    template: z.string()
+    template: z.string(),
+    transcript_last_entry_at: z.iso.datetime().optional()
 });
 
 /**
@@ -3559,6 +3608,36 @@ export const zSessionWakeRefusedPayload = z.object({
     session_name: z.string().optional(),
     template: z.string().optional(),
     wake_request: z.string()
+});
+
+export const zSkillDetailResponse = z.object({
+    content: z.string(),
+    description: z.string().optional(),
+    file: z.string(),
+    files: z.array(z.string()).nullable(),
+    files_truncated: z.boolean(),
+    name: z.string(),
+    origin: z.string(),
+    path: z.string(),
+    scope: z.string(),
+    truncated: z.boolean()
+});
+
+export const zSkillResponse = z.object({
+    agents: z.array(z.string()).nullable(),
+    description: z.string().optional(),
+    name: z.string(),
+    origin: z.string(),
+    path: z.string(),
+    scope: z.string()
+});
+
+export const zListBodySkillResponse = z.object({
+    items: z.array(zSkillResponse).nullable(),
+    next_cursor: z.string().optional(),
+    partial: z.boolean().optional(),
+    partial_errors: z.array(z.string()).nullish(),
+    total: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
 });
 
 export const zSlingBatchSummary = z.object({
@@ -10999,7 +11078,7 @@ export const zSendMailPath = z.object({
 /**
  * Created
  */
-export const zSendMailResponse = zMessage;
+export const zSendMailResponse = zMailSendResult;
 
 export const zGetV0CityByCityNameMailCountPath = z.object({
     cityName: z.string().min(1).regex(/\S/)
@@ -11134,7 +11213,7 @@ export const zReplyMailQuery = z.object({
 /**
  * Created
  */
-export const zReplyMailResponse = zMessage;
+export const zReplyMailResponse = zMailReplyResult;
 
 export const zTriggerMaintenanceDoltGcHeaders = z.object({
     'X-GC-Request': z.string().min(1)
@@ -11808,7 +11887,8 @@ export const zGetV0CityByCityNameSessionByIdQuery = z.object({
     peek: z.boolean().optional(),
     peek_lines: z.coerce.bigint().gte(BigInt(0)).lte(BigInt(10000)).optional(),
     peek_strict: z.boolean().optional(),
-    exact_id: z.boolean().optional()
+    exact_id: z.boolean().optional(),
+    live: z.boolean().optional()
 });
 
 /**
@@ -12269,6 +12349,34 @@ export const zCreateSessionPath = z.object({
  * Accepted
  */
 export const zCreateSessionResponse = zAsyncAcceptedBody;
+
+export const zGetV0CityByCityNameSkillByNamePath = z.object({
+    cityName: z.string().min(1).regex(/\S/),
+    name: z.string().min(1).regex(/\S/)
+});
+
+export const zGetV0CityByCityNameSkillByNameQuery = z.object({
+    scope: z.string().optional(),
+    file: z.string().optional()
+});
+
+/**
+ * OK
+ */
+export const zGetV0CityByCityNameSkillByNameResponse = zSkillDetailResponse;
+
+export const zGetV0CityByCityNameSkillsPath = z.object({
+    cityName: z.string().min(1).regex(/\S/)
+});
+
+export const zGetV0CityByCityNameSkillsQuery = z.object({
+    agent: z.string().optional()
+});
+
+/**
+ * OK
+ */
+export const zGetV0CityByCityNameSkillsResponse = zListBodySkillResponse;
 
 export const zPostV0CityByCityNameSlingBody = zSlingInputBody;
 

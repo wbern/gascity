@@ -514,18 +514,19 @@ func TestAskUserQuestionRefusalTextIsKindAware(t *testing.T) {
 		}
 	}
 
-	// A multi-select page is answered in the terminal only: respond refuses
-	// it, so the refusal does not send the operator there.
+	// A multi-select page is answered in the terminal only: respond's select
+	// refuses it, so the refusal does not offer select. Respond's dismiss
+	// cancels it all the same (its footer offers Esc), so it offers that.
 	tm, _ = questionTmux(strings.Join(readQuestionFixture(t, "question-multiselect-2.1.314.txt"), "\n"))
 	err = tm.checkNoApprovalPrompt("auq")
 	if !errors.Is(err, runtime.ErrPendingInteraction) {
 		t.Fatalf("checkNoApprovalPrompt on a multi-select page = %v, want runtime.ErrPendingInteraction", err)
 	}
 	text = err.Error()
-	if strings.Contains(text, "respond") || strings.Contains(text, `"select"`) {
-		t.Errorf("refusal %q points a multi-select page at respond, which refuses it", text)
+	if strings.Contains(text, `"select"`) || strings.Contains(text, "answer it with respond") {
+		t.Errorf("refusal %q points a multi-select page at respond's select, which refuses it", text)
 	}
-	for _, want := range []string{"multi-select", "terminal", "gc session attach"} {
+	for _, want := range []string{"multi-select", "terminal", "gc session attach", `"dismiss"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("refusal %q does not mention %q", text, want)
 		}
@@ -1195,9 +1196,10 @@ func TestNudgeSessionStillDismissesSessionLimitChooserAndDelivers(t *testing.T) 
 }
 
 // questionAnswerExecutor serves before to every capture until a typed key
-// (send-keys -l), and after from then on: the page the key moved the dialog
-// to, or the same page for a key that changed nothing. With afterErr set,
-// every capture after the key fails with it instead. It records the keys.
+// (send-keys -l, or a named key such as Escape), and after from then on: the
+// page the key moved the dialog to, or the same page for a key that changed
+// nothing. With afterErr set, every capture after the key fails with it
+// instead. It records the keys.
 type questionAnswerExecutor struct {
 	paneExecutor
 	after    string
@@ -1206,7 +1208,9 @@ type questionAnswerExecutor struct {
 }
 
 func (e *questionAnswerExecutor) execute(args []string) (string, error) {
-	if sendsKeys(args) && slices.Contains(args, "-l") {
+	// Every key but the copy-mode exit (send-keys -X cancel), which types
+	// nothing.
+	if sendsKeys(args) && !slices.Contains(args, "-X") {
 		e.keys = append(e.keys, args[len(args)-1])
 		e.pane = e.after
 	}
@@ -1518,6 +1522,120 @@ func TestReviewPageRequestIDFollowsItsAnswers(t *testing.T) {
 	err := tm.Respond("auq", runtime.InteractionResponse{RequestID: id, Action: QuestionSelectAction, Text: "Submit answers"})
 	if !errors.Is(err, runtime.ErrInteractionGone) {
 		t.Fatalf("Respond(select Submit answers) naming another review page = %v, want runtime.ErrInteractionGone", err)
+	}
+	requireNoKeys(t, ex.calls, false)
+}
+
+// Respond dismisses a question page with action dismiss: it presses Escape,
+// the key the page's footer offers ("Esc to cancel"), once, and returns when
+// the page leaves the pane. A page an option's key does not answer (a
+// multi-select page, a page with previews) cancels with Escape all the same,
+// so it is dismissed too: dismissing names no option.
+func TestRespondDismissesAQuestionWithOneEscape(t *testing.T) {
+	withFastRespondVerify(t, time.Second)
+	firstPage := strings.Join(readQuestionFixture(t, "question-page-ga-ngrme8.txt"), "\n") + "\n"
+	multiSelect := strings.Join(readQuestionFixture(t, "question-multiselect-2.1.314.txt"), "\n") + "\n"
+	for _, tc := range []struct {
+		name, before  string
+		withRequestID bool
+	}{
+		{"single question to the idle composer", askUserQuestionPane, true},
+		{"first page of several", firstPage, true},
+		{"without a request id", askUserQuestionPane, false},
+		{"multi-select page", multiSelect, true},
+		{"page with previews", questionPreviewPage, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tm0, _ := questionTmux(tc.before)
+			pending, err := (&Provider{tm: tm0}).Pending("auq")
+			if err != nil || pending == nil || pending.Kind != "question" {
+				t.Fatalf("Pending = %+v, %v; want the open question", pending, err)
+			}
+			ex := &questionAnswerExecutor{paneExecutor: paneExecutor{pane: tc.before, inMode: "0"}, after: answeredAskUserQuestionPane}
+			tm := &Tmux{cfg: DefaultConfig(), exec: ex}
+			response := runtime.InteractionResponse{Action: QuestionDismissAction}
+			if tc.withRequestID {
+				response.RequestID = pending.RequestID
+			}
+			if err := tm.Respond("auq", response); err != nil {
+				t.Fatalf("Respond(dismiss) = %v, want nil", err)
+			}
+			if want := []string{"Escape"}; !slices.Equal(ex.keys, want) {
+				t.Fatalf("keys = %q, want %q pressed once", ex.keys, want)
+			}
+		})
+	}
+}
+
+// A dismiss is refused before any key when it cannot cancel the question it
+// names: no dialog is pending, or another question is (ErrInteractionGone),
+// or the dialog is on its review page, whose menu offers no "Esc to cancel"
+// (ErrInteractionActionUnavailable: select its Cancel option instead). A
+// permission prompt is not a question and refuses dismiss with
+// ErrInteractionActionUnavailable naming the actions it takes. A page Escape
+// leaves in place is an error once the deadline passes, Escape pressed once
+// and never again.
+func TestRespondDismissRefusals(t *testing.T) {
+	withFastRespondVerify(t, 20*time.Millisecond)
+	tm0, _ := questionTmux(askUserQuestionPane)
+	pending, err := (&Provider{tm: tm0}).Pending("auq")
+	if err != nil || pending == nil {
+		t.Fatalf("Pending = %+v, %v", pending, err)
+	}
+	reviewPage := strings.Join(readQuestionFixture(t, "review-page-ga-ngrme8.txt"), "\n") + "\n"
+	for _, tc := range []struct {
+		name, pane, requestID string
+		want                  error
+		mentions              []string
+	}{
+		{"no dialog pending", answeredAskUserQuestionPane, pending.RequestID, runtime.ErrInteractionGone, nil},
+		{"another question pending", askUserQuestionPane, "tmux-question-0123456789abcdef", runtime.ErrInteractionGone, nil},
+		{"review page", reviewPage, "", runtime.ErrInteractionActionUnavailable, []string{"Submit answers", "Cancel"}},
+		{"permission prompt", approvalPromptPane(), "", runtime.ErrInteractionActionUnavailable, []string{"approve", "deny", `"dismiss"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := &questionAnswerExecutor{paneExecutor: paneExecutor{pane: tc.pane, inMode: "0"}, after: answeredAskUserQuestionPane}
+			tm := &Tmux{cfg: DefaultConfig(), exec: ex}
+			err := tm.Respond("auq", runtime.InteractionResponse{RequestID: tc.requestID, Action: QuestionDismissAction})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Respond(dismiss) = %v, want %v", err, tc.want)
+			}
+			for _, want := range tc.mentions {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal %q does not mention %s", err, want)
+				}
+			}
+			requireNoKeys(t, ex.calls, false)
+		})
+	}
+
+	t.Run("page stays", func(t *testing.T) {
+		ex := &questionAnswerExecutor{paneExecutor: paneExecutor{pane: askUserQuestionPane, inMode: "0"}, after: askUserQuestionPane}
+		tm := &Tmux{cfg: DefaultConfig(), exec: ex}
+		err := tm.Respond("auq", runtime.InteractionResponse{RequestID: pending.RequestID, Action: QuestionDismissAction})
+		if err == nil || !strings.Contains(err.Error(), "still showed") || !strings.Contains(err.Error(), "Escape") {
+			t.Fatalf("Respond(dismiss) = %v, want the page-still-showed error naming Escape", err)
+		}
+		if want := []string{"Escape"}; !slices.Equal(ex.keys, want) {
+			t.Fatalf("keys = %q, want %q pressed once and never again", ex.keys, want)
+		}
+	})
+}
+
+// An action a question page does not take is refused before any key with
+// ErrInteractionActionUnavailable whose text names what the page does take:
+// select with its options, and dismiss.
+func TestRespondUnknownActionOnAQuestionNamesTheAcceptedActions(t *testing.T) {
+	ex := &questionAnswerExecutor{paneExecutor: paneExecutor{pane: askUserQuestionPane, inMode: "0"}, after: answeredAskUserQuestionPane}
+	tm := &Tmux{cfg: DefaultConfig(), exec: ex}
+	err := tm.Respond("auq", runtime.InteractionResponse{Action: "waive"})
+	if !errors.Is(err, runtime.ErrInteractionActionUnavailable) {
+		t.Fatalf("Respond(waive) = %v, want runtime.ErrInteractionActionUnavailable", err)
+	}
+	for _, want := range []string{`"select"`, `"dismiss"`, "Keep holding", `"waive"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not mention %s", err, want)
+		}
 	}
 	requireNoKeys(t, ex.calls, false)
 }

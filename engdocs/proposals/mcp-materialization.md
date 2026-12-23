@@ -145,6 +145,10 @@ Rules:
 - HTTP definitions may not set `command`, `args`, or `env`
 - `description` is metadata only; it is excluded from runtime equality and
   restart fingerprints
+- unknown keys are a hard error
+- optional provider and model rules and per-provider settings
+  (`include_providers`, `exclude_providers`, `[providers.<family>]`) are
+  specified in `docs/reference/mcp.md`
 
 ### Templates
 

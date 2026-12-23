@@ -21,6 +21,7 @@ import (
 	"github.com/gastownhall/gascity/internal/clock"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/events"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/nudgequeue"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/opjournal/legacyop"
@@ -1371,8 +1372,8 @@ func admitMailNotifyAsCLI(t *testing.T, c *contentOpCity, messageID string) *leg
 	rec := &legacyop.Recorder{Mode: rollout.Auto, Executor: legacyop.ExecutorCLI, Open: func() (*opjournal.Store, error) { return st, nil }, Clock: c.h.clk}
 	adm, err := rec.Admit(legacyop.Request{
 		Conversation: c.target.sessionID, Principal: principal, Actor: actor,
-		Key: mailNotifyOpKey(messageID), Payload: mailNotifyText("mayor"), Causation: messageID,
-		Kind: opjournal.KindMessage, Policy: mailNotifyOpPolicy,
+		Key: mailnotify.OpKey(messageID), Payload: mailnotify.Text("mayor"), Causation: messageID,
+		Kind: opjournal.KindMessage, Policy: mailnotify.Policy,
 	})
 	if err != nil || !adm.Recorded {
 		t.Fatalf("admit: recorded=%v err=%v", adm != nil && adm.Recorded, err)

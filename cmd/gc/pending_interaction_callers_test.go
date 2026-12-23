@@ -234,9 +234,9 @@ func TestSlingNudgeEnqueuesWithoutWaitBehindPending(t *testing.T) {
 // for an idle boundary.
 func TestMailNotifyEnqueuesWithoutWaitBehindPending(t *testing.T) {
 	target, store, fake, dir := pendingNudgeSessionTarget(t)
-	queued, err := deliverMailNotifyLegacy(target, store, fake, mailNotifyText("human"), "")
-	if err != nil || !queued {
-		t.Fatalf("deliverMailNotifyLegacy = %t, %v; want queued", queued, err)
+	_, err := sendMailNotifyWithOp(target, store, fake, "human", "")
+	if err != nil {
+		t.Fatalf("sendMailNotifyWithOp: %v", err)
 	}
 	assertQueuedWithoutWait(t, target, fake, dir)
 }

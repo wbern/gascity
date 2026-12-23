@@ -236,10 +236,22 @@ export type AgentResponse = {
      * The agent session program's own status report (OSC 7501), present while the city's program_status switch is shadow or on and the reading is valid. Absent means the status is unknown, never idle.
      */
     program_status?: SessionProgramStatus;
+    /**
+     * The agent's prompt template, relative to the city root, or to the directory declaring the agent when the template is outside the city; never absolute. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent has none.
+     */
+    prompt_template?: string;
     provider?: string;
     rig?: string;
     running: boolean;
     session?: SessionInfo;
+    /**
+     * Names of the skills the agent receives, sorted, as GET /skills resolves them. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent receives none.
+     */
+    skills?: Array<string> | null;
+    /**
+     * True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills here, while the skill materializer keeps its last-good cached copy of it, so a running session can hold skills this list lacks. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete.
+     */
+    skills_partial?: boolean;
     /**
      * Agent state: suspended, quarantined, stopped, working, waiting, idle, blocked or error. blocked and error come only from the session program's own status report, under the city's program_status switch on.
      */
@@ -2339,6 +2351,29 @@ export type ListBodySessionResponse = {
     total: number;
 };
 
+export type ListBodySkillResponse = {
+    /**
+     * The list of items.
+     */
+    items: Array<SkillResponse> | null;
+    /**
+     * Cursor for the next page of results.
+     */
+    next_cursor?: string;
+    /**
+     * True when one or more backends failed and the list is incomplete.
+     */
+    partial?: boolean;
+    /**
+     * Human-readable errors from backends that failed during aggregation.
+     */
+    partial_errors?: Array<string> | null;
+    /**
+     * Total number of items matching the query.
+     */
+    total: number;
+};
+
 export type ListBodyStatus = {
     /**
      * The list of items.
@@ -2446,9 +2481,40 @@ export type MailReplyInputBody = {
      */
     from?: string;
     /**
+     * Ask Gas City for a recipient turn about this message, as gc mail reply --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.
+     */
+    notify?: boolean;
+    /**
      * Reply subject.
      */
     subject?: string;
+};
+
+export type MailReplyResult = {
+    body: string;
+    cc?: Array<string> | null;
+    created_at: string;
+    from: string;
+    id: string;
+    /**
+     * True when notify was requested and the recipient's notice was delivered, queued or proposed.
+     */
+    notified?: boolean;
+    /**
+     * Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.
+     */
+    notify_error?: string;
+    /**
+     * Ids of the ops recording the notice, when the operation journal recorded it.
+     */
+    notify_op_ids?: Array<string> | null;
+    priority?: number;
+    read: boolean;
+    reply_to?: string;
+    rig?: string;
+    subject: string;
+    thread_id?: string;
+    to: string;
 };
 
 export type MailSendInputBody = {
@@ -2457,9 +2523,17 @@ export type MailSendInputBody = {
      */
     body?: string;
     /**
+     * Key for repeating alerts, as gc mail send --dedup: the send is skipped while an earlier message with this key is still unarchived in the recipient's mailbox. A skipped send stores nothing, emits no event and notifies no one; the response is the earlier message with suppressed true.
+     */
+    dedup?: string;
+    /**
      * Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).
      */
     from?: string;
+    /**
+     * Ask Gas City for a recipient turn about this message, as gc mail send --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.
+     */
+    notify?: boolean;
     /**
      * Rig name.
      */
@@ -2471,6 +2545,37 @@ export type MailSendInputBody = {
     /**
      * Recipient name.
      */
+    to: string;
+};
+
+export type MailSendResult = {
+    body: string;
+    cc?: Array<string> | null;
+    created_at: string;
+    from: string;
+    id: string;
+    /**
+     * True when notify was requested and the recipient's notice was delivered, queued or proposed.
+     */
+    notified?: boolean;
+    /**
+     * Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.
+     */
+    notify_error?: string;
+    /**
+     * Ids of the ops recording the notice, when the operation journal recorded it.
+     */
+    notify_op_ids?: Array<string> | null;
+    priority?: number;
+    read: boolean;
+    reply_to?: string;
+    rig?: string;
+    subject: string;
+    /**
+     * True when dedup skipped the send because an earlier message with the key is still unarchived; the message is that earlier one, and nothing was sent or notified.
+     */
+    suppressed?: boolean;
+    thread_id?: string;
     to: string;
 };
 
@@ -4485,7 +4590,7 @@ export type SessionResetStalledPayload = {
 
 export type SessionRespondInputBody = {
     /**
-     * Response action (e.g. allow, deny).
+     * Response action. Which actions a pending interaction takes is its runtime's: a tmux permission prompt takes approve, approve_always, approve_accept_edits or deny; a tmux question takes select (text naming one of its options) or dismiss (cancels the question unanswered, as Esc does in the terminal). An action the pending interaction does not take is 409 action_unavailable, nothing sent.
      */
     action: string;
     /**
@@ -5747,7 +5852,15 @@ export type SessionTranscriptConversationResponse = {
      * Producing provider identifier (claude, codex, gemini, opencode, etc.).
      */
     provider: string;
+    /**
+     * The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+     */
+    provider_session_id?: string;
     template: string;
+    /**
+     * When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+     */
+    transcript_last_entry_at?: string;
     /**
      * Conversation/text transcript turns.
      */
@@ -5782,7 +5895,15 @@ export type SessionTranscriptRawResponse = {
      * Producing provider identifier (claude, codex, gemini, opencode, etc.). Consumers use this to dispatch per-provider frame parsing.
      */
     provider: string;
+    /**
+     * The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+     */
+    provider_session_id?: string;
     template: string;
+    /**
+     * When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+     */
+    transcript_last_entry_at?: string;
 };
 
 /**
@@ -5810,6 +5931,10 @@ export type SessionTranscriptStructuredResponse = {
      */
     provider: string;
     /**
+     * The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+     */
+    provider_session_id?: string;
+    /**
      * Structured session transcript schema version.
      */
     schema_version: 'session.structured.v1';
@@ -5818,6 +5943,10 @@ export type SessionTranscriptStructuredResponse = {
      */
     structured_messages: Array<SessionStructuredMessage>;
     template: string;
+    /**
+     * When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+     */
+    transcript_last_entry_at?: string;
 };
 
 export type SessionTurn = {
@@ -6014,6 +6143,76 @@ export type SessionWakeRefusedPayload = {
      * The wake_request metadata value that triggered this check (explicit).
      */
     wake_request: string;
+};
+
+export type SkillDetailResponse = {
+    /**
+     * The file's text, at most 64 KiB of it.
+     */
+    content: string;
+    /**
+     * The description field of the SKILL.md frontmatter, when present.
+     */
+    description?: string;
+    /**
+     * Path of the file in content, relative to the skill directory: SKILL.md unless the file query parameter named another.
+     */
+    file: string;
+    /**
+     * Regular files under the skill directory, SKILL.md included, relative to it and sorted. Dotfiles and dot directories are left out, and so is a symlink whose target is outside the skill directory. At most 200 entries.
+     */
+    files: Array<string> | null;
+    /**
+     * True when the skill directory holds more files than files lists.
+     */
+    files_truncated: boolean;
+    /**
+     * Skill name.
+     */
+    name: string;
+    /**
+     * Catalog the skill comes from, as in the skills list.
+     */
+    origin: string;
+    /**
+     * The skill's directory relative to the skills directory it was found in.
+     */
+    path: string;
+    /**
+     * Scope of the skill that was read, as in the skills list.
+     */
+    scope: string;
+    /**
+     * True when the file is longer than 64 KiB and content holds only its start.
+     */
+    truncated: boolean;
+};
+
+export type SkillResponse = {
+    /**
+     * Qualified names of the configured agents that receive this skill, after skill_include/skill_exclude and the provider's skill support are applied. Sorted; empty when no agent receives it.
+     */
+    agents: Array<string> | null;
+    /**
+     * The description field of the SKILL.md frontmatter, when present.
+     */
+    description?: string;
+    /**
+     * Skill name. A skill imported under a pack binding carries the binding as a prefix (core.gc-work).
+     */
+    name: string;
+    /**
+     * Catalog the skill comes from: city (the city pack's skills directory), the pack binding or bootstrap pack name that imported it, or agent (the agent's private skills directory).
+     */
+    origin: string;
+    /**
+     * The skill's directory relative to the skills directory it was found in. Never an absolute host path.
+     */
+    path: string;
+    /**
+     * Scope the row belongs to: city, rig:<rig> for a skill a rig's pack imports resolve differently from the city, or agent:<qualified agent name> for an agent's private skill. With the name it identifies the row, and GET /skill/{name}?scope= takes it as is.
+     */
+    scope: string;
 };
 
 export type SlingBatchSummary = {
@@ -17580,7 +17779,7 @@ export type SendMailResponses = {
     /**
      * Created
      */
-    201: Message;
+    201: MailSendResult;
 };
 
 export type SendMailResponse = SendMailResponses[keyof SendMailResponses];
@@ -18046,7 +18245,7 @@ export type ReplyMailResponses = {
     /**
      * Created
      */
-    201: Message;
+    201: MailReplyResult;
 };
 
 export type ReplyMailResponse = ReplyMailResponses[keyof ReplyMailResponses];
@@ -20795,6 +20994,10 @@ export type GetV0CityByCityNameSessionByIdData = {
          * Resolve {id} as an exact session bead id only: a single point read that also finds closed sessions and answers 404 when no bead has that id. Skips the alias, runtime session_name, configured-name and closed-session name lookups. For callers holding a durable id.
          */
         exact_id?: boolean;
+        /**
+         * Bypass the supervisor's in-memory bead cache and read the session bead directly from the backing store.
+         */
+        live?: boolean;
     };
     url: '/v0/city/{cityName}/session/{id}';
 };
@@ -22639,6 +22842,112 @@ export type CreateSessionResponses = {
 };
 
 export type CreateSessionResponse = CreateSessionResponses[keyof CreateSessionResponses];
+
+export type GetV0CityByCityNameSkillByNameData = {
+    body?: never;
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+        /**
+         * Skill name, as listed by GET /skills.
+         */
+        name: string;
+    };
+    query?: {
+        /**
+         * Scope of the skill to read (city, rig:<rig> or agent:<qualified agent name>). Without it the city skill of that name is read; a name that has no city skill is read from its only scope, and a name in several other scopes is refused as ambiguous.
+         */
+        scope?: string;
+        /**
+         * Path of a file to read instead of SKILL.md, relative to the skill directory and with / separators. A dotfile or a file under a dot directory reads as not found; a path that leaves the skill directory, directly or through a symlink, is refused.
+         */
+        file?: string;
+    };
+    url: '/v0/city/{cityName}/skill/{name}';
+};
+
+export type GetV0CityByCityNameSkillByNameErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorModel;
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Conflict
+     */
+    409: ErrorModel;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+};
+
+export type GetV0CityByCityNameSkillByNameError = GetV0CityByCityNameSkillByNameErrors[keyof GetV0CityByCityNameSkillByNameErrors];
+
+export type GetV0CityByCityNameSkillByNameResponses = {
+    /**
+     * OK
+     */
+    200: SkillDetailResponse;
+};
+
+export type GetV0CityByCityNameSkillByNameResponse = GetV0CityByCityNameSkillByNameResponses[keyof GetV0CityByCityNameSkillByNameResponses];
+
+export type GetV0CityByCityNameSkillsData = {
+    body?: never;
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+    };
+    query?: {
+        /**
+         * Qualified agent name. When set, only the skills that agent receives are listed.
+         */
+        agent?: string;
+    };
+    url: '/v0/city/{cityName}/skills';
+};
+
+export type GetV0CityByCityNameSkillsErrors = {
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+};
+
+export type GetV0CityByCityNameSkillsError = GetV0CityByCityNameSkillsErrors[keyof GetV0CityByCityNameSkillsErrors];
+
+export type GetV0CityByCityNameSkillsResponses = {
+    /**
+     * OK
+     */
+    200: ListBodySkillResponse;
+};
+
+export type GetV0CityByCityNameSkillsResponse = GetV0CityByCityNameSkillsResponses[keyof GetV0CityByCityNameSkillsResponses];
 
 export type PostV0CityByCityNameSlingData = {
     body: SlingInputBody;

@@ -362,7 +362,7 @@ func (p *agentBuildParams) sharedSkillCatalogSnapshotForAgent(agent *config.Agen
 	if p == nil || agent == nil {
 		return nil
 	}
-	rigName := agentRigScopeName(agent, p.rigs)
+	rigName := materialize.AgentRigScope(agent, p.rigs)
 	if rigName != "" && p.failedRigSkillCatalogs != nil && p.failedRigSkillCatalogs[rigName] {
 		return nil
 	}

@@ -75,7 +75,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gastownhall/gascity/internal/api"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/clock"
 	"github.com/gastownhall/gascity/internal/config"
@@ -84,6 +83,7 @@ import (
 	"github.com/gastownhall/gascity/internal/rollout"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
+	"github.com/gastownhall/gascity/internal/session/messageop"
 	"github.com/spf13/cobra"
 )
 
@@ -165,7 +165,7 @@ var cliOpLookupEnv = os.LookupEnv
 // closes with its refused:* reason.
 var sessionVerbSentinels = legacyop.Sentinels{
 	Unsupported: []error{session.ErrTurnInterruptUnsupported, session.ErrInteractionUnsupported},
-	Stale:       []error{session.ErrNoPendingInteraction, session.ErrInteractionMismatch},
+	Stale:       []error{session.ErrNoPendingInteraction, session.ErrInteractionMismatch, session.ErrInteractionActionUnavailable},
 	NotNeeded:   []error{session.ErrSessionClosed, session.ErrSessionInactive},
 	NotASession: []error{session.ErrNotSession, session.ErrNotSessionBead},
 	ProviderUnavailable: []error{
@@ -959,12 +959,12 @@ func (o *cliOp) finishMessageInterrupted(queued bool, err error, interrupt *sess
 
 // cliMessageOpResult is the op result of a CLI message path's legacy result:
 // a refusal (cliMessageRefusal) closes failed{refused:<why>}, anything else
-// as api.MessageOpResult maps it for the API too. Message ops always close.
+// as messageop.Result maps it for the API too. Message ops always close.
 func cliMessageOpResult(queued bool, err error, interrupt *session.TurnInterruptReport) legacyop.Result {
 	if refusal := (*cliMessageRefusal)(nil); errors.As(err, &refusal) {
 		return legacyop.Result{Outcome: cliOpRefusedOutcome(refusal.why)}
 	}
-	return api.MessageOpResult(queued, err, interrupt)
+	return messageop.Result(queued, err, interrupt)
 }
 
 // cliOpRefusedOutcome is failed{refused:<why>}.

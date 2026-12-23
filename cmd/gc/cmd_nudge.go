@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/gastownhall/gascity/internal/extmsg"
 	"github.com/gastownhall/gascity/internal/fsys"
 	"github.com/gastownhall/gascity/internal/mail"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/nudgepoller"
 	"github.com/gastownhall/gascity/internal/nudgequeue"
 	"github.com/gastownhall/gascity/internal/opjournal"
@@ -41,7 +43,7 @@ import (
 )
 
 const (
-	defaultQueuedNudgeTTL           = 24 * time.Hour
+	defaultQueuedNudgeTTL           = nudgequeue.DefaultTTL
 	defaultQueuedNudgeClaimTTL      = 2 * time.Minute
 	defaultQueuedNudgeRetryDelay    = 15 * time.Second
 	defaultQueuedNudgeMaxAttempts   = 5
@@ -320,12 +322,7 @@ func (t nudgeTarget) providerFamily() string {
 	return name
 }
 
-type queuedNudgeOptions struct {
-	ID                string
-	SessionID         string
-	ContinuationEpoch string
-	Reference         *nudgeReference
-}
+type queuedNudgeOptions = nudgequeue.ItemOptions
 
 func newNudgeCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
@@ -806,6 +803,9 @@ func cmdNudgeDrainWithFormat(args []string, inject bool, hookFormat string, stdo
 		// the clock line plus, when context pressure crosses its threshold,
 		// the context-usage guidance (see context_inject.go).
 		hookInput = readHookStdin()
+		// An opted-in prompt hook keeps session_key on the provider's live
+		// conversation (GC_HOOK_ROTATE_KEY; see hook_session_key_rotation.go).
+		reconcileHookSessionKeyFromPayload(hookInput, stderr)
 		contextUsage = readContextUsageSample(hookInput, hookFormat)
 		laneConv = hookLaneConversation(args, hookFormat)
 		injectPrefix = clockInjectLine()
@@ -1835,26 +1835,15 @@ func enqueueManagedNudgeThenWake(target nudgeTarget, store beads.Store, item que
 	// store via cliSessionStore (identity today). enqueue (NudgesStore wrap) and
 	// rollback stay nudges.
 	nudges := beads.NudgesStore{Store: store}
-	if err := enqueueQueuedNudgeWithStore(target.cityPath, nudges, item); err != nil {
-		return 0, err
-	}
-	outcome, err := requestManagedNudgeWake(target, cliSessionFrontDoor(store, target.cfg, target.cityPath))
-	if err != nil {
-		if rollbackErr := rollbackQueuedNudge(target.cityPath, nudges, item, "managed wake failed: "+err.Error()); rollbackErr != nil {
-			return 0, managedWakeRollbackError(item.ID, err, rollbackErr)
-		}
-		return 0, err
-	}
-	return outcome, nil
-}
-
-// managedWakeRollbackError reports a managed wake that failed and the rollback
-// of its queued nudge that failed too. Only the wake's error is wrapped, so it
-// alone classifies the op: the rollback's (a busy queue lock, say) is named in
-// the text but must not make the op read as "nothing was queued" while the
-// nudge it failed to roll back is still queued.
-func managedWakeRollbackError(itemID string, wakeErr, rollbackErr error) error {
-	return errors.Join(wakeErr, fmt.Errorf("rolling back queued nudge %q after managed wake failure: %s", itemID, rollbackErr.Error()))
+	return session.EnqueueThenWake(item,
+		func(item queuedNudge) error { return enqueueQueuedNudgeWithStore(target.cityPath, nudges, item) },
+		func() (session.WakeRequestOutcome, error) {
+			return requestManagedNudgeWake(target, cliSessionFrontDoor(store, target.cfg, target.cityPath))
+		},
+		func(item queuedNudge, reason string) error {
+			return rollbackQueuedNudge(target.cityPath, nudges, item, reason)
+		},
+	)
 }
 
 // requestManagedNudgeWake asks the controller to wake a managed session that
@@ -2206,37 +2195,26 @@ func sendMailNotifyWithProvider(target nudgeTarget, sp runtime.Provider) error {
 	return err
 }
 
-// mailNotifyOpKey is a mail notify's client key, the cause key
-// mail:<message id> (DES-O0API §3.2): one op per message and recipient.
-func mailNotifyOpKey(messageID string) string {
-	return "mail:" + messageID
-}
-
-// mailNotifyOpPolicy is a mail notify's message policy: a notice delivered
-// at the boundary (DES-O0API §3.1).
-var mailNotifyOpPolicy = opjournal.Policy{Message: opjournal.MessagePolicy{When: opjournal.WhenBoundary, Wake: opjournal.WakeIfNeeded, Role: opjournal.RoleNotice}}
-
-// mailNoticePrincipal is the principal of a mail notice on the
-// conversation lane; its label is mail.
-const mailNoticePrincipal = "gc:mail"
-
 // sendMailNotifyWithOp tells target it has mail from sender, and returns the
 // id of the op that records the notice, "" when none does. store is the
-// city's nudges store. When [ops] authoritative lists message, the notice
-// routes by the CLI's lane rules (routeCLILaneNotice): a session a lane
-// serves gets one lane notice from gc:mail per notify, under a minted key
-// with the message as its causation, which the controller's lane host
-// delivers and a read or archive of the message through gc mail or the API
-// withdraws, best effort (mail_notice_withdraw.go). A notice the lane
-// refuses is the error, with nothing delivered or queued. On a worker site
-// it records only the recipient's wake (requestWorkerSiteNudgeWake), the one
-// notice a box can leave, and no op, and returns
-// errWorkerSiteNotifyNotDelivered when it recorded no wake. Elsewhere the
-// notice is recorded as a message{role: notice} op keyed by its mail message
-// (mailNotifyOpKey, causation the message id) before it is delivered or
-// queued, and closed from that result; a notice its op already closed with
-// success is not delivered again. The delivered text is the notice's,
-// unchanged in every ops.content mode.
+// city's nudges store. On a worker site it records only the recipient's wake
+// (requestWorkerSiteNudgeWake), the one notice a box can leave, and no op,
+// and returns errWorkerSiteNotifyNotDelivered when it recorded no wake.
+// Elsewhere the notice goes through mailnotify.Notify with the CLI's side
+// effects: when [ops] authoritative lists message it routes by the CLI's lane
+// rules (routeCLILaneNotice), a session a lane serves getting one lane notice
+// from gc:mail per notify, under a minted key with the message as its
+// causation, which the controller's lane host delivers and a read or archive
+// of the message through gc mail or the API withdraws, best effort
+// (mail_notice_withdraw.go); a notice the lane refuses is the error, with
+// nothing delivered or queued. Otherwise the notice is recorded as a
+// message{role: notice} op keyed by its mail message (mailnotify.OpKey,
+// causation the message id) by a cliOp (startMailNotifyOp) before it is
+// delivered live or queued on the city's nudge queue, with the controller's
+// managed wake and poke for a stopped session and the nudge poller for a
+// running one, and closed from that result; a notice its op already closed
+// with success is not delivered again. Warnings go to nudgeWarningWriter. The
+// delivered text is the notice's, unchanged in every ops.content mode.
 func sendMailNotifyWithOp(target nudgeTarget, store beads.Store, sp runtime.Provider, sender, messageID string) (string, error) {
 	if onWorkerSite(target.cityPath) {
 		outcome, err := requestWorkerSiteNudgeWake(target, store)
@@ -2251,30 +2229,103 @@ func sendMailNotifyWithOp(target nudgeTarget, store beads.Store, sp runtime.Prov
 		}
 		return "", nil
 	}
-	msg := mailNotifyText(sender)
-	if prod, err := routeCLILaneNotice(cliLaneNoticeRoute{
-		target: target, city: store, sp: sp,
-		req: cliLaneNotice(mailNoticePrincipal, messageID, msg, opjournal.WakeIfNeeded),
-	}); prod.handled {
-		if err != nil {
-			return "", err
-		}
-		return prod.op.ID, nil
+	// Session-class store for the observe/handle reads and the last-nudge
+	// stamp; the raw store keeps flowing to enqueueManagedNudgeThenWake and
+	// enqueueQueuedNudge (nudge class). nil store -> nil (identity),
+	// preserving the store-less WithProvider caller. Resolved once, on first
+	// use, so a notice the lane takes resolves none.
+	var sessStore beads.Store
+	var sessOnce sync.Once
+	resolveSessStore := func() {
+		sessOnce.Do(func() { sessStore = cliSessionStore(store, target.cfg, target.cityPath) })
 	}
-	op, start := startMailNotifyOp(target, store, msg, messageID)
+	deps := mailnotify.Deps{
+		Lane: func(_ context.Context, text, messageID string) (string, bool, error) {
+			prod, err := routeCLILaneNotice(cliLaneNoticeRoute{
+				target: target, city: store, sp: sp,
+				req: cliLaneNotice(mailnotify.Principal, messageID, text, opjournal.WakeIfNeeded),
+			})
+			if !prod.handled {
+				return "", false, nil
+			}
+			if err != nil {
+				return "", true, err
+			}
+			return prod.op.ID, true, nil
+		},
+		Record: func(_ context.Context, text, messageID string) (mailnotify.Recording, mailnotify.Start) {
+			op, start := startMailNotifyOp(target, store, text, messageID)
+			return cliMailNotifyRecording{op: op}, cliMailNotifyStart(start)
+		},
+		Actor: sessionActor(session.ActorAgent, target.cityPath),
+		Observe: func(context.Context) (worker.LiveObservation, error) {
+			resolveSessStore()
+			return workerObserveNudgeTarget(target, sessStore, sp)
+		},
+		Handle: func(context.Context) (worker.Handle, error) {
+			resolveSessStore()
+			return workerHandleForNudgeTarget(target, sessStore, sp)
+		},
+		StampDelivered: func(t time.Time) {
+			var sessFront *session.Store
+			if store != nil {
+				resolveSessStore()
+				sessFront = sessionFrontDoor(sessStore)
+			}
+			stampLastNudgeDeliveredAt(sessFront, target.sessionID, t)
+		},
+		NewItem: func(text string, ref *nudgequeue.Reference, now time.Time) queuedNudge {
+			opts := queuedNudgeOptionsFromTarget(target)
+			opts.Reference = ref
+			return newQueuedNudgeWithOptions(target.agentKey(), text, mailnotify.Source, now, opts)
+		},
+		ManagedWakeSkip: func() string {
+			return managedNudgeWakeSkipReason(target, store != nil)
+		},
+		EnqueueThenWake: func(_ context.Context, item queuedNudge) (session.WakeRequestOutcome, error) {
+			return enqueueManagedNudgeThenWake(target, store, item)
+		},
+		Enqueue: func(_ context.Context, item queuedNudge) error {
+			return enqueueQueuedNudge(target.cityPath, item)
+		},
+		PokeController: func() error {
+			return nudgePokeController(target.cityPath, reconcilekey.Session(target.sessionID))
+		},
+		StartPoller: func() { maybeStartNudgePoller(target) },
+		HeldNote:    queuedNudgeDowngradeNote(target, worker.NudgeQueuedHeld),
+		Warn:        warnMailNotify,
+		Now:         time.Now,
+	}
+	return mailnotify.Notify(context.Background(), deps, mailnotify.Target{AgentKey: target.agentKey(), SessionID: target.sessionID}, sender, messageID)
+}
+
+// cliMailNotifyStart is a cliOp start as a mail notice's start: a refusal
+// and a replay end the notice; every other start delivers it.
+func cliMailNotifyStart(start cliOpStart) mailnotify.Start {
 	switch start {
 	case cliOpRefused:
-		return "", mailNotifyRefusedError(messageID)
+		return mailnotify.StartRefused
 	case cliOpReplayed:
-		id, _, _ := op.jsonFields()
-		return id, nil
+		return mailnotify.StartReplayed
+	default:
+		return mailnotify.StartRun
 	}
-	defer op.end()
-	queued, err := deliverMailNotifyLegacy(target, store, sp, msg, messageID)
-	op.finishMessage(queued, err)
-	id, _, _ := op.jsonFields()
-	return id, err
 }
+
+// cliMailNotifyRecording is a mail notice's cliOp as a mailnotify.Recording.
+type cliMailNotifyRecording struct{ op *cliOp }
+
+// ID is the op's id, "" when the notice runs unrecorded.
+func (r cliMailNotifyRecording) ID() string {
+	id, _, _ := r.op.jsonFields()
+	return id
+}
+
+// Finish closes the op from the delivery's result.
+func (r cliMailNotifyRecording) Finish(queued bool, err error) { r.op.finishMessage(queued, err) }
+
+// End releases the op.
+func (r cliMailNotifyRecording) End() { r.op.end() }
 
 // startMailNotifyOp starts a mail notify's op over the session store store
 // backs, under the caller's principal. A notice with no store, to a target
@@ -2302,110 +2353,14 @@ func mailNotifyOpRequest(msg, messageID string) cliOpRequest {
 		warn = io.Discard
 	}
 	req := cliOpRequest{
-		verb: "gc mail notify", kind: opjournal.KindMessage, presetKey: mailNotifyOpKey(messageID),
-		payload: msg, causation: messageID, policy: mailNotifyOpPolicy,
+		verb: "gc mail notify", kind: opjournal.KindMessage, presetKey: mailnotify.OpKey(messageID),
+		payload: msg, causation: messageID, policy: mailnotify.Policy,
 		stdout: io.Discard, stderr: warn,
 	}
 	if messageID == "" {
 		req.unrecordable = legacyop.ReasonInvalidRequest
 	}
 	return req
-}
-
-// mailNotifyText is the notice a mail recipient receives from sender.
-func mailNotifyText(sender string) string {
-	return fmt.Sprintf("You have mail from %s", sender)
-}
-
-// mailNotifyRefusedError is a mail notify the op journal refused under
-// require: the notice for messageID was not sent.
-func mailNotifyRefusedError(messageID string) error {
-	return fmt.Errorf("the op journal refused the notice for %s, so it was not sent", messageID)
-}
-
-// deliverMailNotifyLegacy delivers a mail notice msg live to a running
-// target, else queues it (with a managed wake for a stopped managed
-// session), and reports whether it queued it.
-func deliverMailNotifyLegacy(target nudgeTarget, store beads.Store, sp runtime.Provider, msg, messageID string) (queued bool, err error) {
-	now := time.Now()
-	// Carry the mail message ID as the nudge's re-validation reference so
-	// blockedQueuedNudgeReason can re-read the message at delivery time and
-	// withdraw the nudge if it was already read or has since been archived
-	// (see gastownhall/gascity#5321). messageID is empty for callers that
-	// have no addressable message (e.g. sendMailNotifyWithProvider's
-	// store-less human-sender path), in which case the nudge carries no
-	// reference and is delivered unconditionally, same as before this fix.
-	opts := queuedNudgeOptionsFromTarget(target)
-	if messageID != "" {
-		opts.Reference = &nudgeReference{Kind: "mail", ID: messageID}
-	}
-	// Session-class store for the observe/handle reads and the last-nudge stamp
-	// below; the raw store keeps flowing to canRequestManagedNudgeWake,
-	// enqueueManagedNudgeThenWake, and enqueueQueuedNudge (nudge class). nil store
-	// -> nil (identity), preserving the store-less WithProvider caller.
-	sessStore := cliSessionStore(store, target.cfg, target.cityPath)
-	obs, err := workerObserveNudgeTarget(target, sessStore, sp)
-	if err != nil {
-		return false, err
-	}
-	if obs.Running {
-		handle, err := workerHandleForNudgeTarget(target, sessStore, sp)
-		if err == nil && !nudgeHandleAwaitsInteraction(handle) {
-			result, nudgeErr := handle.Nudge(context.Background(), sessionActor(session.ActorAgent, target.cityPath), worker.NudgeRequest{
-				Text:     msg,
-				Delivery: worker.NudgeDeliveryWaitIdle,
-				Source:   "mail",
-				Wake:     worker.NudgeWakeLiveOnly,
-			})
-			delivered := nudgeErr == nil && result.Delivered
-			// The submit Enter can be delivered and the composer drained with
-			// only the busy-indicator OBSERVATION timing out. Delivery is
-			// proven either way, so this must not fall through to the queue
-			// path below and duplicate the mail notification.
-			unobservedButDelivered := errors.Is(nudgeErr, tmux.ErrNudgeSubmitDeliveredUnobserved)
-			if delivered || unobservedButDelivered {
-				telemetry.RecordNudge(context.Background(), target.agentKey(), nil)
-				var sessFront *session.Store
-				if store != nil {
-					sessFront = sessionFrontDoor(sessStore)
-				}
-				stampLastNudgeDeliveredAt(sessFront, target.sessionID, time.Now())
-				return false, nil
-			}
-		}
-	}
-	skipped := ""
-	if !obs.Running {
-		skipped = managedNudgeWakeSkipReason(target, store != nil)
-	}
-	if !obs.Running && skipped == "" {
-		item := newQueuedNudgeWithOptions(target.agentKey(), msg, "mail", now, opts)
-		outcome, err := enqueueManagedNudgeThenWake(target, store, item)
-		if err != nil {
-			return false, err
-		}
-		switch outcome {
-		case session.WakeHeld:
-			// A held session keeps the nudge queued; no poke.
-			warnMailNotify("queued for %s%s", target.agentKey(), queuedNudgeDowngradeNote(target, worker.NudgeQueuedHeld))
-			return true, nil
-		case session.WakeNotDormant:
-			warnMailNotify("queued for %s; no wake was recorded because the session is not asleep (it is starting, draining, or its state is stale); it is delivered the next time the session runs", target.agentKey())
-		}
-		if err := nudgePokeController(target.cityPath, reconcilekey.Session(target.sessionID)); err != nil {
-			warnMailNotify("warning: poke failed after managed wake: %v", err)
-		}
-		return true, nil
-	}
-	if err := enqueueQueuedNudge(target.cityPath, newQueuedNudgeWithOptions(target.agentKey(), msg, "mail", now, opts)); err != nil {
-		return false, err
-	}
-	if obs.Running {
-		maybeStartNudgePoller(target)
-	} else {
-		warnMailNotify("queued for %s but no managed wake was requested (%s); it is delivered when the session next runs", target.agentKey(), skipped)
-	}
-	return true, nil
 }
 
 // warnMailNotify writes one "gc mail notify:" line to nudgeWarningWriter: what
@@ -2848,12 +2803,7 @@ func tryDeliverQueuedNudgesByPoller(target nudgeTarget, store, sessStore beads.S
 }
 
 func stampLastNudgeDeliveredAt(sessFront *session.Store, sessionID string, t time.Time) {
-	if sessFront == nil || sessionID == "" {
-		return
-	}
-	// Best-effort stamp. Delivery already succeeded, so a metadata write
-	// failure here must not bubble back to the caller and force a redelivery.
-	_ = sessFront.SetMarker(sessionID, session.MetadataLastNudgeDeliveredAt, t.UTC().Format(time.RFC3339))
+	sessFront.StampLastNudgeDelivered(sessionID, t)
 }
 
 // Under the program-status shadow switch the verdict is recorded beside the
@@ -3525,30 +3475,7 @@ func newQueuedNudge(agentName, message string, now time.Time) queuedNudge {
 }
 
 func newQueuedNudgeWithOptions(agentName, message, source string, now time.Time, opts queuedNudgeOptions) queuedNudge {
-	id := opts.ID
-	if id == "" {
-		id = newQueuedNudgeID()
-	}
-	return queuedNudge{
-		ID:                id,
-		Agent:             agentName,
-		SessionID:         opts.SessionID,
-		ContinuationEpoch: opts.ContinuationEpoch,
-		Source:            source,
-		Message:           message,
-		Reference:         opts.Reference,
-		CreatedAt:         now.UTC(),
-		DeliverAfter:      now.UTC(),
-		ExpiresAt:         now.Add(defaultQueuedNudgeTTL).UTC(),
-	}
-}
-
-func newQueuedNudgeID() string {
-	var buf [6]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return fmt.Sprintf("nudge-%d", time.Now().UnixNano())
-	}
-	return "nudge-" + hex.EncodeToString(buf[:])
+	return nudgequeue.NewItem(agentName, message, source, now, opts)
 }
 
 // queuedNudgeDeliveryKey is the delivery key of the claimed batch items: the

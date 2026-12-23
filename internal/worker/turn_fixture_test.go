@@ -121,6 +121,19 @@ func geminiReply(id, ts string) string {
 	return fmt.Sprintf(`{"id":%q,"timestamp":%q,"type":"gemini","content":"a reply"}`, id, ts)
 }
 
+// Antigravity trajectory steps.
+func agyUserInput(step int, ts string) string {
+	return fmt.Sprintf(`{"step_index":%d,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":%q,"content":"<USER_REQUEST>a prompt</USER_REQUEST>"}`, step, ts)
+}
+
+func agyToolStep(step int, ts string) string {
+	return fmt.Sprintf(`{"step_index":%d,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":%q,"tool_calls":[{"id":"c","name":"run_command","args":{}}]}`, step, ts)
+}
+
+func agyFinalReply(step int, ts string) string {
+	return fmt.Sprintf(`{"step_index":%d,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":%q,"content":"a reply"}`, step, ts)
+}
+
 func writeTranscriptLines(t *testing.T, path string, lines ...string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -244,6 +257,8 @@ func (s turnSession) transcriptPath(family string) string {
 		return s.codexRolloutPath(s.info.SessionKey)
 	case "gemini":
 		return filepath.Join(s.root, "project", "chats", "session-1.json")
+	case "antigravity":
+		return filepath.Join(s.root, s.info.SessionKey, ".system_generated", "logs", "transcript.jsonl")
 	default:
 		return filepath.Join(s.root, sessionlog.ProjectSlug(s.info.WorkDir), s.info.SessionKey+".jsonl")
 	}
@@ -290,6 +305,8 @@ func (s turnSession) writeCompletedTurn(t *testing.T, family string) string {
 		return s.writeTranscript(t, family, codexStarted(codexTurn1, "2026-10-08T02:22:22.191Z", 1791426142), codexComplete(codexTurn1, "2026-10-08T02:22:30.500Z"))
 	case "gemini":
 		return s.writeTranscript(t, family, geminiUser(geminiTurn1, "2026-06-21T17:08:00.694Z"), geminiReply("a1", "2026-06-21T17:08:10.000Z"))
+	case "antigravity":
+		return s.writeTranscript(t, family, agyUserInput(0, "2026-12-20T10:00:00Z"), agyFinalReply(1, "2026-12-20T10:00:09Z"))
 	}
 	return ""
 }

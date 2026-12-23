@@ -16,6 +16,7 @@ import (
 	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/materialize"
 	sessionpkg "github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/worktree"
 )
@@ -1823,7 +1824,7 @@ func newNestedCapLimits(cfg *config.City) nestedCapLimits {
 // nestedCapAgentRigName distinguishes no rig cap ("", false), a resolved rig
 // (name, false), and an explicitly rig-scoped agent with no matching rig ("", true).
 func nestedCapAgentRigName(agent *config.Agent, rigs []config.Rig) (string, bool) {
-	if rigName := agentRigScopeName(agent, rigs); rigName != "" {
+	if rigName := materialize.AgentRigScope(agent, rigs); rigName != "" {
 		return rigName, false
 	}
 	if agent == nil {

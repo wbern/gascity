@@ -3182,9 +3182,9 @@ func TestDeliverMailNotifyRegisteredCitySupervisorDownRequestsWake(t *testing.T)
 		t.Fatalf("resolveNudgeTargetInStore: %v", err)
 	}
 
-	queued, err := deliverMailNotifyLegacy(target, nudges.Store, runtime.NewFake(), mailNotifyText("human"), "")
-	if err != nil || !queued {
-		t.Fatalf("deliverMailNotifyLegacy = (%v, %v), want (true, nil)", queued, err)
+	_, err = sendMailNotifyWithOp(target, nudges.Store, runtime.NewFake(), "human", "")
+	if err != nil {
+		t.Fatalf("sendMailNotifyWithOp: %v", err)
 	}
 	b := onlySessionBead(t, cityDir)
 	if b.ID != id {

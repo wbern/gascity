@@ -188,6 +188,7 @@ go_test(
         "filestore_freshness_test.go",
         "filestore_guarded_batch_test.go",
         "filestore_test.go",
+        "get_overlay_store_test.go",
         "guarded_batch_export_test.go",
         "guarded_batch_test.go",
         "hangbudget_linux_test.go",

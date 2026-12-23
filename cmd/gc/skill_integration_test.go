@@ -225,143 +225,6 @@ func TestAgentScopeRoot(t *testing.T) {
 	}
 }
 
-func TestAgentRigScopeName(t *testing.T) {
-	t.Parallel()
-
-	rigs := []config.Rig{
-		{Name: "fe", Path: "/rigs/fe"},
-		{Name: "be", Path: "/rigs/be"},
-	}
-	cases := []struct {
-		name  string
-		agent *config.Agent
-		want  string
-	}{
-		{name: "nil agent", agent: nil, want: ""},
-		{name: "city-scoped matching dir stays city", agent: &config.Agent{Scope: "city", Dir: "fe"}, want: ""},
-		{name: "rig-scoped matching dir uses rig", agent: &config.Agent{Scope: "rig", Dir: "fe"}, want: "fe"},
-		{name: "empty scope matching dir defaults to rig", agent: &config.Agent{Dir: "be"}, want: "be"},
-		{name: "plain dir not a rig", agent: &config.Agent{Dir: "workdir"}, want: ""},
-	}
-	for _, c := range cases {
-		c := c
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			if got := agentRigScopeName(c.agent, rigs); got != c.want {
-				t.Fatalf("agentRigScopeName(%+v) = %q, want %q", c.agent, got, c.want)
-			}
-		})
-	}
-}
-
-func TestEffectiveSkillsForAgentFourBranches(t *testing.T) {
-	t.Parallel()
-
-	// Build a tiny catalog with one shared entry.
-	tmp := t.TempDir()
-	sharedSkill := filepath.Join(tmp, "shared", "plan")
-	mustCreateSkill(t, sharedSkill)
-	shared := materialize.CityCatalog{
-		Entries:    []materialize.SkillEntry{{Name: "plan", Source: sharedSkill, Origin: "city"}},
-		OwnedRoots: []string{filepath.Dir(sharedSkill)},
-	}
-
-	// Branch 1: eligible + shared catalog.
-	t.Run("claude eligible shared catalog", func(t *testing.T) {
-		t.Parallel()
-		a := &config.Agent{Provider: "claude"}
-		desired := effectiveSkillsForAgent(&shared, a, "", nil, nil)
-		if len(desired) != 1 || desired[0].Name != "plan" {
-			t.Fatalf("desired = %+v", desired)
-		}
-	})
-
-	// Branch 2: ineligible provider (copilot) returns nothing — no sink.
-	t.Run("copilot provider has no sink", func(t *testing.T) {
-		t.Parallel()
-		a := &config.Agent{Provider: "copilot"}
-		desired := effectiveSkillsForAgent(&shared, a, "", nil, nil)
-		if desired != nil {
-			t.Fatalf("want nil, got %+v", desired)
-		}
-	})
-
-	// Branch 3: eligible provider + per-agent local skills overlay.
-	t.Run("agent-local catalog overlay", func(t *testing.T) {
-		t.Parallel()
-		agentDir := filepath.Join(tmp, "agents", "mayor", "skills")
-		mustCreateSkill(t, filepath.Join(agentDir, "private"))
-		a := &config.Agent{Provider: "codex", SkillsDir: agentDir}
-		desired := effectiveSkillsForAgent(&shared, a, "", nil, nil)
-		names := namesOf(desired)
-		if !reflect.DeepEqual(names, []string{"plan", "private"}) {
-			t.Fatalf("names = %v", names)
-		}
-	})
-
-	// Branch 4: city catalog nil (load failed) — agent-local skills still work.
-	t.Run("nil city catalog + agent-local only", func(t *testing.T) {
-		t.Parallel()
-		agentDir := filepath.Join(tmp, "agents", "solo", "skills")
-		mustCreateSkill(t, filepath.Join(agentDir, "only"))
-		a := &config.Agent{Provider: "gemini", SkillsDir: agentDir}
-		desired := effectiveSkillsForAgent(nil, a, "", nil, nil)
-		if len(desired) != 1 || desired[0].Name != "only" {
-			t.Fatalf("desired = %+v", desired)
-		}
-	})
-
-	// Empty catalog + no agent skills → nothing.
-	t.Run("no skills anywhere", func(t *testing.T) {
-		t.Parallel()
-		a := &config.Agent{Provider: "claude"}
-		empty := materialize.CityCatalog{}
-		desired := effectiveSkillsForAgent(&empty, a, "", nil, nil)
-		if desired != nil {
-			t.Fatalf("want nil, got %+v", desired)
-		}
-	})
-
-	// Workspace-provider fallback: agent without explicit provider
-	// inherits from workspace. Regression for the latent bug found
-	// during Phase 4B acceptance testing.
-	t.Run("agent inherits workspace provider", func(t *testing.T) {
-		t.Parallel()
-		a := &config.Agent{Name: "mayor"} // Provider="" — inherits.
-		desired := effectiveSkillsForAgent(&shared, a, "claude", nil, nil)
-		if len(desired) != 1 || desired[0].Name != "plan" {
-			t.Fatalf("desired = %+v (workspace-provider fallback broken)", desired)
-		}
-	})
-
-	// Agent-catalog load error surfaces on stderr — regression for
-	// Phase 3 pass-1 Claude finding #4. Use a directory with
-	// no-read permissions so os.ReadDir fails with an error that
-	// is NOT ErrNotExist (which readSkillDir handles specially).
-	t.Run("agent catalog load error logs to stderr", func(t *testing.T) {
-		t.Parallel()
-		unreadable := filepath.Join(tmp, "unreadable-skills")
-		if err := os.Mkdir(unreadable, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		// Restore perms at cleanup so t.TempDir can remove the tree.
-		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
-
-		// Running as root would bypass the permissions check. Skip if
-		// the unreadable dir is actually readable (e.g., in CI root).
-		if _, err := os.ReadDir(unreadable); err == nil {
-			t.Skip("environment ignores chmod 000 (likely running as root)")
-		}
-
-		a := &config.Agent{Name: "mayor", Provider: "claude", SkillsDir: unreadable}
-		var buf strings.Builder
-		_ = effectiveSkillsForAgent(&shared, a, "", nil, &buf)
-		if !strings.Contains(buf.String(), "LoadAgentCatalog") {
-			t.Errorf("expected stderr to mention LoadAgentCatalog, got %q", buf.String())
-		}
-	})
-}
-
 func TestEffectiveSkillsForAgentFiltersCombinedCatalog(t *testing.T) {
 	tmp := t.TempDir()
 	agentDir := filepath.Join(tmp, "agent")
@@ -376,11 +239,11 @@ func TestEffectiveSkillsForAgentFiltersCombinedCatalog(t *testing.T) {
 		SkillInclude: []string{"shared-keep", "local-keep", "excluded"},
 		SkillExclude: []string{"excluded"},
 	}
-	got := namesOf(effectiveSkillsForAgent(&shared, agent, "", nil, nil))
+	got := namesOf(materialize.ResolveAgentSkills(&shared, agent, "", nil, nil))
 	if !reflect.DeepEqual(got, []string{"local-keep", "shared-keep"}) {
 		t.Fatalf("filtered names = %v", got)
 	}
-	fp := mergeSkillFingerprintEntries(nil, effectiveSkillsForAgent(&shared, agent, "", nil, nil))
+	fp := mergeSkillFingerprintEntries(nil, materialize.ResolveAgentSkills(&shared, agent, "", nil, nil))
 	if len(fp) != 2 || fp["skills:shared-drop"] != "" || fp["skills:excluded"] != "" {
 		t.Fatalf("filtered fingerprint = %#v", fp)
 	}
