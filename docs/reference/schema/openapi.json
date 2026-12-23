@@ -519,6 +519,15 @@
               "null"
             ]
           },
+          "ProviderPool": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "ResumeCommand": {
             "type": [
               "string",
@@ -680,6 +689,7 @@
           "PromptTemplate",
           "Session",
           "Provider",
+          "ProviderPool",
           "OutputFirewallByteBudget",
           "Upstream",
           "Args",

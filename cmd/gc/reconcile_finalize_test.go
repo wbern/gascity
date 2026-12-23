@@ -59,7 +59,7 @@ func TestFinalizePatchGoldenVsLegacy(t *testing.T) {
 			}
 			env.setSessionMetadata(&b, session.DrainAckStopPendingPatch(env.clk.Now().UTC()))
 			info := env.sessionInfo(b.ID)
-			finalizeDrainAckStoppedSession(env.cfg, env.store, testSeatWork(env.city, env.cfg, env.store, nil), info, "worker", c.mayClose, newFakeDrainOps(), env.dt, env.clk, events.Discard, io.Discard)
+			finalizeDrainAckStoppedSession(env.cfg, "", env.store, testSeatWork(env.city, env.cfg, env.store, nil), info, "worker", c.mayClose, newFakeDrainOps(), env.dt, env.clk, events.Discard, io.Discard)
 			got, err := env.store.Get(b.ID)
 			if err != nil {
 				t.Fatal(err)

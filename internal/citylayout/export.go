@@ -86,6 +86,10 @@ var defaultWorkDirExportExcludes = []string{
 	".gc/cache/tmp/**",
 	".gc/mcp-locks/**",
 	".gc/dispatch-wake",
+	// The host's provider quota health (written by an external monitor and
+	// read by provider_pool rotation from the city path); per-host state,
+	// never part of a session's work dir.
+	".gc/quota/**",
 	ControlPlaneDescriptorPath,
 
 	// Ledger copies: the file provider's store in every scope and the

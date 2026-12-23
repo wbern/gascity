@@ -11,6 +11,7 @@ import (
 	"github.com/gastownhall/gascity/internal/api"
 	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
+	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
@@ -391,17 +392,30 @@ func stopChoice(v txView, work finalizeWork, probeErr error) finalizeChoice {
 			f.AssignedBead = strings.TrimSpace(e.AssignedWork.BeadID)
 		}
 	}
+	var choice finalizeChoice
 	switch {
 	case v.It.Finish != nil:
-		return v.It.Finish(f)
+		choice = v.It.Finish(f)
 	case v.It.Reason == decideDormantStop:
-		return dormantChoice(v.Row, f)
+		choice = dormantChoice(v.Row, f)
 	case stopReason(v.It) == drainIdle:
-		return idleFinish(f)
+		choice = idleFinish(f)
 	case stopReason(v.It) == idleRespawnDrainReason:
-		return idleRespawnFinish(f)
+		choice = idleRespawnFinish(f)
+	default:
+		choice = finalizePatch(f)
 	}
-	return finalizePatch(f)
+	if !choice.CloseSeat && choice.Patch != nil && v.World != nil &&
+		(v.It.Reason == decideRestartRequested || v.It.Reason == decideFreshCycle || f.FreshWake) {
+		var agent *config.Agent
+		if res, ok := v.World.Templates.lookup(v.Row); ok && res.Agent != nil {
+			agent = res.Agent
+		} else {
+			agent = configuredAgentForSessionInfo(launchCityConfig(v.World), v.Row)
+		}
+		applyProviderPoolRotationPatch(choice.Patch, v.World.DemotedQuotaEngines, launchCityConfig(v.World), agent, v.Row)
+	}
+	return choice
 }
 
 // closeIfUnassigned is legacy's finalize close condition

@@ -23,6 +23,11 @@ import (
 // agentBuildParams holds shared, per-city parameters for building agents.
 // These are constant across all agents in a single buildDesiredState call.
 type agentBuildParams struct {
+	// quotaDemoted holds the pass's quota-health read. It is shared by the
+	// shallow copies the build makes, so every pooled resolution in one pass
+	// sees one demoted set. Nil reads per resolution.
+	quotaDemoted *quotaDemotedCache
+
 	city            *config.City
 	cityName        string
 	cityPath        string
@@ -317,6 +322,7 @@ func newAgentBuildParams(cityName, cityPath string, cfg *config.City, sp runtime
 // catalogs and no create budget.
 func baseAgentBuildParams(cityName, cityPath string, cfg *config.City, sp runtime.Provider, beaconTime time.Time, store beads.Store, stderr io.Writer) *agentBuildParams {
 	return &agentBuildParams{
+		quotaDemoted:    &quotaDemotedCache{},
 		city:            cfg,
 		cityName:        cityName,
 		cityPath:        cityPath,

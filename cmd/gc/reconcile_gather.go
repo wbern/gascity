@@ -120,6 +120,9 @@ type World struct {
 	TransportRefused  map[string]string                     // by qualified name
 	ReadyWaits        map[string]bool                       // I10, by session bead ID
 	Templates         *templateMemo
+	// DemotedQuotaEngines is .gc/quota/state.json's demoted engines, read
+	// once by gather so provider_pool rotation in the decide does no I/O.
+	DemotedQuotaEngines map[string]bool
 	// Suspension is the suspension state the pass read, for the live-claim
 	// veto's scope (liveClaimVetoApplies, the orphaned signal's L5).
 	Suspension suspensionstate.State
@@ -218,6 +221,9 @@ func gather(e gatherEnv, p *planner, now time.Time) (World, error) {
 		stderr = io.Discard
 	}
 	w := World{Now: now, CityPath: e.CityPath, Env: env, InFlight: p.inflight.view(), Backoff: p.backoff.Snapshot(), Bucket: p.bucket, Paused: p.startsPaused(), SoftReload: p.softReload.Load().view()}
+	if cityHasProviderPool(cfg) {
+		w.DemotedQuotaEngines = loadDemotedQuotaEnginesBestEffort(e.CityPath, stderr)
+	}
 	var st suspensionstate.State
 	if e.Suspension != nil {
 		st = e.Suspension()
@@ -448,7 +454,7 @@ func censusDemandEnv(c *sessionCensus, store beads.Store, rigs map[string]beads.
 // the realize path reads off the state, the claim and an alias conflict).
 type templateMemoKey struct {
 	ID, Template, CommonName, SessionName, SessionNameExplicit, AgentName, Alias string
-	Origin, ManualMetadata, PoolSlot, NamedIdentity                              string
+	Origin, ManualMetadata, PoolSlot, NamedIdentity, Provider                    string
 	Named, PoolManaged, DependencyOnly                                           bool
 	TriggerBeadID, TriggerStoreRef, Pack                                         string
 	AliasDeferred                                                                bool
@@ -459,7 +465,7 @@ func templateMemoKeyOf(info session.Info) templateMemoKey {
 		ID: info.ID, Template: info.Template, CommonName: info.CommonName, SessionName: info.SessionNameMetadata,
 		SessionNameExplicit: info.SessionNameExplicit, AgentName: session.AgentNameInfo(info), Alias: info.Alias,
 		Origin: info.SessionOrigin, ManualMetadata: info.ManualSessionMetadata, PoolSlot: info.PoolSlot,
-		NamedIdentity: info.ConfiguredNamedIdentity, Named: info.ConfiguredNamedSession, PoolManaged: info.PoolManaged,
+		NamedIdentity: info.ConfiguredNamedIdentity, Provider: info.Provider, Named: info.ConfiguredNamedSession, PoolManaged: info.PoolManaged,
 		DependencyOnly: info.DependencyOnly,
 		TriggerBeadID:  info.TriggerBeadID, TriggerStoreRef: info.TriggerBeadStoreRef, Pack: info.Pack,
 		AliasDeferred: poolRuntimeAliasIsDeferredInfo(info),
