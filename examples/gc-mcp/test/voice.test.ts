@@ -229,6 +229,15 @@ describe("session_state: working | idle | waiting for input", () => {
 });
 
 describe("session observation authority", () => {
+  it.each([
+    [{ state: "stranded", activity: "idle" }, "stuck", "crm slash steve looks stuck."],
+    [{ running: false, activity: "working" }, "not running", "crm slash steve is not running."],
+  ])("credits raw state for %s", async (detail, state, text) => {
+    const w = world({ detail: { "gc2-wisp-s1": detail } });
+    const got = await w.tool(w.mk().d, R, "session_state").handler({ session: "steve" });
+    expect(got.structured).toMatchObject({ state, source: "state" });
+    expect(got.text).toBe(text);
+  });
   it("does not infer idle from a running active session without observed activity", async () => {
     const w=world({detail:{"gc2-wisp-s1":{activity:null,turn:null,program_status:null}}});
     const r=await w.tool(w.mk().d,R,"session_state").handler({session:"steve"});

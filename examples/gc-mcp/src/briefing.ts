@@ -142,10 +142,14 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const ORDER = ["city status", "sessions", "agents waiting for input", "decisions", "recent changes", "mail", "work in progress"];
         unavailable.sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));   // a stable order, whatever finished first
 
-        // ---- who holds what: in-progress beads by assignee (newest first)
+        // ---- who holds what: prefer exact IDs, with assignee matches ordered newest first.
+        const tasksByID = new Map<string, Task>();
         const assignees = new Map<string, Task>();
         for (const b of [...itemsOf(inprog)].sort((x: any, y: any) => String(y.updated_at).localeCompare(String(x.updated_at)))) {
-          const who = String(b.assignee ?? ""); if (who && !assignees.has(who)) assignees.set(who, { id: String(b.id ?? ""), title: String(b.title ?? "") });
+          const task = { id: String(b.id ?? ""), title: String(b.title ?? "") };
+          if (task.id && !tasksByID.has(task.id)) tasksByID.set(task.id, task);
+          const who = String(b.assignee ?? "");
+          if (who && !assignees.has(who)) assignees.set(who, task);
         }
         // ---- classify sessions (waiting > stuck > not running > working > idle). Activity and in-progress beads provide separate observations.
         const sessions: SessionRef[] = sess ? itemsOf(sess) : [];
@@ -154,16 +158,21 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         type Working = { s: SessionRef; title: string; task?: Task };
         const working: Working[] = [], waiting: SessionRef[] = [], stuck: SessionRef[] = [], reportedErrors: SessionRef[] = [];
         const stateOf = new Map<string, AgentState>();
+        const tasksBySession = new Map<string, Task>();
         for (const s of sessions) {
           const st = deriveState(s, s, waitingIds.has(s.id));
-          const held = holds(s, assignees);
+          const activeID = String(s.active_bead ?? "");
+          const task = isReadDenied(d, s) ? undefined : activeID
+            ? tasksByID.get(activeID) ?? { id: activeID, title: "" }
+            : holds(s, assignees);
+          if (task) tasksBySession.set(s.id, task);
           if (st === "waiting for input") { counts.waiting++; waiting.push(s); }
           else if (st === "stuck") { counts.stuck++; stuck.push(s); }
           else if (st === "reporting an error") { counts.reported_error++; reportedErrors.push(s); }
           else if (st === "not running") counts.not_running++;
           else if (st === "working") {   // protected sessions can be counted without showing their tasks
             counts.working++;
-            working.push(isReadDenied(d, s) ? { s, title: "" } : { s, title: held ? spokenTitle(held.title, 45) : "", task: held });
+            working.push({ s, title: task ? spokenTitle(task.title, 45) : "", task });
           }
           else if (st === "idle") counts.idle++;
           else counts.unknown++;
@@ -173,9 +182,11 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         working.sort((a, b) => String(b.s.last_active).localeCompare(String(a.s.last_active)));
         // in-progress task metadata for busy sessions, bounded by the response format
         await Promise.all(working.slice(0, format === "text" ? TEXT_LIST_MAX : 8).map(async (w) => {
-          if (w.task || !w.s.active_bead || isReadDenied(d, w.s)) return;
+          if (!w.task || w.task.title || !w.s.active_bead) return;
           const id = String(w.s.active_bead), t = await rawTitle(id);
-          w.task = { id, title: t }; if (!w.title) w.title = spokenTitle(t, 45);
+          w.task = { id, title: t };
+          w.title = spokenTitle(t, 45);
+          tasksBySession.set(w.s.id, w.task);
         }));
         // name the ones whose work we can SAY first (a name alone tells nothing), most recently active first within each group
         const shown = [...working].sort((a, b) => Number(!!b.title) - Number(!!a.title)).slice(0, 3);
@@ -234,7 +245,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
           }
           if (a.kind === "waiting_for_input") return `${plural(a.count, "agent")} waiting for input${a.items.length ? ` (${[...new Set(a.items)].slice(0, 2).join(", ")})` : ""}`;
           if (a.kind === "reported_error") return `${plural(a.count, "agent")} reported an error${a.items.length ? ` (${[...new Set(a.items)].slice(0, 2).join(", ")})` : ""}`;
-          if (a.kind === "stuck") return `${a.count} stuck${a.items.length ? ` (${[...new Set(a.items)].slice(0, 2).join(", ")})` : ""}`;
+          if (a.kind === "stuck") return `${a.count} ${a.count === 1 ? "looks" : "look"} stuck${a.items.length ? ` (${[...new Set(a.items)].slice(0, 2).join(", ")})` : ""}`;
           return `mail about ${a.items[0]}`;
         });
         const needs = (n: number) => attention.length ? `Needs you: ${needsFor(n).join("; ")}.` : (gates && pend && sess ? "No items needing you were found." : "");
@@ -248,9 +259,9 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const lead = last === undefined ? "In the last 12 hours" : `Since your last briefing ${howLong(windowMs)} ago`;
         const doneLine = (n: number) => {
           if (!events) return "";
-          if (!real.length) return `${lead}, no finished tasks were found.`;
+          if (!real.length) return `${lead}, no closed tasks were found.`;
           const names = finishedTitles.slice(0, n);
-          return `${lead}, ${plural(real.length, "task")} finished${names.length ? `, including ${andList(names)}` : ""}.`;
+          return `${lead}, ${plural(real.length, "task")} closed${names.length ? `, including ${andList(names)}` : ""}.`;
         };
         const unavailPhrase = unavailable.length ? `I couldn't read ${andList(unavailable.map((u) => `the ${u}`))}` : "";
         const mailLine = mail && !flagged.length && unread > 0 ? (unread > 50 ? "Unread mail, none flagged" : plural(unread, "unread mail", "unread mail")) : "";
@@ -303,8 +314,8 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
           }
           if (events) {
             const fin = [...new Map(real.map((e: any) => [String(e?.payload?.bead?.id ?? e?.payload?.bead?.title), e?.payload?.bead])).values()];
-            out.push(fin.length ? `Finished ${last === undefined ? "in the last 12 hours" : `since your last briefing ${howLong(windowMs)} ago`} (${fin.length}${closed.length >= 100 ? "+" : ""}): ${fin.slice(0, TEXT_LIST_MAX).map((b: any) => `${b.id ? `${b.id} ` : ""}${field(b.title)}`).join("; ")}.`
-              : `No finished tasks were found ${last === undefined ? "in the last 12 hours" : "since your last briefing"}.`);
+            out.push(fin.length ? `Closed ${last === undefined ? "in the last 12 hours" : `since your last briefing ${howLong(windowMs)} ago`} (${fin.length}${closed.length >= 100 ? "+" : ""}): ${fin.slice(0, TEXT_LIST_MAX).map((b: any) => `${b.id ? `${b.id} ` : ""}${field(b.title)}`).join("; ")}.`
+              : `No closed tasks were found ${last === undefined ? "in the last 12 hours" : "since your last briefing"}.`);
           }
           if (mail) out.push(`Mail: ${unread} unread${flagged.length ? `, ${flagged.length} flagged above` : ""}.`);
           if (unavailable.length) out.push(`I couldn't read ${andList(unavailable.map((u) => `the ${u}`))}; nothing there was guessed.`);
@@ -314,7 +325,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
         }
 
         return { text, structured: { format, counts, attention, decisions, mail_items: mailFull,
-          agents: sessions.slice(0, 1000).map((s) => { const task = isReadDenied(d, s) ? undefined : working.find((w) => w.s === s)?.task ?? holds(s, assignees) ?? (s.active_bead ? { id: s.active_bead, title: "" } : undefined); return { name: fullName(s), session_id: s.id, state: stateOf.get(s.id) ?? "unknown", ...(task ? { task: { id: task.id, title: field(task.title) } } : {}) }; }),
+          agents: sessions.slice(0, 1000).map((s) => { const task = tasksBySession.get(s.id); return { name: fullName(s), session_id: s.id, state: stateOf.get(s.id) ?? "unknown", ...(task ? { task: { id: task.id, title: field(task.title) } } : {}) }; }),
           ...(lock ? { unlock: lock.status } : {}),
           busiest: shown.map((w) => ({ name: spokenName(w.s), title: w.title })), finished: { count: real.length, titles: finishedTitles.slice(0, 5), capped: closed.length >= 100 },
           mail: { unread: mail ? unread : undefined, flagged: flagged.length }, decision_summary: { open: humanGates.length, oldest_ms: oldestMs, stale }, unavailable, since_ms: windowMs,
@@ -372,7 +383,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
             : `${name} is idle with no active task shown.`)
           : state === "reporting an error" ? `${name} is reporting an error.${assignment}`
           : `I can't see whether ${name} is active${(!detailOk || assigned) ? `.${assignment}` : ". The session shows no active task."}`;
-        return { text: clip(text, 280), structured: { found: true, name, state, derived: true, source: stateSource(full, isWaiting), ...(detailOk ? { working_on: title || undefined } : { assignment_known: false, last_seen_working_on: title || undefined }), waiting_for: waitingFor || undefined, untrusted: !!(title || waitingFor) } };
+        return { text: clip(text, 280), structured: { found: true, name, state, derived: true, source: stateSource(full, hit, isWaiting), ...(detailOk ? { working_on: title || undefined } : { assignment_known: false, last_seen_working_on: title || undefined }), waiting_for: waitingFor || undefined, untrusted: !!(title || waitingFor) } };
       }),
     },
   ];

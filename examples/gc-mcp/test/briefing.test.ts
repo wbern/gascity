@@ -72,9 +72,9 @@ describe("briefing: how are my agents doing, in one call", () => {
     expect(r.structured).toMatchObject({ counts: { working: 3, idle: 2, waiting: 0, stuck: 0, not_running: 1 } });
     expect(r.text.startsWith("Needs you:")).toBe(true);
     expect(r.text).toMatch(/3 agents are working: crm steve \(task: Fix the login redirect\), devops \(task: Renew the certificate for mcp.gc3\) and mayor \(task: Write the quarterly plan\)\./);
-    expect(r.text).toMatch(/In the last 12 hours, 2 tasks finished, including Fix the flaky login test and Update the pricing page\./);
+    expect(r.text).toMatch(/In the last 12 hours, 2 tasks closed, including Fix the flaky login test and Update the pricing page\./);
     expect(r.text).toContain("3 unread mail");
-    const order = ["Needs you:", "agents are working", "tasks finished", "unread mail"].map((k) => r.text.indexOf(k));
+    const order = ["Needs you:", "agents are working", "tasks closed", "unread mail"].map((k) => r.text.indexOf(k));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(r.text).not.toMatch(/\bidle\b/);                      // a count of idle agents is not news
@@ -89,6 +89,7 @@ describe("briefing: how are my agents doing, in one call", () => {
     expect(att[3].count).toBe(1);                                  // the system's own reminder is not mail for the owner
     expect(r.text).toMatch(/Needs you: 2 decisions, newest first: /);
     const t = r.text;
+    expect(t).toMatch(/1 looks stuck/);
     expect([t.indexOf("decision"), t.indexOf("waiting for input"), t.indexOf("stuck"), t.indexOf("mail about")].every((i, k, a) => i >= 0 && (k === 0 || i > a[k - 1]))).toBe(true);
     expect(t).toMatch(/Pick the database/);
     expect(t).not.toMatch(/Wait for CI/);
@@ -133,7 +134,7 @@ describe("briefing: how are my agents doing, in one call", () => {
     c.clock.t += 2 * 3_600_000;
     const second = await c.brief();
     expect(c.seen.find((s) => s.path === "/events")!.query.since).toBe("120m");
-    expect(second.text).toMatch(/Since your last briefing 2 hours ago, 2 tasks finished/);
+    expect(second.text).toMatch(/Since your last briefing 2 hours ago, 2 tasks closed/);
     c.seen.length = 0;
     await c.brief({ client: "Claude (owner client)", scopes: ["gc:read"] });      // another client has its own memory
     expect(c.seen.find((s) => s.path === "/events")!.query.since).toBe("12h");
@@ -151,7 +152,7 @@ describe("briefing: how are my agents doing, in one call", () => {
     expect(two.text.length).toBeLessThanOrEqual(400);
     const none = await city({ fail: ["status", "sessions", "pending", "gates", "events"] }).brief();
     expect(none.text.length).toBeLessThanOrEqual(400);
-    expect(none.text).toMatch(/couldn't read/);
+    expect(none.text).toBe("I couldn't read the city status, the sessions, the agents waiting for input, the decisions and the recent changes.");
     expect((none.structured as any).unavailable.length).toBe(5);
   });
   it("is a read tool with no required arguments, and a read-only token may call it", () => {
@@ -213,14 +214,27 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     const quiet = await city({ ...noisy, gates: [], events: [], sessions: [S("gc2-wisp-w1", { alias: "claude-william", activity: "idle" })] }).brief();
     expect(quiet.text).toMatch(/Unread mail, none flagged\./);
   });
-  it("says 'N tasks finished' counting only real tasks, naming at most two by title, never automation or agent identities", async () => {
+  it("says 'N tasks closed' counting only real tasks, naming at most two by title, never automation or agent identities", async () => {
     const r = await city(noisy).brief();
-    expect(r.text).toMatch(/In the last 12 hours, 3 tasks finished, including Align contact detail groups and comments/);   // the count is real tasks only; how many get named depends on the 400-character budget
+    expect(r.text).toMatch(/In the last 12 hours, 3 tasks closed, including Align contact detail groups and comments/);   // the count is real tasks only; how many get named depends on the 400-character budget
     expect(r.text).not.toMatch(/order:|sling|ux.?reviewer|195|other change/);
     const roomy = await city({ ...CALM, events: noisyEvents }).brief();                      // with room, two are named
-    expect(roomy.text).toMatch(/3 tasks finished, including Align contact detail groups and comments and Fix the flaky login test\./);
+    expect(roomy.text).toMatch(/3 tasks closed, including Align contact detail groups and comments and Fix the flaky login test\./);
     const none = await city({ ...noisy, events: [closedEv("order:x"), closedEv("crm/gastown.furiosa")] }).brief();
-    expect(none.text).toMatch(/no finished tasks were found/);
+    expect(none.text).toMatch(/no closed tasks were found/);
+  });
+  it.each(["idle", "working"])("prefers the session active bead over an alias match for an %s session", async (activity) => {
+    const sessions = [S("gc2-wisp-s1", { alias: "crm/steve", activity, active_bead: "gcw-a111" })];
+    const inprogress = [
+      { id: "gcw-b222", assignee: "crm/steve", title: "Alias-matched task", updated_at: iso(T0) },
+      { id: "gcw-a111", assignee: "other", title: "Session active task", updated_at: iso(T0 - 1000) },
+    ];
+    const c = city({ ...FIXTURE, sessions, inprogress });
+    const result = await c.brief();
+    expect(result.structured.agents).toEqual([
+      expect.objectContaining({ state: activity, task: { id: "gcw-a111", title: "Session active task" } }),
+    ]);
+    if (activity === "working") expect(result.text).toContain("task: Session active task");
   });
   it("reports turn activity without counting idle agents with in-progress tasks as working", async () => {
     const holds = await city({ ...noisy, sessions: [S("gc2-wisp-a1", { alias: "crm/steve", activity: "idle", active_bead: "gcw-a111" }), S("gc2-wisp-a2", { alias: "gc-architect", activity: "in-turn" }),
@@ -244,7 +258,7 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     expect(r.text).not.toContain("…");
     expect(r.text).not.toMatch(ID_LIKE);
     expect(sentences(r.text).length).toBeLessThanOrEqual(5);
-    const i = ["Needs you:", "working", "finished"].map((k) => r.text.indexOf(k));
+    const i = ["Needs you:", "working", "closed"].map((k) => r.text.indexOf(k));
     expect(i.every((x) => x >= 0) && i[0] < i[1] && i[1] < i[2]).toBe(true);
   });
   it("mail for the owner (from the mayor or marked for them) is said first, ahead of any count", async () => {
@@ -342,7 +356,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect((await c.tool("what_is_working_on").handler({ session: "nobody" })).text).toMatch(/No session matches/);
     expect((await c.tool("what_is_working_on").handler({ session: "sleeper" })).text).toMatch(/not running/);
     const w = await c.tool("what_is_working_on").handler({ session: "bob" });
-    expect(w.text).toMatch(/waiting for input|waiting for you/);
+    expect(w.text).toMatch(/waiting for input/);
   });
 });
 

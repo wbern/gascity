@@ -66,26 +66,36 @@ export async function target(d: Deps, who: WriteCtx | undefined, session?: strin
   return { hit };
 }
 
-/** Which field the state came from, so a derived value says where it came from. */
-export function stateSource(full: any, waiting: boolean): string {
-  if (waiting) return "pending interaction";
-  if (full?.program_status?.state) return "program_status";
-  if (full?.turn?.state) return "turn";
-  if (full?.activity) return "activity";
-  return "state";
-}
 export type AgentState = "waiting for input" | "stuck" | "not running" | "working" | "idle" | "reporting an error" | "unknown";
-/** One place that decides working / idle / waiting / stuck / not running from what the supervisor reports about a session. */
-export function deriveState(full: any, hit: SessionRef, waiting: boolean): AgentState {
-  const ps = full?.program_status?.state as string | undefined;
+
+function observeState(full: any, hit: SessionRef, waiting: boolean): { state: AgentState; source: string } {
+  const ps = full?.program_status?.state;
   const raw = String(full?.state ?? hit.state ?? "");
-  if (waiting || ps === "blocked") return "waiting for input";
-  if (/strand|fail|error|crash|stuck|quarantin|dead/i.test(raw)) return "stuck";
-  if (full?.running === false || hit.running === false || /asleep|closed|stopp|suspend|creating|drain/i.test(raw)) return "not running";
-  if (ps === "error") return "reporting an error";
-  if (ps === "working" || full?.turn?.state === "running" || /work|busy|think|tool|turn/i.test(String(full?.activity ?? ""))) return "working";
-  if (ps === "idle" || ps === "done" || full?.turn?.state === "ended" || /idle|wait|ready/i.test(String(full?.activity ?? ""))) return "idle";
-  return "unknown";
+  const activity = String(full?.activity ?? "");
+  if (waiting) return { state: "waiting for input", source: "pending interaction" };
+  if (ps === "blocked") return { state: "waiting for input", source: "program_status" };
+  if (/strand|fail|error|crash|stuck|quarantin|dead/i.test(raw)) return { state: "stuck", source: "state" };
+  if (full?.running === false || hit.running === false || /asleep|closed|stopp|suspend|creating|drain/i.test(raw)) {
+    return { state: "not running", source: "state" };
+  }
+  if (ps === "error") return { state: "reporting an error", source: "program_status" };
+  if (ps === "working") return { state: "working", source: "program_status" };
+  if (full?.turn?.state === "running") return { state: "working", source: "turn" };
+  if (/work|busy|think|tool|turn/i.test(activity)) return { state: "working", source: "activity" };
+  if (ps === "idle" || ps === "done") return { state: "idle", source: "program_status" };
+  if (full?.turn?.state === "ended") return { state: "idle", source: "turn" };
+  if (/idle|wait|ready/i.test(activity)) return { state: "idle", source: "activity" };
+  return { state: "unknown", source: "state" };
+}
+
+/** Which observation determined the derived state. */
+export function stateSource(full: any, hit: SessionRef, waiting: boolean): string {
+  return observeState(full, hit, waiting).source;
+}
+
+/** Derive activity from what the supervisor reports about a session. */
+export function deriveState(full: any, hit: SessionRef, waiting: boolean): AgentState {
+  return observeState(full, hit, waiting).state;
 }
 
 export type TurnState = "running" | "ended" | "unknown";
@@ -198,7 +208,7 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const ask = pending ? ` It asks: ${clip(clean(pending.prompt ?? pending.kind ?? ""), 140)}${answer}` : "";
         const activity = state === "unknown" ? `I can't see whether ${speakName(label)} is active.` : state === "stuck" ? `${speakName(label)} looks stuck.` : `${speakName(label)} is ${state}.`;
         return { text: clip(`${activity}${ask}`, SPOKEN_MAX),
-          structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending } };
+          structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, hit, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending } };
       }),
     },
     {
