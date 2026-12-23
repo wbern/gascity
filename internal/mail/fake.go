@@ -79,6 +79,41 @@ func (f *Fake) Send(from, to, subject, body string) (Message, error) {
 	return m, nil
 }
 
+// SendInThread creates a message in the thread of the message threadMsgID,
+// which must exist and be addressed to the same recipient as to.
+func (f *Fake) SendInThread(from, to, subject, body, threadMsgID string) (Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.broken {
+		return Message{}, fmt.Errorf("mail provider unavailable")
+	}
+	var ref *fakeMsg
+	for i := range f.messages {
+		if f.messages[i].msg.ID == threadMsgID && !f.messages[i].archived {
+			ref = &f.messages[i]
+			break
+		}
+	}
+	if ref == nil {
+		return Message{}, fmt.Errorf("sending in thread of %q: %w", threadMsgID, ErrNotFound)
+	}
+	if ref.msg.To != to {
+		return Message{}, fmt.Errorf("sending in thread of %q: addressed to %q, not %q: %w", threadMsgID, ref.msg.To, to, ErrThreadRecipientMismatch)
+	}
+	f.seq++
+	m := Message{
+		ID:        fmt.Sprintf("fake-%d", f.seq),
+		From:      from,
+		To:        to,
+		Subject:   subject,
+		Body:      body,
+		CreatedAt: f.now(),
+		ThreadID:  ref.msg.ThreadID,
+	}
+	f.messages = append(f.messages, fakeMsg{msg: m})
+	return m, nil
+}
+
 // Inbox returns unread, non-archived messages for the recipient.
 func (f *Fake) Inbox(recipient string) ([]Message, error) {
 	f.mu.Lock()

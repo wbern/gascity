@@ -2953,6 +2953,13 @@ last-sent state. Dedup needs a provider that can query its own message
 history. The built-in provider can; one that cannot sends normally and says
 so on stderr, because a duplicate notification beats a dropped one.
 
+Use --thread &lt;message-id&gt; to continue an existing thread instead of starting
+a new one: the new message inherits the thread of the referenced message. The
+referenced message must exist and be addressed to the same recipient as &lt;to&gt;;
+otherwise the send is refused and nothing is sent, as it is on a provider that
+cannot continue a thread. (gc mail reply also continues a thread, but always
+addresses the original sender.)
+
 ```
 gc mail send [<to>] [<body>] [flags]
 ```
@@ -2968,6 +2975,7 @@ gc mail send human "Review needed for PR #42"
 gc mail send worker "Priority task" --notify
 gc mail send --all "Status update: tests passing"
 gc mail send worker -s "disk warning" --dedup "disk-warn:hq"
+gc mail send human -s "disk 85%" --thread gc-123
 ```
 
 | Flag | Type | Default | Description |
@@ -2979,6 +2987,7 @@ gc mail send worker -s "disk warning" --dedup "disk-warn:hq"
 | `-m`, `--message` | string |  | message body text |
 | `--notify` | bool |  | request a recipient turn (including a managed wake if not running), even with earlier unread mail |
 | `-s`, `--subject` | string |  | message subject line |
+| `--thread` | string |  | join the thread of this message ID (must be addressed to the same recipient) |
 | `--to` | string |  | recipient address (alternative to positional argument) |
 
 ## gc mail thread

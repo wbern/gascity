@@ -2086,6 +2086,7 @@ func newMailSendCmd(stdout, stderr io.Writer) *cobra.Command {
 	var message string
 	var jsonOut bool
 	var dedupKey string
+	var threadMsgID string
 	cmd := &cobra.Command{
 		Use:   "send [<to>] [<body>]",
 		Short: "Send a message to a session alias or human",
@@ -2108,7 +2109,14 @@ Suppression exits 0. Once the recipient archives the message the stream may
 alert again; senders that want a longer re-alert cadence keep their own
 last-sent state. Dedup needs a provider that can query its own message
 history. The built-in provider can; one that cannot sends normally and says
-so on stderr, because a duplicate notification beats a dropped one.`,
+so on stderr, because a duplicate notification beats a dropped one.
+
+Use --thread <message-id> to continue an existing thread instead of starting
+a new one: the new message inherits the thread of the referenced message. The
+referenced message must exist and be addressed to the same recipient as <to>;
+otherwise the send is refused and nothing is sent, as it is on a provider that
+cannot continue a thread. (gc mail reply also continues a thread, but always
+addresses the original sender.)`,
 		Example: `  gc mail send mayor "Build is green"
   gc mail send mayor -s "Build is green"
   gc mail send myrig/reviewer -s "Need investigation" -m "Attach logs from the last failed run"
@@ -2116,10 +2124,11 @@ so on stderr, because a duplicate notification beats a dropped one.`,
   gc mail send human "Review needed for PR #42"
   gc mail send worker "Priority task" --notify
   gc mail send --all "Status update: tests passing"
-  gc mail send worker -s "disk warning" --dedup "disk-warn:hq"`,
+  gc mail send worker -s "disk warning" --dedup "disk-warn:hq"
+  gc mail send human -s "disk 85%" --thread gc-123`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(_ *cobra.Command, args []string) error {
-			code := cmdMailSendJSON(args, notify, all, from, to, subject, message, dedupKey, jsonOut, stdout, stderr)
+			code := cmdMailSendWithOptions(args, notify, all, from, to, subject, message, mailSendOptions{dedupKey: dedupKey, threadMsgID: threadMsgID}, jsonOut, stdout, stderr)
 			if code != 0 {
 				return errExit
 			}
@@ -2137,7 +2146,9 @@ so on stderr, because a duplicate notification beats a dropped one.`,
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSONL result")
 	cmd.Flags().StringVar(&dedupKey, "dedup", "", "suppress the send while a live message with this dedup key is in the same mailbox (provider permitting)")
 	cmd.MarkFlagsMutuallyExclusive("to", "all")
+	cmd.Flags().StringVar(&threadMsgID, "thread", "", "join the thread of this message ID (must be addressed to the same recipient)")
 	cmd.MarkFlagsMutuallyExclusive("dedup", "all")
+	cmd.MarkFlagsMutuallyExclusive("thread", "all", "dedup")
 	return cmd
 }
 
@@ -2370,7 +2381,26 @@ func cmdMailSend(args []string, notify bool, all bool, from string, to string, s
 // exposed. A non-empty dedupKey routes the send through the provider's
 // [mail.DedupSender] capability so a repeating notifier keeps at most one live
 // copy; an empty dedupKey sends unconditionally.
+//
+//nolint:unparam // test-only CLI shim; the cobra command calls cmdMailSendWithOptions directly
 func cmdMailSendJSON(args []string, notify bool, all bool, from string, to string, subject string, message string, dedupKey string, jsonOut bool, stdout, stderr io.Writer) int {
+	return cmdMailSendWithOptions(args, notify, all, from, to, subject, message, mailSendOptions{dedupKey: dedupKey}, jsonOut, stdout, stderr)
+}
+
+// mailSendOptions are the optional delivery controls of a single-recipient
+// send. The zero value is an unconditional send that starts a new thread.
+type mailSendOptions struct {
+	// dedupKey, when non-empty, routes the send through the provider's
+	// [mail.DedupSender] capability.
+	dedupKey string
+	// threadMsgID, when non-empty, joins the thread of that message through
+	// the provider's [mail.ThreadSender] capability.
+	threadMsgID string
+}
+
+// cmdMailSendWithOptions is cmdMailSendJSON with the full set of delivery
+// controls.
+func cmdMailSendWithOptions(args []string, notify bool, all bool, from string, to string, subject string, message string, opts mailSendOptions, jsonOut bool, stdout, stderr io.Writer) int {
 	mp, code := openCityMailProvider(stderr, "gc mail send")
 	if mp == nil {
 		return code
@@ -2506,7 +2536,7 @@ func cmdMailSendJSON(args []string, notify bool, all bool, from string, to strin
 	}
 
 	rec := openCityRecorder(stderr)
-	return doMailSendJSON(mp, rec, validRecipients, sender, args, nf, dedupKey, jsonOut, stdout, stderr)
+	return doMailSendWithOptions(mp, rec, validRecipients, sender, args, nf, opts, jsonOut, stdout, stderr)
 }
 
 // doMailSend creates a message addressed to a recipient. args is [to, subject, body]
@@ -2521,6 +2551,16 @@ func doMailSend(mp mail.Provider, rec events.Recorder, validRecipients map[strin
 // capability; providers without it fall back to a plain send (fail-open, since
 // a duplicate notification beats a silently dropped one).
 func doMailSendJSON(mp mail.Provider, rec events.Recorder, validRecipients map[string]bool, sender string, args []string, nudgeFn nudgeFunc, dedupKey string, jsonOut bool, stdout, stderr io.Writer) int {
+	return doMailSendWithOptions(mp, rec, validRecipients, sender, args, nudgeFn, mailSendOptions{dedupKey: dedupKey}, jsonOut, stdout, stderr)
+}
+
+// doMailSendWithOptions is doMailSendJSON with the full set of delivery
+// controls. A non-empty opts.threadMsgID routes through the provider's
+// [mail.ThreadSender] capability and, unlike dedup, fails closed: a provider
+// that cannot continue a thread refuses the send rather than silently starting
+// a new one.
+func doMailSendWithOptions(mp mail.Provider, rec events.Recorder, validRecipients map[string]bool, sender string, args []string, nudgeFn nudgeFunc, opts mailSendOptions, jsonOut bool, stdout, stderr io.Writer) int {
+	dedupKey := opts.dedupKey
 	if len(args) < 2 {
 		fmt.Fprintln(stderr, "gc mail send: usage: gc mail send <to> <body>  OR  gc mail send <to> -s <subject> [-m <body>]") //nolint:errcheck // best-effort stderr
 		return 1
@@ -2547,14 +2587,22 @@ func doMailSendJSON(mp mail.Provider, rec events.Recorder, validRecipients map[s
 		suppressed bool
 		err        error
 	)
-	if dedupKey != "" {
+	switch {
+	case opts.threadMsgID != "":
+		ts, ok := mp.(mail.ThreadSender)
+		if !ok {
+			fmt.Fprintln(stderr, "gc mail send: mail provider does not support --thread; nothing sent") //nolint:errcheck // best-effort stderr
+			return 1
+		}
+		m, err = ts.SendInThread(sender, to, subject, body, opts.threadMsgID)
+	case dedupKey != "":
 		if ds, ok := mp.(mail.DedupSender); ok {
 			m, suppressed, err = ds.SendDeduped(sender, to, subject, body, dedupKey)
 		} else {
 			fmt.Fprintln(stderr, "gc mail send: mail provider does not support --dedup; sending without dedup") //nolint:errcheck // best-effort stderr
 			m, err = mp.Send(sender, to, subject, body)
 		}
-	} else {
+	default:
 		m, err = mp.Send(sender, to, subject, body)
 	}
 	telemetry.RecordMailOp(context.Background(), "send", err)

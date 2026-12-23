@@ -3235,3 +3235,123 @@ var (
 	_ mail.Provider    = (*Provider)(nil)
 	_ mail.DedupSender = (*Provider)(nil)
 )
+
+// --- SendInThread (mail.ThreadSender capability) ---
+
+var _ mail.ThreadSender = (*Provider)(nil)
+
+func TestSendInThreadJoinsExistingThreadForSameRecipient(t *testing.T) {
+	p := newTestProvider(beads.NewMemStore())
+
+	first, err := p.Send("devops", "human", "disk 80%", "first alert")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	second, err := p.SendInThread("devops", "human", "disk 85%", "second alert", first.ID)
+	if err != nil {
+		t.Fatalf("SendInThread: %v", err)
+	}
+	if second.ID == first.ID {
+		t.Fatal("SendInThread returned the referenced message instead of a new one")
+	}
+	if second.ThreadID == "" || second.ThreadID != first.ThreadID {
+		t.Fatalf("thread = %q, want %q", second.ThreadID, first.ThreadID)
+	}
+	if second.To != "human" || second.From != "devops" || second.Subject != "disk 85%" || second.Body != "second alert" {
+		t.Fatalf("message = %+v", second)
+	}
+	if second.Read {
+		t.Fatal("new threaded message must be unread")
+	}
+	thread, err := p.Thread(first.ID)
+	if err != nil {
+		t.Fatalf("Thread: %v", err)
+	}
+	if len(thread) != 2 {
+		t.Fatalf("thread has %d messages, want 2", len(thread))
+	}
+	inbox, err := p.Inbox("human")
+	if err != nil {
+		t.Fatalf("Inbox: %v", err)
+	}
+	if len(inbox) != 2 {
+		t.Fatalf("inbox has %d messages, want 2 unread", len(inbox))
+	}
+}
+
+func TestSendInThreadLeavesReferencedMessageUnreadStateAlone(t *testing.T) {
+	p := newTestProvider(beads.NewMemStore())
+	first, err := p.Send("devops", "human", "s", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.MarkRead(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.SendInThread("devops", "human", "s2", "b2", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	inbox, err := p.Inbox("human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inbox) != 1 || inbox[0].Subject != "s2" {
+		t.Fatalf("inbox = %+v, want only the new unread message", inbox)
+	}
+}
+
+func TestSendInThreadRefusesDifferentRecipient(t *testing.T) {
+	store := beads.NewMemStore()
+	p := newTestProvider(store)
+	first, err := p.Send("devops", "human", "s", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.SendInThread("devops", "mayor", "s2", "b2", first.ID)
+	if !errors.Is(err, mail.ErrThreadRecipientMismatch) {
+		t.Fatalf("err = %v, want ErrThreadRecipientMismatch", err)
+	}
+	if inbox, _ := p.Inbox("mayor"); len(inbox) != 0 {
+		t.Fatalf("mayor inbox has %d messages, want 0", len(inbox))
+	}
+	if thread, _ := p.Thread(first.ID); len(thread) != 1 {
+		t.Fatalf("thread has %d messages, want 1", len(thread))
+	}
+}
+
+func TestSendInThreadRefusesMissingMessage(t *testing.T) {
+	p := newTestProvider(beads.NewMemStore())
+	_, err := p.SendInThread("devops", "human", "s", "b", "does-not-exist")
+	if !errors.Is(err, mail.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	if inbox, _ := p.Inbox("human"); len(inbox) != 0 {
+		t.Fatalf("inbox has %d messages, want 0", len(inbox))
+	}
+}
+
+func TestSendInThreadRefusesEmptyReferenceAndRecipient(t *testing.T) {
+	p := newTestProvider(beads.NewMemStore())
+	first, err := p.Send("devops", "human", "s", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.SendInThread("devops", "human", "s", "b", " "); err == nil {
+		t.Fatal("empty thread message id accepted")
+	}
+	if _, err := p.SendInThread("devops", "", "s", "b", first.ID); err == nil {
+		t.Fatal("empty recipient accepted")
+	}
+}
+
+func TestSendInThreadRefusesNonMessageBead(t *testing.T) {
+	store := beads.NewMemStore()
+	p := newTestProvider(store)
+	task, err := store.Create(beads.Bead{Title: "a task", Type: "task", Assignee: "human"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.SendInThread("devops", "human", "s", "b", task.ID); !errors.Is(err, mail.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound for a non-message bead", err)
+	}
+}

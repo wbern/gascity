@@ -149,13 +149,14 @@ func (p *Provider) Send(from, to, subject, body string) (mail.Message, error) {
 	if to == "" {
 		return mail.Message{}, fmt.Errorf("beadmail send: recipient is required")
 	}
-	return p.sendWithExtraMetadata(from, to, subject, body, nil)
+	return p.sendWithExtraMetadata(from, to, subject, body, "", nil)
 }
 
-// sendWithExtraMetadata is the shared body of Send and SendDeduped: resolve
-// the sender route, derive title and thread label, merge extra metadata (the
-// dedup key), and create the message bead.
-func (p *Provider) sendWithExtraMetadata(from, to, subject, body string, extra map[string]string) (mail.Message, error) {
+// sendWithExtraMetadata is the shared body of Send, SendDeduped and
+// SendInThread: resolve the sender route, derive title and thread label (a
+// fresh thread unless threadID is non-empty), merge extra metadata (the dedup
+// key), and create the message bead.
+func (p *Provider) sendWithExtraMetadata(from, to, subject, body, threadID string, extra map[string]string) (mail.Message, error) {
 	from, metadata, err := p.resolveSenderRoute(from)
 	if err != nil {
 		return mail.Message{}, fmt.Errorf("beadmail send: %w", err)
@@ -168,7 +169,9 @@ func (p *Provider) sendWithExtraMetadata(from, to, subject, body string, extra m
 			metadata[k] = v
 		}
 	}
-	threadID := generateThreadID()
+	if threadID == "" {
+		threadID = generateThreadID()
+	}
 	labels := []string{"thread:" + threadID}
 
 	title := subject
@@ -217,11 +220,43 @@ func (p *Provider) SendDeduped(from, to, subject, body, key string) (mail.Messag
 	if suppressed {
 		return existing, true, nil
 	}
-	msg, err := p.sendWithExtraMetadata(from, to, subject, body, map[string]string{mail.DedupKeyMetadataKey: key})
+	msg, err := p.sendWithExtraMetadata(from, to, subject, body, "", map[string]string{mail.DedupKeyMetadataKey: key})
 	if err != nil {
 		return mail.Message{}, false, err
 	}
 	return msg, false, nil
+}
+
+// SendInThread implements the optional [mail.ThreadSender] capability: it
+// creates a message that joins the thread of the message threadMsgID. The
+// referenced message must be a live message bead addressed to the same mailbox
+// as to; "same mailbox" is the inbox's own question, so an alias and the
+// session id behind it match. Any mismatch fails the send rather than starting
+// a new thread, because a caller that asked to continue a thread must not
+// silently fork it.
+func (p *Provider) SendInThread(from, to, subject, body, threadMsgID string) (mail.Message, error) {
+	threadMsgID = strings.TrimSpace(threadMsgID)
+	if threadMsgID == "" {
+		return mail.Message{}, fmt.Errorf("beadmail send: thread message id is required")
+	}
+	if to == "" {
+		return mail.Message{}, fmt.Errorf("beadmail send: recipient is required")
+	}
+	ref, err := p.store.Get(threadMsgID)
+	if err != nil {
+		return mail.Message{}, beadmailError("send in thread", err)
+	}
+	if ref.Type != messageBeadType || isRemovedMessageBead(ref) {
+		return mail.Message{}, beadmailError("send in thread", beads.ErrNotFound)
+	}
+	if !matchesRecipientRoute(p.recipientRoutes(to), ref.Assignee) {
+		return mail.Message{}, fmt.Errorf("beadmail send: thread message %s is addressed to %q, not %q: %w", threadMsgID, ref.Assignee, to, mail.ErrThreadRecipientMismatch)
+	}
+	threadID := extractLabel(ref.Labels, "thread:")
+	if threadID == "" {
+		return mail.Message{}, fmt.Errorf("beadmail send: thread message %s has no thread to join", threadMsgID)
+	}
+	return p.sendWithExtraMetadata(from, to, subject, body, threadID, nil)
 }
 
 func (p *Provider) findLiveDuplicate(to, key string, pendingHandoffOnly bool) (mail.Message, bool, error) {
