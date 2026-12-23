@@ -2,6 +2,10 @@ package main
 
 import (
 	"io"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +22,18 @@ import (
 // syncSessionBeads writes the provider back on the next tick and the rotation
 // is reverted (Fable gate blocker 2 on #357).
 func TestBuildDesiredStateNamedSessionKeepsRotatedPoolProvider(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("stub provider commands are POSIX shell scripts")
+	}
+	// Desired state drops agents whose provider command is not on PATH, so
+	// the test must not depend on codex/claude/agy being installed on the
+	// host (they are absent in the bazel sandbox).
+	binDir := t.TempDir()
+	for _, name := range []string{"codex", "claude", "agy"} {
+		writeExecutable(t, filepath.Join(binDir, name), "#!/bin/sh\nexit 0\n")
+	}
+	t.Setenv("PATH", strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)))
+
 	cityPath := t.TempDir()
 	cfg := testProviderPoolCityConfig()
 	cfg.Agents = []config.Agent{{
