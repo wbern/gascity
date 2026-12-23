@@ -274,8 +274,15 @@ export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitAr
   const r = await waitForReplyOnce(d, who, a);
   const s = r.structured as Record<string, unknown>;
   if (s.continue_wait === undefined || s.turn_complete === true) return r;
+  // Only an empty window is silent: a reply already in hand, or a problem to say (read_timeout, an unavailable cursor), is spoken as its text says.
+  if (s.reply_available === true || (s.reason !== undefined && s.reason !== "wait_deadline")) return r;
+  // The budget is enforced here, not only advised: elapsed_s counts from the send, and past the budget the chain ends.
+  const sentAt = a.handle ? d.markers?.resolve(who?.principal ?? who?.client ?? "", a.handle)?.since : undefined;
+  const elapsedS = sentAt === undefined ? undefined : Math.max(0, Math.floor(((d.clock ?? realClock).now() - sentAt) / 1000));
+  const withElapsed = elapsedS === undefined ? s : { ...s, elapsed_s: elapsedS };
+  if (elapsedS !== undefined && elapsedS >= FOLLOW_BUDGET_S) return { ...r, structured: withElapsed };
   // Not final: say how to keep following, and that the person hears nothing until the answer, a blocker or the budget's end.
-  return { ...r, structured: { ...s, keep_following: { silent: true, until: "turn_complete", budget_s: FOLLOW_BUDGET_S, instruction: FOLLOW_INSTRUCTION } } };
+  return { ...r, structured: { ...withElapsed, keep_following: { silent: true, until: "turn_complete", budget_s: FOLLOW_BUDGET_S, instruction: FOLLOW_INSTRUCTION } } };
 }
 
 async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {

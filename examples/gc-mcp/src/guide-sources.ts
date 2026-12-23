@@ -33,7 +33,7 @@ export const GUIDE_SOURCES = {
   "reply": {
     "repository": "wbern/gascity",
     "path": "examples/gc-mcp/src/voice.ts",
-    "sha256": "dd9a0e06e0d637439e83475f087e8e03b143931fe4bfbe5e39dbbc48b02d8b81"
+    "sha256": "41c70c44c8bf450d8ff5d4a21ab95aeac4ad406f53976e5bf51837856ecaafc8"
   },
   "agents": {
     "repository": "wbern/gascity",
