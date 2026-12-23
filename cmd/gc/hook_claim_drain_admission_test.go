@@ -20,11 +20,14 @@ import (
 // drainAdmissionClaimRun runs the post-claim hand-over (the step that records the
 // claim as started) for a seat whose controller drain admission is open and whose
 // row still reads active, with the production drain probe.
-func drainAdmissionClaimRun(t *testing.T, verdict hookAdoptionVerdict) (fixture s1FileAdmissionFixture, code int, stdout string, released []hookClaimReleaseRecord, acked bool) {
+func drainAdmissionClaimRun(t *testing.T, verdict hookAdoptionVerdict, prepare ...func(*testing.T, s1FileAdmissionFixture)) (fixture s1FileAdmissionFixture, code int, stdout string, released []hookClaimReleaseRecord, acked bool) {
 	t.Helper()
 	fixture = newS1FileAdmissionFixture(t, "in_progress", "worker-1")
 	if _, err := sessionFrontDoor(fixture.store).BeginControllerDrainAdmission(fixture.seat.ID, fixture.fence); err != nil {
 		t.Fatalf("beginning the controller drain admission: %v", err)
+	}
+	for _, fn := range prepare {
+		fn(t, fixture)
 	}
 	row, err := fixture.store.Get(fixture.seat.ID)
 	if err != nil {
@@ -147,4 +150,40 @@ func TestHookDrainPendingSeesAnOpenDrainAdmission(t *testing.T) {
 	if pending, err := sessionDrainPendingVia(sessionCurrentClaimFrontDoor, fixture.seat.ID); err != nil || !pending {
 		t.Fatalf("after the drain admission opened: pending=%v err=%v, want true", pending, err)
 	}
+}
+
+// A closed session row that still carries a matching drain admission is the
+// stale-session fence's business: the probe reads false and the hook does not
+// answer drain_pending.
+func TestHookDrainPendingIgnoresClosedRowWithDrainAdmission(t *testing.T) {
+	closeSeat := func(t *testing.T, fixture s1FileAdmissionFixture) {
+		t.Helper()
+		if err := fixture.store.Close(fixture.seat.ID); err != nil {
+			t.Fatalf("closing the session row: %v", err)
+		}
+	}
+
+	t.Run("probe", func(t *testing.T) {
+		fixture := newS1FileAdmissionFixture(t, "open", "")
+		if _, err := sessionFrontDoor(fixture.store).BeginControllerDrainAdmission(fixture.seat.ID, fixture.fence); err != nil {
+			t.Fatal(err)
+		}
+		closeSeat(t, fixture)
+		if open, err := sessionFrontDoor(fixture.store).DrainAdmissionOpen(fixture.seat.ID); err != nil || open {
+			t.Fatalf("DrainAdmissionOpen on a closed row = %v, %v; want false, nil", open, err)
+		}
+		if pending, err := sessionDrainPendingVia(sessionCurrentClaimFrontDoor, fixture.seat.ID); err != nil || pending {
+			t.Fatalf("drain probe on a closed row = %v, %v; want false, nil", pending, err)
+		}
+	})
+
+	t.Run("hook", func(t *testing.T) {
+		_, _, stdout, _, _ := drainAdmissionClaimRun(t, hookClaimMinted, closeSeat)
+		if strings.Contains(stdout, `"reason":"`+hookClaimReasonDrainPending+`"`) {
+			t.Errorf("stdout = %s, want the stale-session answer, not drain_pending", stdout)
+		}
+		if !strings.Contains(stdout, `"reason":"`+hookClaimReasonStaleSession+`"`) {
+			t.Errorf("stdout = %s, want the stale-session answer", stdout)
+		}
+	})
 }

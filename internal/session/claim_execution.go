@@ -203,6 +203,11 @@ func (s *Store) DrainAdmissionOpen(id string) (bool, error) {
 	case err != nil:
 		return false, err
 	}
+	// executionBead also returns closed rows; a closed session is the stale-session
+	// fence's business, not a pending drain.
+	if row.Status == "closed" {
+		return false, nil
+	}
 	cell, err := DecodeWorkStarted(row.Metadata[WorkStartedKey])
 	if err != nil {
 		return false, err
