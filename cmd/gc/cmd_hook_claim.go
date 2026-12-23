@@ -2116,6 +2116,21 @@ func writeHookClaimWorkResultForBead(result hookClaimJSONResult, bead beads.Bead
 				// stale-session drain (exit 1), with the claim's custody untouched.
 				return writeHookClaimDrain(hookClaimLabel, hookClaimReasonStaleSession, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(ops.DrainAck), stdout, stderr)
 			}
+			if errors.Is(err, session.ErrExecutionDraining) {
+				// The controller's drain admission closed this seat to new work
+				// between the pre-claim fences and this record. The incarnation
+				// matched, since the record is fenced on it, so giving back a claim
+				// this invocation minted cannot cross a replacement's ownership: it
+				// is the F-D unwind, not parked on a seat that will never run it.
+				// An adopted claim keeps its custody (the drain-ack census owns
+				// it), but the turn is still told to drain rather than handed a
+				// bare exit 1.
+				if minted {
+					cause := fmt.Sprintf("claim of %s landed on session %s after its drain admission closed; releasing it rather than parking it", bead.ID, opts.SessionID)
+					unwindUndeliveredHookClaim(hookClaimReleaseReasonDraining, cause, bead, opts, ops, dir, hookStartedKeyFor(ops, dir, bead.ID, verdict), stderr)
+				}
+				return writeHookClaimDrainPending(hookClaimLabel, opts.SessionID, opts, ops, dir, stdout, stderr)
+			}
 			return 1
 		}
 		if err := writer.UpdateIfMatch(current.ID, current.Revision, beads.UpdateOpts{Status: &current.Status, Assignee: &current.Assignee}); err != nil {

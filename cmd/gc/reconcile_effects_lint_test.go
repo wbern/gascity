@@ -296,7 +296,7 @@ var effectLintSessionReads = []string{
 	"ResolveAddress", "ResolveID", "ResolveIDAllowClosed", "ResolveIDByExactID", "ResolveMailboxAddress", "Store",
 	"WaitNudgeIDs", "WaitsForSession", "Holds", "ResumeHeldRefusal",
 	"UpdateRowFenced",
-	"ExecutionEvidence", "InspectDrainAdmission", // read the work_started cell; neither writes
+	"DrainAdmissionOpen", "ExecutionEvidence", "InspectDrainAdmission", // read the work_started cell; none writes
 }
 
 // Kills a session.Store writer dropped from the lint, or added to
