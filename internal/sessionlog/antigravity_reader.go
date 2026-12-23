@@ -285,7 +285,7 @@ func convertAgyEntry(raw agyLogEntry, rawLine []byte, pendingCallIDs *[]string, 
 func agyErrorEntry(raw agyLogEntry, rawLine []byte, ts time.Time, uuid string) *Entry {
 	message := firstTrimmedNonEmpty(raw.Error, raw.Content)
 	if message == "" {
-		return nil
+		message = "Antigravity reported an error"
 	}
 	return &Entry{
 		UUID:      uuid,

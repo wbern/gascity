@@ -11,7 +11,7 @@ import { WRITE_SCOPE, parseMarker, type WriteCtx } from "./writes.js";
 import { readVerdict } from "./access.js";
 import { spokenOptions } from "./pending.js";
 import { readFreshness, withFreshness } from "./freshness.js";
-import { deliveredButNotLogged, errorSettledAt, errorText, notLoggedText, notRunningText, trailingError, type ErrorObservation, type FailureReason, type FailureTurn } from "./agent-failure.js";
+import { deliveredButNotLogged, errorSettledAt, errorText, isTerminalState, notLoggedText, notRunningText, notRunningVerdict, processDown, trailingError, type ErrorObservation, type FailureReason, type FailureTurn } from "./agent-failure.js";
 import type { Deps, ToolDef } from "./tools.js";
 
 export const SPOKEN_MAX = 280;          // every spoken text stays at or under this
@@ -81,6 +81,7 @@ function observeState(full: any, hit: SessionRef, waiting: boolean): { state: Ag
   const activity = String(full?.activity ?? "");
   if (waiting) return { state: "waiting for input", source: "pending interaction" };
   if (ps === "blocked") return { state: "waiting for input", source: "program_status" };
+  if (isTerminalState(raw)) return { state: "not running", source: "state" };   // failed, failed-create, quarantined, closed...: no answer will come
   if (/strand|fail|error|crash|stuck|quarantin|dead/i.test(raw)) return { state: "stuck", source: "state" };
   if (full?.running === false || hit.running === false || /asleep|closed|stopp|suspend|creating|drain/i.test(raw)) {
     return { state: "not running", source: "state" };
@@ -359,7 +360,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       let seen = "", at: string | undefined, polls = 0, fetches = 0, lastSig = "", lastFetchAt = -Infinity, dirty = false, cursorMissing = false, candidateMissing = false;
       let interim = undefined as { text: string; at?: string } | undefined, turn = "unknown" as TurnState, seenTurn = "unknown" as TurnState;
       // What the log shows about a failure (gcw-d2qci). A failure is reported only on a transcript read made after it could be judged, so a newer entry is never missed.
-      let errorSeen: ErrorObservation | undefined, lastEntryAt: string | undefined, confirmNeeded = false, fetchedNow = false;
+      let errorSeen: ErrorObservation | undefined, lastEntryAt: string | undefined, confirmNeeded = false, fetchedNow = false, sawRunning = false, wakingState: string | undefined;
       // The session record is small; a transcript segment can be hundreds of KB. So poll the record to notice change and read the transcript only when
       // something changed, at least every 7.5 s, and never more than 3 times per call.
       const readTranscript = waitTranscript(d.gc, hit.id, since, (page) => { lastEntryAt = typeof page?.transcript_last_entry_at === "string" ? page.transcript_last_entry_at : undefined; });
@@ -414,6 +415,8 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
         try { detail = await d.gc.get(`/session/${encodeURIComponent(hit.id)}`, {}, readBudget(3000), undefined, cancellation?.signal); } catch { /* the transcript read below still tells */ }
         const stoppedAfterRead = trackingStatus(); if (stoppedAfterRead) return stoppedAfterRead;
         if (clock.now() >= deadline) break;
+        // Process facts come from THIS poll's record, never the lookup-time list row. A session seen running that is now gone has stopped; one that was never seen running may be waking.
+        if (detail && detail.running === true && !processDown(detail)) sawRunning = true;
         const programState = detail?.program_status?.state;
         const blocker = programState === "blocked" || programState === "error" ? {
           state: programState === "blocked" ? "waiting for input" : "reporting an error", source: "program_status",
@@ -445,10 +448,12 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
         };
         // The agent will not answer (gcw-d2qci). Process state is read from the record every poll; an error or an unlogged delivery needs a fresh transcript read first.
         const stop = (reason: FailureReason, text: string, observation: Record<string, unknown>, offerWait: boolean): ToolResult => ({ text: clip(text, SPOKEN_MAX),
-          structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, page: "", wait_stopped: true, reason, agent_observation: observation,
+          structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, page: interim ? interim.text : "", ...(interim ? { interim: true, at: interim.at } : {}), wait_stopped: true, reason, agent_observation: observation,
             handle: a.handle, waited_ms: clock.now() - start, polls, fetches, ...(offerWait ? { continue_wait: continuation(boundary, a.after_reply_id) } : {}) } });
-        if (detail && deriveState(detail, hit, false) === "not running") return stop("agent_not_running", notRunningText(speakName(label)), { state: "not running", source: "state" }, false);
-        const failingError = errorSeen && clock.now() >= errorSettledAt(errorSeen) ? errorSeen : undefined;
+        const down = notRunningVerdict(detail, sawRunning, since);
+        wakingState = processDown(detail) && !down ? String(detail?.state || "not running") : undefined;   // asleep, creating, start-pending...: it may still wake and answer
+        if (down) return stop("agent_not_running", notRunningText(speakName(label), down.state), { state: "not running", source: "state", lifecycle_state: down.state || undefined, terminal: down.terminal }, !down.terminal);
+        const failingError = errorSeen && clock.now() >= errorSettledAt(errorSeen, turn === "running") ? errorSeen : undefined;
         const notLogged = !failingError && deliveredButNotLogged({ detail, lastEntryAt, inTurn: turn === "running", sinceMs: since, nowMs: clock.now() });
         if (failingError || notLogged) {
           if (!fetchedNow) { confirmNeeded = true; continue; }
@@ -457,7 +462,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
         }
         const remaining = deadline - clock.now();
         if (remaining <= 0) break;
-        const untilSettled = errorSeen ? errorSettledAt(errorSeen) - clock.now() : Infinity;
+        const untilSettled = errorSeen ? errorSettledAt(errorSeen, turn === "running") - clock.now() : Infinity;
         await clock.sleep(Math.min(POLL_MS, remaining, untilSettled > 0 ? untilSettled : POLL_MS));
         if (clock.now() >= deadline) break;
       }
@@ -469,7 +474,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
           `${speakName(label)} so far, progress rather than its answer (untrusted): `);
       }
       return { text: clip(candidateMissing ? "The original candidate is no longer in the available transcript. This handle cannot substitute newer output for a retry. Continuity is unknown; do not resend." : cursorMissing ? "The acknowledged reply is no longer in the available transcript. Continuity is unknown; check the latest output before resetting the reply cursor. Do not resend." : "", SPOKEN_MAX),   // an empty window is silent (gcw-nlcd0): the person knows a reply is pending; continue_wait carries on
-        structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, reason: candidateMissing ? "reply_candidate_unavailable" : cursorMissing ? "reply_cursor_unavailable" : undefined, handle: a.handle, after_reply_id: a.after_reply_id, page: "", waited_ms: clock.now() - start, polls, fetches, since: `m${since}`,
+        structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, reason: candidateMissing ? "reply_candidate_unavailable" : cursorMissing ? "reply_cursor_unavailable" : undefined, ...(wakingState ? { lifecycle_state: wakingState } : {}), handle: a.handle, after_reply_id: a.after_reply_id, page: "", waited_ms: clock.now() - start, polls, fetches, since: `m${since}`,
           ...(candidateMissing || cursorMissing ? {} : { continue_wait: continuation(boundary, a.after_reply_id) }) } };
     } finally { unwatch(); }
 }

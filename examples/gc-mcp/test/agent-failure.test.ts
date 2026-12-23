@@ -106,7 +106,7 @@ describe("(b) the agent process is gone", () => {
     const r = await f.tool().handler({ handle: f.handle, max_seconds: 20 });
     expect(r.structured).toMatchObject({ reason: "agent_not_running", complete: false, completion: "not_proven", reply_available: false, wait_stopped: true });
     expect(r.text).toMatch(/is not running; the message was not answered/);
-    expect(r.structured.continue_wait).toBeUndefined();
+    expect(r.structured.continue_wait).toBeDefined();
     expect(f.clock.t).toBeLessThanOrEqual(T0 + 4_000 + 1_500);
   });
 
@@ -123,9 +123,81 @@ describe("(b) the agent process is gone", () => {
   });
 
   it("a Task probe completes with the blocker", async () => {
-    const f = fixture({ turns: () => [OLD], detail: () => ({ running: false }) });
+    const f = fixture({ turns: () => [OLD], detail: () => ({ running: false, last_nudge_delivered_at: iso(T0 + 500) }) });
     const probe = outcomeOf(await f.tool().handler({ handle: f.handle, max_seconds: 1 }));
     expect(probe.state).toBe("completed");
+  });
+});
+
+describe("(b2) a session that is down is a blocker only when it will not answer", () => {
+  const wait = (f: ReturnType<typeof fixture>, n = 30) => f.tool().handler({ handle: f.handle, max_seconds: n });
+  it("an asleep session that wakes and replies gets no blocker", async () => {
+    const f = fixture({
+      turns: (t) => [OLD, ...(t >= T0 + 6_000 ? [asst(T0 + 6_000, "I am awake.")] : [])],
+      detail: (t) => (t < T0 + 3_000 ? { state: "asleep", running: false } : t < T0 + 6_000 ? { state: "active", running: true, activity: "working" } : { state: "active", running: true }),
+    });
+    const r = await wait(f);
+    expect(r.structured.reason).toBeUndefined();
+    expect(r.structured).toMatchObject({ reply_available: true, page: "I am awake." });
+  });
+  it("an asleep session that has not woken keeps waiting and says its state", async () => {
+    const f = fixture({ turns: () => [OLD], detail: () => ({ state: "asleep", running: false }) });
+    const r = await wait(f, 5);
+    expect(r.structured.reason).toBeUndefined();
+    expect(r.structured).toMatchObject({ lifecycle_state: "asleep" });
+    expect(r.structured.continue_wait).toBeDefined();
+  });
+  it("creating -> active -> reply is delivered with no blocker", async () => {
+    const f = fixture({
+      turns: (t) => [OLD, ...(t >= T0 + 8_000 ? [asst(T0 + 8_000, "Ready.")] : [])],
+      detail: (t) => (t < T0 + 4_000 ? { state: "creating", running: false } : { state: "active", running: true }),
+    });
+    const r = await wait(f);
+    expect(r.structured.reason).toBeUndefined();
+    expect(r.structured).toMatchObject({ page: "Ready." });
+  });
+  it("running, then gone, is a blocker that offers continue_wait", async () => {
+    const f = fixture({ turns: () => [OLD], detail: (t) => (t >= T0 + 4_000 ? { state: "asleep", running: false } : {}) });
+    const r = await wait(f);
+    expect(r.structured).toMatchObject({ reason: "agent_not_running" });
+    expect(r.structured.continue_wait).toBeDefined();
+  });
+  it("delivered and since stopped is a blocker even if never seen running", async () => {
+    const f = fixture({ turns: () => [OLD], detail: () => ({ state: "asleep", running: false, last_nudge_delivered_at: iso(T0 + 500) }) });
+    expect((await wait(f, 5)).structured.reason).toBe("agent_not_running");
+  });
+  for (const state of ["quarantined", "failed", "failed-create", "closed", "archived", "orphaned", "expired", "canceled"]) {
+    it(`${state} is reported at once, naming the state`, async () => {
+      const f = fixture({ turns: () => [OLD], detail: () => ({ state, running: false }) });
+      const r = await wait(f, 5);
+      expect(r.structured).toMatchObject({ reason: "agent_not_running", wait_stopped: true });
+      expect(r.text).toContain(state);
+      expect(r.structured.continue_wait).toBeUndefined();
+    });
+  }
+  it("session_state calls quarantined not running, not stuck", async () => {
+    const f = fixture({ turns: () => [OLD], detail: () => ({ state: "quarantined", running: false }) });
+    expect((await f.tool("session_state").handler({ session: "s1" })).structured.state).toBe("not running");
+  });
+});
+
+describe("(a2) retries and interim text", () => {
+  it("an error followed by a reply 30 s later while the turn runs gives no blocker", async () => {
+    const retry = errorTurn(T0 + 1_000, "provider_error", "503 (attempt 1/2)", "503");
+    const f = fixture({
+      turns: (t) => [OLD, retry, ...(t >= T0 + 31_000 ? [asst(T0 + 31_000, "Back.")] : [])],
+      detail: (t) => (t < T0 + 31_000 ? { activity: "working", turn: { state: "running" } } : {}),
+    });
+    let r = await f.tool().handler({ handle: f.handle, max_seconds: 20 });
+    for (let i = 0; i < 3 && !r.structured.reply_available; i++) { expect(r.structured.reason).toBeUndefined(); r = await f.tool().handler({ handle: f.handle, max_seconds: 20 }); }
+    expect(r.structured.reason).toBeUndefined();
+    expect(r.structured).toMatchObject({ page: "Back." });
+  });
+  it("a stop carries the interim text already read", async () => {
+    const f = fixture({ turns: () => [OLD, asst(T0 + 500, "Starting on it."), USAGE], detail: () => ({ running: true, state: "active", activity: "working", turn: { state: "running" } }) });
+    f.clock.t = T0 + 70_000;
+    const r = await f.tool().handler({ handle: f.handle, max_seconds: 1 });
+    expect(r.structured).toMatchObject({ reason: "agent_reported_error", page: "Starting on it.", interim: true });
   });
 });
 
@@ -141,7 +213,7 @@ describe("(c) delivered, but nothing was ever logged", () => {
     const early = await f.tool().handler({ handle: f.handle, max_seconds: 20 });
     expect(early.structured).toMatchObject({ reply_available: false });
     expect(early.structured.reason).toBeUndefined();
-    f.clock.t = T0 + 60_000;
+    f.clock.t = T0 + 61_000;   // 60 s after the delivery at T0+500
     const r = await f.tool().handler({ handle: f.handle, max_seconds: 20 });
     expect(r.structured).toMatchObject({ reason: "no_transcript_after_send", complete: false, completion: "not_proven", reply_available: false });
     expect(r.text).toBe("helper received the message but its log shows no sign of working on it; it may have failed. Check session_state or peek.");
