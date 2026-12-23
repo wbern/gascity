@@ -2961,3 +2961,28 @@ func TestResolvedWorkerRuntimeDropsStaleResumeCommandAfterProviderSwitch(t *test
 		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
 }
+
+// A provider_pool session that rotated to a later pool entry must resume on
+// that entry's engine outside the reconciler (attach / API wake), never on
+// provider_pool[0]: a transcript never crosses engines.
+func TestResolveWorkerRuntimeProviderWithConfigHonorsRotatedPoolProvider(t *testing.T) {
+	cfg := &config.City{
+		Workspace: config.Workspace{Name: "test-city"},
+		Agents: []config.Agent{
+			{Name: "crew", ProviderPool: []string{"codex-crew", "claude-x"}},
+		},
+		Providers: map[string]config.ProviderSpec{
+			"codex-crew": {Command: "true", Args: []string{"codex"}},
+			"claude-x":   {Command: "true", Args: []string{"claude"}},
+		},
+	}
+	info := session.Info{Template: "crew", Provider: "claude-x"}
+
+	resolved, _ := resolveWorkerRuntimeProviderWithConfigAndMetadata(cfg, info, "agent", map[string]string{"agent_name": "crew"})
+	if resolved == nil {
+		t.Fatal("resolveWorkerRuntimeProviderWithConfigAndMetadata() = nil")
+	}
+	if got := resolved.Name; got != "claude-x" {
+		t.Fatalf("resolved.Name = %q, want claude-x (the row's rotated pool provider)", got)
+	}
+}

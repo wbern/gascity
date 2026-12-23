@@ -99,3 +99,33 @@ func TestAgentPatchAndClone_ProviderPool(t *testing.T) {
 		t.Fatalf("cleared ProviderPool = %v, want empty", base.ProviderPool)
 	}
 }
+
+func TestAgentBindPoolSessionProvider(t *testing.T) {
+	pooled := Agent{Name: "crew", ProviderPool: []string{"codex-crew", "claude-x"}}
+
+	if got := pooled.BindPoolSessionProvider("claude-x").Provider; got != "claude-x" {
+		t.Fatalf("row provider in pool: Provider = %q, want claude-x", got)
+	}
+	if got := pooled.BindPoolSessionProvider(" claude-x ").Provider; got != "claude-x" {
+		t.Fatalf("row provider with whitespace: Provider = %q, want claude-x", got)
+	}
+	if got := pooled.BindPoolSessionProvider("other").Provider; got != "" {
+		t.Fatalf("row provider outside pool: Provider = %q, want unchanged empty", got)
+	}
+	if got := pooled.BindPoolSessionProvider("").Provider; got != "" {
+		t.Fatalf("empty row provider: Provider = %q, want unchanged empty", got)
+	}
+	if pooled.Provider != "" {
+		t.Fatalf("receiver mutated: Provider = %q", pooled.Provider)
+	}
+
+	explicit := Agent{Name: "crew", Provider: "codex-crew", ProviderPool: []string{"codex-crew", "claude-x"}}
+	if got := explicit.BindPoolSessionProvider("claude-x").Provider; got != "claude-x" {
+		t.Fatalf("explicit provider + pool: Provider = %q, want row provider claude-x", got)
+	}
+
+	plain := Agent{Name: "solo", Provider: "codex-crew"}
+	if got := plain.BindPoolSessionProvider("claude-x").Provider; got != "codex-crew" {
+		t.Fatalf("no pool: Provider = %q, want codex-crew unchanged", got)
+	}
+}

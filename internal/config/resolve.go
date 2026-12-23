@@ -998,3 +998,24 @@ func providerBoolFieldSet(r ResolvedProvider, field string) bool {
 	_, ok := r.Provenance.FieldLayer[field]
 	return ok
 }
+
+// BindPoolSessionProvider returns a copy of a pinned to the provider a session
+// row recorded, when a declares provider_pool and sessionProvider is one of
+// its entries. Otherwise it returns a unchanged. Any path that resolves a
+// live session's runtime from its agent template outside the reconciler
+// (attach, wake, submit, nudge, API options) must bind first. Without it,
+// ResolveProvider picks provider or provider_pool[0], and a session rotated
+// to a later pool entry would resume on another engine's transcript.
+func (a Agent) BindPoolSessionProvider(sessionProvider string) Agent {
+	target := strings.TrimSpace(sessionProvider)
+	if target == "" || len(a.ProviderPool) == 0 {
+		return a
+	}
+	for _, entry := range a.ProviderPool {
+		if strings.TrimSpace(entry) == target {
+			a.Provider = target
+			return a
+		}
+	}
+	return a
+}

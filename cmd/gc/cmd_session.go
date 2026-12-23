@@ -2127,6 +2127,7 @@ func buildResumeCommand(cityPath string, cfg *config.City, info session.Info, se
 	found, foundAgent := resolveAgentIdentity(cfg, info.Template, "")
 	if session.UseAgentTemplateForProviderResolution(sessionKind, metadata, info.Provider, found.Provider, foundAgent) {
 		if foundAgent {
+			found = found.BindPoolSessionProvider(info.Provider)
 			if resolved, err := config.ResolveProvider(&found, &cfg.Workspace, cfg.Providers, exec.LookPath); err == nil {
 				return buildResolved(resolved)
 			}

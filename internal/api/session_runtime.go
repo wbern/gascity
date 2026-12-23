@@ -715,6 +715,7 @@ func (s *Server) resolveSessionRuntimeWithMetadata(info session.Info, metadata m
 		sessionKind := legacySessionKind(metadata)
 		if session.UseAgentTemplateForProviderResolution(sessionKind, metadata, info.Provider, agentCfg.Provider, agentFound) {
 			if agentFound {
+				agentCfg = agentCfg.BindPoolSessionProvider(info.Provider)
 				candidate, err := config.ResolveProvider(&agentCfg, &cfg.Workspace, cfg.Providers, exec.LookPath)
 				if err == nil {
 					candidateWorkDir, workDirErr := s.resolveSessionWorkDir(agentCfg, agentCfg.QualifiedName())

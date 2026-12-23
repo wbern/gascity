@@ -944,6 +944,7 @@ func resolveProviderForSessionOptions(info session.Info, metadata map[string]str
 		if !agentFound {
 			return nil, fmt.Errorf("agent template %q not found", info.Template)
 		}
+		agent = agent.BindPoolSessionProvider(info.Provider)
 		return config.ResolveProvider(&agent, &cfg.Workspace, cfg.Providers, exec.LookPath)
 	}
 	var lastErr error
