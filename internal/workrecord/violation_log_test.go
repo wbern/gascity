@@ -40,8 +40,15 @@ func TestRecordViolationsWritesOneWellFormedLine(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &m); err != nil {
 		t.Fatalf("not JSON: %v", err)
 	}
-	for k, want := range map[string]any{"door": "cli", "bead": "gci-1", "gc.work_outcome": "shipped",
-		"commit": "abc123", "branch": "feat/x", "mode": "warn-only", "blocked": false} {
+	for k, want := range map[string]any{
+		"door":            "cli",
+		"bead":            "gci-1",
+		"gc.work_outcome": "shipped",
+		"commit":          "abc123",
+		"branch":          "feat/x",
+		"mode":            "warn-only",
+		"blocked":         false,
+	} {
 		if m[k] != want {
 			t.Errorf("%s = %v, want %v", k, m[k], want)
 		}

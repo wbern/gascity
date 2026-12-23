@@ -45,11 +45,11 @@ type violationRecord struct {
 	Reasons []string `json:"reasons"`
 }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
+func truncate(s string) string {
+	if len(s) <= maxLoggedFieldBytes {
 		return s
 	}
-	return s[:n]
+	return s[:maxLoggedFieldBytes]
 }
 
 // ViolationLogPath returns the log path for a city ("" when cityPath is empty).
@@ -82,15 +82,15 @@ func RecordViolations(cityPath, door string, bead beads.Bead, enforce bool, viol
 		if i == maxLoggedReasons {
 			break
 		}
-		reasons = append(reasons, truncate(v, maxLoggedFieldBytes))
+		reasons = append(reasons, truncate(v))
 	}
 	rec := violationRecord{
 		TS:      time.Now().UTC().Format(time.RFC3339),
 		Door:    door,
-		Bead:    truncate(bead.ID, maxLoggedFieldBytes),
-		Outcome: truncate(bead.Metadata[beadmeta.WorkOutcomeMetadataKey], maxLoggedFieldBytes),
-		Commit:  truncate(bead.Metadata[beadmeta.WorkCommitMetadataKey], maxLoggedFieldBytes),
-		Branch:  truncate(bead.Metadata[beadmeta.WorkBranchMetadataKey], maxLoggedFieldBytes),
+		Bead:    truncate(bead.ID),
+		Outcome: truncate(bead.Metadata[beadmeta.WorkOutcomeMetadataKey]),
+		Commit:  truncate(bead.Metadata[beadmeta.WorkCommitMetadataKey]),
+		Branch:  truncate(bead.Metadata[beadmeta.WorkBranchMetadataKey]),
 		Mode:    mode,
 		Blocked: enforce,
 		Reasons: reasons,
