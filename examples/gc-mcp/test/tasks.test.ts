@@ -385,3 +385,71 @@ describe("gcw-nlcd0: a deferred send is confirmed only as sent (William, 2026-12
     } finally { await client.close(); }
   });
 });
+
+describe("gcw-i4rq1: a reply that takes minutes reaches the person without them asking again", () => {
+  const THREE_MIN = 180_000;
+  const spoken = (r: { content?: unknown; structuredContent?: unknown }) => textOf(r).split("\n").filter((l) => l !== JSON.stringify(r.structuredContent)).join("\n");
+
+  it("a client without Tasks: the send confirms within seconds, then chained continue_wait calls follow silently until the final answer lands 3 minutes later", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
+    try {
+      const t0 = a.clock.now();
+      let r = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests", wait: 20 } });
+      expect(a.clock.now() - t0).toBeLessThanOrEqual(5_000);   // a send never holds the line for most of a minute
+      expect(spoken(r)).toBe("Sent to helper.");
+      let calls = 0;
+      for (; calls < 40; calls++) {
+        const s = r.structuredContent as { turn_complete?: boolean; continue_wait?: { tool: string; arguments: Record<string, unknown> }; keep_following?: { silent: boolean; until: string; budget_s: number; instruction: string } };
+        if (s.turn_complete === true) break;
+        expect(s.keep_following).toMatchObject({ silent: true, until: "turn_complete", budget_s: 300 });
+        expect(s.keep_following!.instruction).toMatch(/speak nothing/);
+        expect(s.continue_wait!.tool).toBe("wait_for_reply");
+        expect(Number(s.continue_wait!.arguments.max_seconds)).toBe(20);   // the chain waits as long as the send asked, not the quick look
+        if (a.clock.now() - t0 >= THREE_MIN) a.end();
+        r = await client.callTool({ name: s.continue_wait!.tool, arguments: s.continue_wait!.arguments });
+        expect(spoken(r)).not.toMatch(/timed out|time out/i);
+      }
+      expect(calls).toBeGreaterThanOrEqual(7);                  // 3 minutes of 20 s waits
+      expect(r.structuredContent).toMatchObject({ turn_complete: true, page: FINAL });
+      expect(a.clock.now() - t0).toBeLessThan(THREE_MIN + 60_000);
+      expect(a.s.posts).toHaveLength(1);                         // following never sends again
+    } finally { await client.close(); }
+  });
+
+  it("a Tasks client: the first look returns a task at once, and tasks/get completes it when the reply lands 3 minutes later", async () => {
+    const a = agent();
+    const b = await start(a);
+    const { client, tasks } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+    try {
+      const out = await sendThenFollow(tasks);
+      expect(out.kind).toBe("task");
+      if (out.kind !== "task") return;
+      await a.clock.sleep(THREE_MIN);
+      expect((await tasks.get(out.task.taskId)).status).toBe("working");
+      a.end();
+      const done = await tasks.get(out.task.taskId);
+      expect(done.status).toBe("completed");
+      if (done.status === "completed") expect(textOf(done.result)).toContain(FINAL);
+    } finally { await client.close(); }
+  });
+
+  it("every tools/call audit line records the era, whether Tasks were declared and the client's name and version, and nothing it said", async () => {
+    const a = agent();
+    const b = await start(a);
+    const tok = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    for (const [o, want] of [
+      [{ tasks: true, modern: true }, { era: "modern", tasks_declared: true, client_name: "claude-like", client_version: "1", extensions: ["io.modelcontextprotocol/tasks"] }],
+      [{ tasks: false, modern: true }, { era: "modern", tasks_declared: false, client_name: "claude-like" }],
+      [{ tasks: false, modern: false }, { era: "legacy", tasks_declared: false }],
+    ] as const) {
+      const { client } = await connect(b, tok, o);
+      try { await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "SECRET-WORDS-123" } }); } finally { await client.close(); }
+      const line = b.audit().filter((l) => l.kind === "tool" && l.tool === "send_to_session").at(-1);
+      expect(line).toMatchObject(want);
+      if (o.modern) expect(line.protocol).toBe(MODERN);
+      expect(JSON.stringify(line)).not.toContain("SECRET-WORDS-123");
+    }
+  });
+});
