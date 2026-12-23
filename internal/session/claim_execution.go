@@ -188,6 +188,28 @@ func (s *Store) ExecutionEvidence(id string) (Info, WorkStarted, bool, error) {
 	return infoFromPersistedBead(row), cell, strings.TrimSpace(raw) != "", err
 }
 
+// DrainAdmissionOpen reports whether a controller or agent drain admission is
+// open against the session's CURRENT runtime incarnation and generation. The
+// admission is the first thing a drain writes and it does not move the row's
+// state, so a reader that checks only for StateDraining misses the whole window
+// in which RecordStartedClaim already refuses new work. A session with no
+// execution record, no conditional writer to hold one, or no live row has no
+// admission to report: false, not an error.
+func (s *Store) DrainAdmissionOpen(id string) (bool, error) {
+	row, err := s.executionBead(id)
+	switch {
+	case errors.Is(err, beads.ErrConditionalWriteUnsupported), errors.Is(err, ErrSessionNotFound), errors.Is(err, beads.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	cell, err := DecodeWorkStarted(row.Metadata[WorkStartedKey])
+	if err != nil {
+		return false, err
+	}
+	return cell.Drain.matches(row), nil
+}
+
 func (s *Store) executionBead(id string) (beads.Bead, error) {
 	if s == nil || s.store == (beads.SessionStore{}) {
 		return beads.Bead{}, fmt.Errorf("loading session %q: %w", id, beads.ErrNotFound)
