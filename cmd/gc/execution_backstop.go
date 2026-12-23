@@ -456,7 +456,7 @@ func (p poolExecutionBackstop) escalatesNext(s beads.Bead, attempts int, last ti
 // storms. The snapshot is taken only once activity is stale, so a session still
 // producing output costs no pane capture.
 func (p poolExecutionBackstop) quietHold(s beads.Bead, sessName string) string {
-	hold := sessionQuietHold(p.sp, s, sessName, p.now, snapshotHoldFor)
+	hold := sessionQuietHold(p.sp, p.cfg, s, sessName, p.now, snapshotHoldFor)
 	shadowHold(p.sp, sessName, s.ID, sessionpkg.ProviderFamilyFromMetadata(s.Metadata, ""),
 		runtime.ProgramPointExecutionBackstop, hold != "", p.now, runtime.ProgramHoldVerdict)
 	return hold
@@ -464,11 +464,11 @@ func (p poolExecutionBackstop) quietHold(s beads.Bead, sessName string) string {
 
 // sessionQuietHold is quietHold for any backstop: the hold that keeps sp's
 // session sessName (its row s) from being treated as quiet at now, "" when it
-// is quiet, its screen read by screen. The pool-claim backstop reads it before
+// is quiet, its screen read by screen. Its activity clock is sessionActivity's. The pool-claim backstop reads it before
 // its terminal drain, with the screen read as its nudges read it
 // (turnHoldFor).
-func sessionQuietHold(sp runtime.Provider, s beads.Bead, sessName string, now time.Time, screen func(runtime.Provider, string) string) string {
-	last, err := sp.GetLastActivity(sessName)
+func sessionQuietHold(sp runtime.Provider, cfg *config.City, s beads.Bead, sessName string, now time.Time, screen func(runtime.Provider, string) string) string {
+	last, err := sessionActivity(sp, cfg, s.Metadata, sessName)
 	if err != nil || last.IsZero() || now.Sub(last) < idleClaimNudgeGrace {
 		return executionHoldNotQuiet
 	}
