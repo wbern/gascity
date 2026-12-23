@@ -242,3 +242,23 @@ func configuredAgentForSessionInfo(cfg *config.City, info session.Info) *config.
 	}
 	return findAgentByTemplate(cfg, resolvedSessionTemplateInfo(info, cfg))
 }
+
+// poolBoundAgent returns cfgAgent pinned to the provider_pool entry that the
+// session row info runs on: the row's provider when it is a pool member, else
+// the first healthy entry (selectInitialPoolProvider). It returns cfgAgent
+// unchanged when the agent declares no pool or no change is needed. Every
+// desired-state resolution of a pooled template (pool seats and named
+// sessions) goes through it, so the provider desired state carries always
+// matches the row's.
+func poolBoundAgent(bp *agentBuildParams, cfgAgent *config.Agent, info session.Info) *config.Agent {
+	if cfgAgent == nil || len(cfgAgent.ProviderPool) == 0 {
+		return cfgAgent
+	}
+	selected := selectInitialPoolProvider(loadDemotedQuotaEnginesBestEffort(bp.cityPath, bp.stderr), bp.city, cfgAgent.ProviderPool, info.Provider)
+	if selected == "" || selected == cfgAgent.Provider {
+		return cfgAgent
+	}
+	cloned := *cfgAgent
+	cloned.Provider = selected
+	return &cloned
+}
