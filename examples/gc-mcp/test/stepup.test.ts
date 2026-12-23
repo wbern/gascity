@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   base32Decode, base32Encode, hotp, totp, otpauthUri, loadTotpSecret, writeNewSecret, stepUpFromEnv,
-  StepUp, LOCKED_TEXT, LOCKOUT_FAILURES, LOCKOUT_MS, DEFAULT_IDLE_S, DEFAULT_MAX_S,
+  StepUp, LOCKED_SEND_TEXT, LOCKOUT_FAILURES, LOCKOUT_MS, DEFAULT_IDLE_S, DEFAULT_MAX_S,
 } from "../src/stepup.js";
 import type { AuditEvent } from "../src/audit.js";
 
@@ -330,8 +330,8 @@ describe("StepUp: locking and write refusal", () => {
   it("a locked write is refused with the plain spoken instruction and audited", async () => {
     const r = rig();
     const c = await r.s.confirm(ctxOf(CLAUDE));
-    expect(c).toMatchObject({ allow: false, code: "not_unlocked", say: LOCKED_TEXT });
-    expect(LOCKED_TEXT).toBe("Locked. Say 'unlock' with your 6-digit code.");
+    expect(c).toMatchObject({ allow: false, code: "not_unlocked", say: LOCKED_SEND_TEXT });
+    expect(LOCKED_SEND_TEXT).toBe("Not sent: writes are locked. Say unlock and your 6-digit code, then I'll confirm with unlock_status.");
     expect(r.events.at(-1)).toMatchObject({ kind: "auth", ok: false, note: "stepup write_refused_not_unlocked", intent: "submit" });
   });
   it("a write context without principal or family is refused", async () => {

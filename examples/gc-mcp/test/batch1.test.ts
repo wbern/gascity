@@ -124,7 +124,7 @@ describe("derived values say they are derived", () => {
       return json({ items: [], total: 0 }); });
     const d: Deps = { gc, mailAgent: "human", now: () => new Date(), briefings: new Map(), clock: { now: () => 1_800_000_000_000, sleep: async () => undefined } };
     const r: any = await buildBriefingTools(d, { client: "c", scopes: ["gc:read"] }).find((t) => t.name === "briefing")!.handler({});
-    expect(r.structured.derived).toMatchObject({ working: expect.stringContaining("in-turn"), flagged_mail: expect.stringContaining("heuristic"), finished: expect.stringContaining("heuristic filter") });
+    expect(r.structured.derived).toMatchObject({ working: expect.stringContaining("deriveState reports working"), flagged_mail: expect.stringContaining("heuristic"), finished: expect.stringContaining("heuristic filter") });
     expect(r.structured.truncated.decisions).toBe(true);
     expect(r.text).toMatch(/at least \d+ decisions?/);
   });

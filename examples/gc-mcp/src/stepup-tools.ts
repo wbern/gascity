@@ -13,10 +13,10 @@ export function spokenDuration(seconds: number): string {
   return `${m} minute${m === 1 ? "" : "s"}`;
 }
 
-/** Appended to every write tool's description while step-up is on: ask for the code BEFORE a write fails on the lock. */
+/** Appended to write tool descriptions when step-up applies. */
 export const LOCKED_WRITE_HINT = " Locked? Ask for the unlock code first.";
 
-/** One line saying whether this caller's writes are locked, for read answers (briefing, city_status) to carry. Only when step-up is on and the token
+/** One line saying whether this caller's writes are locked, for read answers (briefing, city_status, list_sessions, city_guide) to carry. Only when step-up is on and the token
  *  can write at all; checking does not keep it unlocked. */
 export function unlockState(stepup: StepUp | undefined, who: WriteCtx | undefined): { line: string; status: UnlockStatus } | undefined {
   if (!stepup || !who?.scopes.includes(WRITE_SCOPE)) return undefined;
@@ -40,7 +40,7 @@ export function buildStepUpTools(stepup: StepUp, who: WriteCtx): ToolDef[] {
   return [
     {
       name: "unlock", title: "Unlock changes with the owner's code", secretArgs: true,
-      description: `Use when the person says unlock and a 6-digit code. Unlocks sending and other changes for this app only, until ${idle} pass without a change or ${max} after unlocking. Pass the digits exactly as said; never guess or reuse a code.`,
+      description: `Use when given a 6-digit unlock code. Unlocks changes for this app until ${idle} idle or ${max} total. Pass the code once; never reuse it. If no result, say so and check unlock_status. Confirm writes unlocked on unlocked:true or status unlocked. If status is locked, say writes are locked now and the earlier result is unknown. Only then ask for a new code. Never guess why the result is missing.`,
       inputShape: { code: z.string().min(1).max(16) },
       annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: false },
       handler: async (a) => {
