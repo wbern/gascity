@@ -7,7 +7,7 @@ import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
-import { buildVoiceTools, MAX_WAIT_S, realClock, waitForReply } from "./voice.js";
+import { buildVoiceTools, MAX_WAIT_S, realClock, SEND_WAIT_MAX_S, waitForReply } from "./voice.js";
 import { MAX_TEMPLATE, MAX_TITLE, SPAWN_AGENTS_TIMEOUT_MS } from "./spawn.js";
 import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
@@ -269,9 +269,12 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const sent = await gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default", n, { repeat: a.repeat === true });
         if (wait === undefined || sent.structured.sent !== true || typeof sent.structured.handle !== "string") return sent;
         // The same wait as wait_for_reply on the new handle: its result, with the send's own result under send.
-        const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: wait });
+        const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: Math.min(wait, SEND_WAIT_MAX_S) });
         // Speak what the wait found only when it is an answer, a prompt or a problem; otherwise the send is confirmed only as sent (gcw-nlcd0).
         const ws = waited.structured as Record<string, unknown>;
+        // The look was capped to confirm the send quickly; the chain it hands on waits as long as was asked for.
+        const next = ws.continue_wait as { arguments?: Record<string, unknown> } | undefined;
+        if (next?.arguments && wait > SEND_WAIT_MAX_S) next.arguments.max_seconds = wait;
         const answered = ws.reply_available === true || ws.turn_complete === true;
         const problem = ws.reason !== "wait_deadline" && (ws.error === true || ws.wait_stopped === true || ws.found === false || ws.reason !== undefined);
         return { text: answered || problem ? waited.text : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };

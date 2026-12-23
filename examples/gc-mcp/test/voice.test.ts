@@ -472,6 +472,31 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     expect(during.filter((c) => c.path.endsWith("/transcript")).every((c) => /[?&]tail=1(&|$)/.test(c.query ?? ""))).toBe(true);        // `tail` is compaction SEGMENTS in the API: always the last one, never 3 or 8 "messages"
     expect(during.length).toBeLessThanOrEqual(Math.ceil(15_000 / POLL_MS) + 3 + 3);                       // cheap session reads every tick, plus the lookup and the 3 transcripts
   });
+  it("keep_following (gcw-i4rq1): an empty window carries it with elapsed_s; a reply already in hand does not", async () => {
+    const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
+    const sent = await gate.submit(W, undefined, "do something long");
+    const empty = await w.tool(d, W, "wait_for_reply").handler({ handle: sent.structured.handle, max_seconds: 2 });
+    expect(empty.structured).toMatchObject({ reply_available: false, keep_following: { silent: true, until: "turn_complete", budget_s: 300 } });
+    expect(typeof (empty.structured as any).elapsed_s).toBe("number");
+    w.transcripts["gc2-wisp-www"] = [asst(T0 + 1_000, "Halfway: the suite passes locally.")];
+    const inHand = await w.tool(d, W, "wait_for_reply").handler({ handle: sent.structured.handle, max_seconds: 2 });
+    expect(inHand.structured).toMatchObject({ reply_available: true });
+    expect((inHand.structured as any).continue_wait).toBeDefined();
+    expect((inHand.structured as any).keep_following).toBeUndefined();   // "speak nothing" would contradict the text it carries
+    expect(inHand.text).toContain("suite passes");
+  });
+  it("keep_following (gcw-i4rq1): the 300 s budget is enforced by the server, so the chain ends", async () => {
+    const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
+    const sent = await gate.submit(W, undefined, "do something long");
+    const wait = w.tool(d, W, "wait_for_reply");
+    const early = await wait.handler({ handle: sent.structured.handle, max_seconds: 2 });
+    expect((early.structured as any).keep_following).toBeDefined();
+    w.clock.t += 300_000;
+    const late = await wait.handler({ handle: sent.structured.handle, max_seconds: 2 });
+    expect((late.structured as any).elapsed_s).toBeGreaterThanOrEqual(300);
+    expect((late.structured as any).keep_following).toBeUndefined();
+    expect(late.text).toBe("");
+  });
   it("max_seconds is clamped to 20 whatever the caller asks, and the tool schema refuses more", async () => {
     const w = world(); const { gate, d } = w.mk();
     await gate.submit(W, undefined, "x");

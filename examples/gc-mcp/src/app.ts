@@ -271,7 +271,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const logMcpError = (e: Error) => console.error("mcp error:", e.message);
   const mcpHandler = toNodeHandler(createMcpHandler(({ era, authInfo }) => {
     const client = authInfo?.clientId ?? "?";
-    return createMcpServer(toolDeps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars }),
+    return createMcpServer(toolDeps, (c) => audit.write({ kind: "tool", client: clientTag(client), app: provider.clientName(client), tool: c.tool, args: c.args, ok: c.ok, ms: c.ms, chars: c.chars, ...c.shape }),
       // fam (the token family) is passed only with step-up on: it binds the unlock, and the write gate's replay and journal keys follow it.
       { client: provider.clientName(client) ?? "unknown client", principal: client, scopes: authInfo?.scopes ?? [], grant: grantOf(authInfo), ...(stepup && typeof authInfo?.extra?.fam === "string" ? { fam: authInfo.extra.fam } : {}) },
       era === "modern" ? taskRuntime(tasks) : undefined);

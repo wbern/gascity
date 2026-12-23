@@ -160,6 +160,14 @@ send itself, never a task (gcw-nlcd0: a task held the send open until the reply 
 decide before a task exists, and every other client gets exactly the old answers. Tasks belong to the OAuth grant, last 25 hours and are
 kept in `<state dir>/tasks.json` (private, like reply state). `task_status` reports them to any client after it stops tracking one.
 
+Patient replies (gcw-i4rq1): an agent's reply can take minutes, and a client without Tasks has nothing to carry the wait. So `send_to_session`'s `wait` is only a quick look
+(at most 5 s used, so a send confirms within seconds), and every `wait_for_reply` result that is not final carries `keep_following` (`silent`, `until: turn_complete`, `budget_s: 300`
+and an instruction) next to `continue_wait`: the model calls `continue_wait` again at once, says nothing, never says "timed out", and stops at the turn's final message, a blocker, an error
+or 300 s after the send. `continue_wait` from a send waits as long as the send's `wait` asked (up to 20 s). A Tasks client gets a task from the first `wait_for_reply` that has no final
+answer, and `tasks/get` completes it whenever the reply lands.
+Every `tools/call` audit line records, as metadata only, `era` (`modern` = the 2026-07-28 `_meta` envelope, `legacy`), `protocol`, `tasks_declared`, `client_name`, `client_version` and
+the declared `extensions` ids, never arguments or content: read it to see whether a real client declared Tasks.
+
 Env uses `GC_MCP_*` names on purpose: agent sessions export `GC_CITY` as a path.
 Security model, residual risks, hostname decision and phone setup: `docs/runbook.md`. Samples: `docs/oauth-demo.txt`, `docs/discovery-e2e.txt` (path-prefixed OAuth discovery through a real nginx),
 `docs/recorded-run.txt` (scrubbed).

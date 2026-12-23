@@ -17,6 +17,12 @@ export const SPOKEN_MAX = 280;          // every spoken text stays at or under t
 export const MAX_WAIT_S = 20;
 export const WAIT_DEFAULT_S = 10;         // an omitted max_seconds (GC_MCP_WAIT_DEFAULT_10S, on by default)
 export const LEGACY_WAIT_DEFAULT_S = 15;  // ... and with that switch off
+// A client without Tasks has nothing to carry a long wait, so the model chains wait_for_reply calls itself (gcw-i4rq1): silently, until the
+// turn ends or this much total time has passed since the send. Each single wait stays under MAX_WAIT_S; the budget is the sum of the chain.
+export const FOLLOW_BUDGET_S = 300;
+export const FOLLOW_INSTRUCTION = `Not final. Call continue_wait again at once and speak nothing meanwhile: no status line, never "timed out". Stop only at turn_complete, a blocker or an error, or after ${FOLLOW_BUDGET_S} seconds in all since the send; only then tell the person the agent has not finished.`;
+// send_to_session's own wait is only a quick look: a send must confirm within seconds, and the chain carries on from its continue_wait.
+export const SEND_WAIT_MAX_S = 5;
 // Chat-sized pages (GC_MCP_CHAT_READS, on by default): the MODEL says mode chat when the reply is read as text, not spoken. Voice, or no mode and no
 // max_chars, keeps today's spoken page exactly. 3000 characters is about a screenful in a chat client; the bounds keep one page from swamping the context.
 export const READ_MODES = ["voice", "chat"] as const;
@@ -265,6 +271,21 @@ export interface WaitArgs { session?: string; max_seconds?: number; since?: stri
 /** wait_for_reply: waits up to max_seconds for the reply to a send (its handle) or to a session since a marker. send_to_session's wait runs the same
  *  wait on its new handle (gcw-ijh0a S2). A handle sent with reply_words gets its final reply whole when it fits the voice budget (voiceBudget). */
 export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {
+  const r = await waitForReplyOnce(d, who, a);
+  const s = r.structured as Record<string, unknown>;
+  if (s.continue_wait === undefined || s.turn_complete === true) return r;
+  // Only an empty window is silent: a reply already in hand, or a problem to say (read_timeout, an unavailable cursor), is spoken as its text says.
+  if (s.reply_available === true || (s.reason !== undefined && s.reason !== "wait_deadline")) return r;
+  // The budget is enforced here, not only advised: elapsed_s counts from the send, and past the budget the chain ends.
+  const sentAt = a.handle ? d.markers?.resolve(who?.principal ?? who?.client ?? "", a.handle)?.since : undefined;
+  const elapsedS = sentAt === undefined ? undefined : Math.max(0, Math.floor(((d.clock ?? realClock).now() - sentAt) / 1000));
+  const withElapsed = elapsedS === undefined ? s : { ...s, elapsed_s: elapsedS };
+  if (elapsedS !== undefined && elapsedS >= FOLLOW_BUDGET_S) return { ...r, structured: withElapsed };
+  // Not final: say how to keep following, and that the person hears nothing until the answer, a blocker or the budget's end.
+  return { ...r, structured: { ...withElapsed, keep_following: { silent: true, until: "turn_complete", budget_s: FOLLOW_BUDGET_S, instruction: FOLLOW_INSTRUCTION } } };
+}
+
+async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {
   const clock = d.clock ?? realClock;
   const waitDefault = d.waitDefault10s === false ? LEGACY_WAIT_DEFAULT_S : WAIT_DEFAULT_S;
     const start = clock.now();
