@@ -565,7 +565,7 @@ func (p *ladderPass) observeRuntime(row beads.Bead) ladderRuntime {
 		return rt
 	}
 	rt.running = workladder.TriTrue
-	last, err := sp.GetLastActivity(name)
+	last, err := sessionActivity(sp, p.cfg, row.Metadata, name)
 	if err == nil {
 		rt.activity = last
 	}
