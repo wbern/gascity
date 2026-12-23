@@ -24,7 +24,7 @@ afterEach(() => { vi.restoreAllMocks(); booted.splice(0).forEach((b) => b.close(
  * each session lookup that much wall time while the turn runs after the send, like a loaded runner or supervisor. It moves
  * Date.now forward instead of sleeping, so no real time passes and no runner stall can change the outcome.
  */
-function agent(o: { lookupCostMs?: number } = {}) {
+function agent(o: { lookupCostMs?: number; interim?: boolean } = {}) {
   const s = { ended: false, endedAt: 0, posts: [] as { path: string; body: unknown }[] };
   const realNow = Date.now.bind(Date);
   let charged = 0;
@@ -32,7 +32,7 @@ function agent(o: { lookupCostMs?: number } = {}) {
   const slow = () => { if (o.lookupCostMs && s.posts.length && !s.ended) charged += o.lookupCostMs; };
   const turns = () => [
     { role: "assistant", text: "an older answer", timestamp: new Date(Date.now() - 600_000).toISOString() },
-    ...(s.posts.length ? [{ role: "assistant", text: INTERIM, timestamp: new Date(Date.now() - 100).toISOString() }] : []),
+    ...(s.posts.length && o.interim !== false ? [{ role: "assistant", text: INTERIM, timestamp: new Date(Date.now() - 100).toISOString() }] : []),
     ...(s.ended ? [{ role: "assistant", text: FINAL, timestamp: new Date(s.endedAt).toISOString() }] : []),
   ];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
@@ -343,6 +343,19 @@ describe("gcw-nlcd0: a deferred send is confirmed only as sent (William, 2026-12
       expect(blocks).not.toContain("");
       const spoken = blocks[0] === JSON.stringify(r.structuredContent) ? "" : firstLine(r);
       expect(spoken === "" || /so far, progress rather than its answer/.test(spoken), spoken).toBe(true);
+    } finally { await client.close(); }
+  });
+
+  it("wait_for_reply over an empty window (no interim reply at all) returns exactly one content block: the structured JSON, never an empty text block", async () => {
+    const a = agent({ interim: false });
+    const b = await start(a);
+    const { client } = await connect(b, (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token, { tasks: false, modern: false });
+    try {
+      const ack = await client.callTool({ name: "send_to_session", arguments: { session: "helper", text: "Run the tests" } });
+      const handle = (ack.structuredContent as { handle: string }).handle;
+      const r = await client.callTool({ name: "wait_for_reply", arguments: { handle, max_seconds: 2 } });
+      expect(r.structuredContent).toMatchObject({ continue_wait: expect.any(Object) });
+      expect((r.content as { type: string; text: string }[]).map((c) => c.text)).toEqual([JSON.stringify(r.structuredContent)]);
     } finally { await client.close(); }
   });
 
