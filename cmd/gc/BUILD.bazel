@@ -2076,6 +2076,7 @@ go_test(
         "provider_factory_e2c2_test.go",
         "provider_factory_e2c3_test.go",
         "provider_health_gate_test.go",
+        "provider_pool_named_test.go",
         "provider_pool_test.go",
         "provider_store_resolution_test.go",
         "provider_swap_test.go",
