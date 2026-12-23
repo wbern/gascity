@@ -2294,10 +2294,19 @@ type AgentResponse struct {
 	Pool          *string               `json:"pool,omitempty"`
 	PoolLimits    *PoolLimits           `json:"pool_limits,omitempty"`
 	ProgramStatus *SessionProgramStatus `json:"program_status,omitempty"`
-	Provider      *string               `json:"provider,omitempty"`
-	Rig           *string               `json:"rig,omitempty"`
-	Running       bool                  `json:"running"`
-	Session       *SessionInfo          `json:"session,omitempty"`
+
+	// PromptTemplate The agent's prompt template, relative to the city root, or to the directory declaring the agent when the template is outside the city; never absolute. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent has none.
+	PromptTemplate *string      `json:"prompt_template,omitempty"`
+	Provider       *string      `json:"provider,omitempty"`
+	Rig            *string      `json:"rig,omitempty"`
+	Running        bool         `json:"running"`
+	Session        *SessionInfo `json:"session,omitempty"`
+
+	// Skills Names of the skills the agent receives, sorted, as GET /skills resolves them. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent there when the agent receives none.
+	Skills *[]string `json:"skills,omitempty"`
+
+	// SkillsPartial True when a skill catalog the agent draws from could not be read, so skills may be missing some the agent would receive; the supervisor log has the error. A shared catalog that cannot be read contributes none of its skills here, while the skill materializer keeps its last-good cached copy of it, so a running session can hold skills this list lacks. Sent only on the agent read (GET /agent/{name}), never on GET /agents; absent when skills is complete.
+	SkillsPartial *bool `json:"skills_partial,omitempty"`
 
 	// State Agent state: suspended, quarantined, stopped, working, waiting, idle, blocked or error. blocked and error come only from the session program's own status report, under the city's program_status switch on.
 	State             string  `json:"state"`
@@ -4138,6 +4147,24 @@ type ListBodySessionResponse struct {
 	Total int64 `json:"total"`
 }
 
+// ListBodySkillResponse defines model for ListBodySkillResponse.
+type ListBodySkillResponse struct {
+	// Items The list of items.
+	Items *[]SkillResponse `json:"items"`
+
+	// NextCursor Cursor for the next page of results.
+	NextCursor *string `json:"next_cursor,omitempty"`
+
+	// Partial True when one or more backends failed and the list is incomplete.
+	Partial *bool `json:"partial,omitempty"`
+
+	// PartialErrors Human-readable errors from backends that failed during aggregation.
+	PartialErrors *[]string `json:"partial_errors,omitempty"`
+
+	// Total Total number of items matching the query.
+	Total int64 `json:"total"`
+}
+
 // ListBodyStatus defines model for ListBodyStatus.
 type ListBodyStatus struct {
 	// Items The list of items.
@@ -4224,8 +4251,36 @@ type MailReplyInputBody struct {
 	// From Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).
 	From *string `json:"from,omitempty"`
 
+	// Notify Ask Gas City for a recipient turn about this message, as gc mail reply --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.
+	Notify *bool `json:"notify,omitempty"`
+
 	// Subject Reply subject.
 	Subject *string `json:"subject,omitempty"`
+}
+
+// MailReplyResult defines model for MailReplyResult.
+type MailReplyResult struct {
+	Body      string    `json:"body"`
+	Cc        *[]string `json:"cc,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	From      string    `json:"from"`
+	Id        string    `json:"id"`
+
+	// Notified True when notify was requested and the recipient's notice was delivered, queued or proposed.
+	Notified *bool `json:"notified,omitempty"`
+
+	// NotifyError Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.
+	NotifyError *string `json:"notify_error,omitempty"`
+
+	// NotifyOpIds Ids of the ops recording the notice, when the operation journal recorded it.
+	NotifyOpIds *[]string `json:"notify_op_ids,omitempty"`
+	Priority    *int64    `json:"priority,omitempty"`
+	Read        bool      `json:"read"`
+	ReplyTo     *string   `json:"reply_to,omitempty"`
+	Rig         *string   `json:"rig,omitempty"`
+	Subject     string    `json:"subject"`
+	ThreadId    *string   `json:"thread_id,omitempty"`
+	To          string    `json:"to"`
 }
 
 // MailSendInputBody defines model for MailSendInputBody.
@@ -4233,8 +4288,14 @@ type MailSendInputBody struct {
 	// Body Message body.
 	Body *string `json:"body,omitempty"`
 
+	// Dedup Key for repeating alerts, as gc mail send --dedup: the send is skipped while an earlier message with this key is still unarchived in the recipient's mailbox. A skipped send stores nothing, emits no event and notifies no one; the response is the earlier message with suppressed true.
+	Dedup *string `json:"dedup,omitempty"`
+
 	// From Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from).
 	From *string `json:"from,omitempty"`
+
+	// Notify Ask Gas City for a recipient turn about this message, as gc mail send --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient.
+	Notify *bool `json:"notify,omitempty"`
 
 	// Rig Rig name.
 	Rig *string `json:"rig,omitempty"`
@@ -4244,6 +4305,34 @@ type MailSendInputBody struct {
 
 	// To Recipient name.
 	To string `json:"to"`
+}
+
+// MailSendResult defines model for MailSendResult.
+type MailSendResult struct {
+	Body      string    `json:"body"`
+	Cc        *[]string `json:"cc,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	From      string    `json:"from"`
+	Id        string    `json:"id"`
+
+	// Notified True when notify was requested and the recipient's notice was delivered, queued or proposed.
+	Notified *bool `json:"notified,omitempty"`
+
+	// NotifyError Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent.
+	NotifyError *string `json:"notify_error,omitempty"`
+
+	// NotifyOpIds Ids of the ops recording the notice, when the operation journal recorded it.
+	NotifyOpIds *[]string `json:"notify_op_ids,omitempty"`
+	Priority    *int64    `json:"priority,omitempty"`
+	Read        bool      `json:"read"`
+	ReplyTo     *string   `json:"reply_to,omitempty"`
+	Rig         *string   `json:"rig,omitempty"`
+	Subject     string    `json:"subject"`
+
+	// Suppressed True when dedup skipped the send because an earlier message with the key is still unarchived; the message is that earlier one, and nothing was sent or notified.
+	Suppressed *bool   `json:"suppressed,omitempty"`
+	ThreadId   *string `json:"thread_id,omitempty"`
+	To         string  `json:"to"`
 }
 
 // MaintenanceRunBody defines model for MaintenanceRunBody.
@@ -5959,7 +6048,7 @@ type SessionResetStalledPayload struct {
 
 // SessionRespondInputBody defines model for SessionRespondInputBody.
 type SessionRespondInputBody struct {
-	// Action Response action (e.g. allow, deny).
+	// Action Response action. Which actions a pending interaction takes is its runtime's: a tmux permission prompt takes approve, approve_always, approve_accept_edits or deny; a tmux question takes select (text naming one of its options) or dismiss (cancels the question unanswered, as Esc does in the terminal). An action the pending interaction does not take is 409 action_unavailable, nothing sent.
 	Action string `json:"action"`
 
 	// Metadata Optional response metadata.
@@ -6996,7 +7085,13 @@ type SessionTranscriptConversationResponse struct {
 
 	// Provider Producing provider identifier (claude, codex, gemini, opencode, etc.).
 	Provider string `json:"provider"`
-	Template string `json:"template"`
+
+	// ProviderSessionId The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+	ProviderSessionId *string `json:"provider_session_id,omitempty"`
+	Template          string  `json:"template"`
+
+	// TranscriptLastEntryAt When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+	TranscriptLastEntryAt *time.Time `json:"transcript_last_entry_at,omitempty"`
 
 	// Turns Conversation/text transcript turns.
 	Turns *[]OutputTurn `json:"turns,omitempty"`
@@ -7022,7 +7117,13 @@ type SessionTranscriptRawResponse struct {
 
 	// Provider Producing provider identifier (claude, codex, gemini, opencode, etc.). Consumers use this to dispatch per-provider frame parsing.
 	Provider string `json:"provider"`
-	Template string `json:"template"`
+
+	// ProviderSessionId The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+	ProviderSessionId *string `json:"provider_session_id,omitempty"`
+	Template          string  `json:"template"`
+
+	// TranscriptLastEntryAt When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+	TranscriptLastEntryAt *time.Time `json:"transcript_last_entry_at,omitempty"`
 }
 
 // SessionTranscriptRawResponseFormat Raw provider-native transcript format.
@@ -7042,12 +7143,18 @@ type SessionTranscriptStructuredResponse struct {
 	// Provider Producing provider identifier (claude, codex, gemini, opencode, etc.).
 	Provider string `json:"provider"`
 
+	// ProviderSessionId The provider conversation id (the session's session_key) this transcript was read under; empty when the transcript was not found by a key.
+	ProviderSessionId *string `json:"provider_session_id,omitempty"`
+
 	// SchemaVersion Structured session transcript schema version.
 	SchemaVersion string `json:"schema_version"`
 
 	// StructuredMessages Provider-normalized structured messages.
 	StructuredMessages []SessionStructuredMessage `json:"structured_messages"`
 	Template           string                     `json:"template"`
+
+	// TranscriptLastEntryAt When the transcript file was last written, i.e. when its newest entry landed; absent when no transcript was read. A pending turn newer than this has not reached the transcript yet.
+	TranscriptLastEntryAt *time.Time `json:"transcript_last_entry_at,omitempty"`
 }
 
 // SessionTurn defines model for SessionTurn.
@@ -7219,6 +7326,60 @@ type SessionWakeRefusedPayload struct {
 
 	// WakeRequest The wake_request metadata value that triggered this check (explicit).
 	WakeRequest string `json:"wake_request"`
+}
+
+// SkillDetailResponse defines model for SkillDetailResponse.
+type SkillDetailResponse struct {
+	// Content The file's text, at most 64 KiB of it.
+	Content string `json:"content"`
+
+	// Description The description field of the SKILL.md frontmatter, when present.
+	Description *string `json:"description,omitempty"`
+
+	// File Path of the file in content, relative to the skill directory: SKILL.md unless the file query parameter named another.
+	File string `json:"file"`
+
+	// Files Regular files under the skill directory, SKILL.md included, relative to it and sorted. Dotfiles and dot directories are left out, and so is a symlink whose target is outside the skill directory. At most 200 entries.
+	Files *[]string `json:"files"`
+
+	// FilesTruncated True when the skill directory holds more files than files lists.
+	FilesTruncated bool `json:"files_truncated"`
+
+	// Name Skill name.
+	Name string `json:"name"`
+
+	// Origin Catalog the skill comes from, as in the skills list.
+	Origin string `json:"origin"`
+
+	// Path The skill's directory relative to the skills directory it was found in.
+	Path string `json:"path"`
+
+	// Scope Scope of the skill that was read, as in the skills list.
+	Scope string `json:"scope"`
+
+	// Truncated True when the file is longer than 64 KiB and content holds only its start.
+	Truncated bool `json:"truncated"`
+}
+
+// SkillResponse defines model for SkillResponse.
+type SkillResponse struct {
+	// Agents Qualified names of the configured agents that receive this skill, after skill_include/skill_exclude and the provider's skill support are applied. Sorted; empty when no agent receives it.
+	Agents *[]string `json:"agents"`
+
+	// Description The description field of the SKILL.md frontmatter, when present.
+	Description *string `json:"description,omitempty"`
+
+	// Name Skill name. A skill imported under a pack binding carries the binding as a prefix (core.gc-work).
+	Name string `json:"name"`
+
+	// Origin Catalog the skill comes from: city (the city pack's skills directory), the pack binding or bootstrap pack name that imported it, or agent (the agent's private skills directory).
+	Origin string `json:"origin"`
+
+	// Path The skill's directory relative to the skills directory it was found in. Never an absolute host path.
+	Path string `json:"path"`
+
+	// Scope Scope the row belongs to: city, rig:<rig> for a skill a rig's pack imports resolve differently from the city, or agent:<qualified agent name> for an agent's private skill. With the name it identifies the row, and GET /skill/{name}?scope= takes it as is.
+	Scope string `json:"scope"`
 }
 
 // SlingBatchSummary defines model for SlingBatchSummary.
@@ -13822,6 +13983,9 @@ type GetV0CityByCityNameSessionByIdParams struct {
 
 	// ExactId Resolve {id} as an exact session bead id only: a single point read that also finds closed sessions and answers 404 when no bead has that id. Skips the alias, runtime session_name, configured-name and closed-session name lookups. For callers holding a durable id.
 	ExactId *bool `form:"exact_id,omitempty" json:"exact_id,omitempty"`
+
+	// Live Bypass the supervisor's in-memory bead cache and read the session bead directly from the backing store.
+	Live *bool `form:"live,omitempty" json:"live,omitempty"`
 }
 
 // PatchV0CityByCityNameSessionByIdParams defines parameters for PatchV0CityByCityNameSessionById.
@@ -14023,6 +14187,21 @@ type CreateSessionParams struct {
 
 	// IdempotencyKey Idempotency key for safe retries.
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+}
+
+// GetV0CityByCityNameSkillByNameParams defines parameters for GetV0CityByCityNameSkillByName.
+type GetV0CityByCityNameSkillByNameParams struct {
+	// Scope Scope of the skill to read (city, rig:<rig> or agent:<qualified agent name>). Without it the city skill of that name is read; a name that has no city skill is read from its only scope, and a name in several other scopes is refused as ambiguous.
+	Scope *string `form:"scope,omitempty" json:"scope,omitempty"`
+
+	// File Path of a file to read instead of SKILL.md, relative to the skill directory and with / separators. A dotfile or a file under a dot directory reads as not found; a path that leaves the skill directory, directly or through a symlink, is refused.
+	File *string `form:"file,omitempty" json:"file,omitempty"`
+}
+
+// GetV0CityByCityNameSkillsParams defines parameters for GetV0CityByCityNameSkills.
+type GetV0CityByCityNameSkillsParams struct {
+	// Agent Qualified agent name. When set, only the skills that agent receives are listed.
+	Agent *string `form:"agent,omitempty" json:"agent,omitempty"`
 }
 
 // PostV0CityByCityNameSlingParams defines parameters for PostV0CityByCityNameSling.
@@ -27246,6 +27425,12 @@ type ClientInterface interface {
 
 	CreateSession(ctx context.Context, cityName string, params *CreateSessionParams, body CreateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetV0CityByCityNameSkillByName request
+	GetV0CityByCityNameSkillByName(ctx context.Context, cityName string, name string, params *GetV0CityByCityNameSkillByNameParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetV0CityByCityNameSkills request
+	GetV0CityByCityNameSkills(ctx context.Context, cityName string, params *GetV0CityByCityNameSkillsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// PostV0CityByCityNameSlingWithBody request with any body
 	PostV0CityByCityNameSlingWithBody(ctx context.Context, cityName string, params *PostV0CityByCityNameSlingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -29813,6 +29998,30 @@ func (c *Client) CreateSessionWithBody(ctx context.Context, cityName string, par
 
 func (c *Client) CreateSession(ctx context.Context, cityName string, params *CreateSessionParams, body CreateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateSessionRequest(c.Server, cityName, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetV0CityByCityNameSkillByName(ctx context.Context, cityName string, name string, params *GetV0CityByCityNameSkillByNameParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetV0CityByCityNameSkillByNameRequest(c.Server, cityName, name, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetV0CityByCityNameSkills(ctx context.Context, cityName string, params *GetV0CityByCityNameSkillsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetV0CityByCityNameSkillsRequest(c.Server, cityName, params)
 	if err != nil {
 		return nil, err
 	}
@@ -38876,6 +39085,22 @@ func NewGetV0CityByCityNameSessionByIdRequest(server string, cityName string, id
 
 		}
 
+		if params.Live != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "live", *params.Live, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -40733,6 +40958,141 @@ func NewCreateSessionRequestWithBody(server string, cityName string, params *Cre
 	return req, nil
 }
 
+// NewGetV0CityByCityNameSkillByNameRequest generates requests for GetV0CityByCityNameSkillByName
+func NewGetV0CityByCityNameSkillByNameRequest(server string, cityName string, name string, params *GetV0CityByCityNameSkillByNameParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v0/city/%s/skill/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Scope != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "scope", *params.Scope, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.File != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "file", *params.File, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetV0CityByCityNameSkillsRequest generates requests for GetV0CityByCityNameSkills
+func NewGetV0CityByCityNameSkillsRequest(server string, cityName string, params *GetV0CityByCityNameSkillsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v0/city/%s/skills", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Agent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "agent", *params.Agent, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewPostV0CityByCityNameSlingRequest calls the generic PostV0CityByCityNameSling builder with application/json body
 func NewPostV0CityByCityNameSlingRequest(server string, cityName string, params *PostV0CityByCityNameSlingParams, body PostV0CityByCityNameSlingJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -42475,6 +42835,12 @@ type ClientWithResponsesInterface interface {
 	CreateSessionWithBodyWithResponse(ctx context.Context, cityName string, params *CreateSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateSessionResponse, error)
 
 	CreateSessionWithResponse(ctx context.Context, cityName string, params *CreateSessionParams, body CreateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateSessionResponse, error)
+
+	// GetV0CityByCityNameSkillByNameWithResponse request
+	GetV0CityByCityNameSkillByNameWithResponse(ctx context.Context, cityName string, name string, params *GetV0CityByCityNameSkillByNameParams, reqEditors ...RequestEditorFn) (*GetV0CityByCityNameSkillByNameResponse, error)
+
+	// GetV0CityByCityNameSkillsWithResponse request
+	GetV0CityByCityNameSkillsWithResponse(ctx context.Context, cityName string, params *GetV0CityByCityNameSkillsParams, reqEditors ...RequestEditorFn) (*GetV0CityByCityNameSkillsResponse, error)
 
 	// PostV0CityByCityNameSlingWithBodyWithResponse request with any body
 	PostV0CityByCityNameSlingWithBodyWithResponse(ctx context.Context, cityName string, params *PostV0CityByCityNameSlingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PostV0CityByCityNameSlingResponse, error)
@@ -44595,7 +44961,7 @@ func (r GetV0CityByCityNameMailResponse) StatusCode() int {
 type SendMailResponse struct {
 	Body                      []byte
 	HTTPResponse              *http.Response
-	JSON201                   *Message
+	JSON201                   *MailSendResult
 	ApplicationproblemJSON400 *ErrorModel
 	ApplicationproblemJSON401 *ErrorModel
 	ApplicationproblemJSON403 *ErrorModel
@@ -44810,7 +45176,7 @@ func (r PostV0CityByCityNameMailByIdReadResponse) StatusCode() int {
 type ReplyMailResponse struct {
 	Body                      []byte
 	HTTPResponse              *http.Response
-	JSON201                   *Message
+	JSON201                   *MailReplyResult
 	ApplicationproblemJSON401 *ErrorModel
 	ApplicationproblemJSON403 *ErrorModel
 	ApplicationproblemJSON404 *ErrorModel
@@ -46996,6 +47362,59 @@ func (r CreateSessionResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r CreateSessionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetV0CityByCityNameSkillByNameResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *SkillDetailResponse
+	ApplicationproblemJSON400 *ErrorModel
+	ApplicationproblemJSON404 *ErrorModel
+	ApplicationproblemJSON409 *ErrorModel
+	ApplicationproblemJSON415 *ErrorModel
+	ApplicationproblemJSON422 *ErrorModel
+	ApplicationproblemJSON500 *ErrorModel
+}
+
+// Status returns HTTPResponse.Status
+func (r GetV0CityByCityNameSkillByNameResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetV0CityByCityNameSkillByNameResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetV0CityByCityNameSkillsResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *ListBodySkillResponse
+	ApplicationproblemJSON404 *ErrorModel
+	ApplicationproblemJSON422 *ErrorModel
+	ApplicationproblemJSON500 *ErrorModel
+}
+
+// Status returns HTTPResponse.Status
+func (r GetV0CityByCityNameSkillsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetV0CityByCityNameSkillsResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -49207,6 +49626,24 @@ func (c *ClientWithResponses) CreateSessionWithResponse(ctx context.Context, cit
 		return nil, err
 	}
 	return ParseCreateSessionResponse(rsp)
+}
+
+// GetV0CityByCityNameSkillByNameWithResponse request returning *GetV0CityByCityNameSkillByNameResponse
+func (c *ClientWithResponses) GetV0CityByCityNameSkillByNameWithResponse(ctx context.Context, cityName string, name string, params *GetV0CityByCityNameSkillByNameParams, reqEditors ...RequestEditorFn) (*GetV0CityByCityNameSkillByNameResponse, error) {
+	rsp, err := c.GetV0CityByCityNameSkillByName(ctx, cityName, name, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetV0CityByCityNameSkillByNameResponse(rsp)
+}
+
+// GetV0CityByCityNameSkillsWithResponse request returning *GetV0CityByCityNameSkillsResponse
+func (c *ClientWithResponses) GetV0CityByCityNameSkillsWithResponse(ctx context.Context, cityName string, params *GetV0CityByCityNameSkillsParams, reqEditors ...RequestEditorFn) (*GetV0CityByCityNameSkillsResponse, error) {
+	rsp, err := c.GetV0CityByCityNameSkills(ctx, cityName, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetV0CityByCityNameSkillsResponse(rsp)
 }
 
 // PostV0CityByCityNameSlingWithBodyWithResponse request with arbitrary body returning *PostV0CityByCityNameSlingResponse
@@ -54127,7 +54564,7 @@ func ParseSendMailResponse(rsp *http.Response) (*SendMailResponse, error) {
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest Message
+		var dest MailSendResult
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -54608,7 +55045,7 @@ func ParseReplyMailResponse(rsp *http.Response) (*ReplyMailResponse, error) {
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest Message
+		var dest MailReplyResult
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -59712,6 +60149,121 @@ func ParseCreateSessionResponse(rsp *http.Response) (*CreateSessionResponse, err
 			return nil, err
 		}
 		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetV0CityByCityNameSkillByNameResponse parses an HTTP response from a GetV0CityByCityNameSkillByNameWithResponse call
+func ParseGetV0CityByCityNameSkillByNameResponse(rsp *http.Response) (*GetV0CityByCityNameSkillByNameResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetV0CityByCityNameSkillByNameResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SkillDetailResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetV0CityByCityNameSkillsResponse parses an HTTP response from a GetV0CityByCityNameSkillsWithResponse call
+func ParseGetV0CityByCityNameSkillsResponse(rsp *http.Response) (*GetV0CityByCityNameSkillsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetV0CityByCityNameSkillsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ListBodySkillResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
 
 	}
 

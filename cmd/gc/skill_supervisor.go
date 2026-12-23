@@ -127,7 +127,7 @@ func stage1SkillRequests(cityPath string, cfg *config.City, stderr io.Writer) ([
 		if !canStage1Materialize(rt, agent) {
 			continue
 		}
-		provider := effectiveAgentProviderFamily(agent, cfg.Workspace.Provider, cfg.Providers)
+		provider := materialize.AgentProviderFamily(agent, cfg.Workspace.Provider, cfg.Providers)
 		vendor, ok := materialize.VendorSink(provider)
 		if !ok {
 			continue
@@ -142,7 +142,7 @@ func stage1SkillRequests(cityPath string, cfg *config.City, stderr io.Writer) ([
 			agentCat = materialize.AgentCatalog{}
 		}
 
-		rigName := agentRigScopeName(agent, cfg.Rigs)
+		rigName := materialize.AgentRigScope(agent, cfg.Rigs)
 		cityCat := loadCatalog(rigName)
 		desired := materialize.EffectiveSet(cityCat, agentCat)
 

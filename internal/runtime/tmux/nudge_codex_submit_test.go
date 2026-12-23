@@ -78,6 +78,32 @@ func TestCodexComposerReadsExactInjection(t *testing.T) {
 	}
 }
 
+func TestCodexFramedComposer(t *testing.T) {
+	rule := strings.Repeat("─", 80)
+	for _, tc := range []struct {
+		name, input, upper, lower string
+		want                      codexComposerState
+		busy                      bool
+	}{
+		{"empty styled prompt", "› \x1b[2mAsk Codex to do anything", rule, rule, codexComposerEmpty, true},
+		{"owned draft", "› reminder", rule, rule, codexComposerOwned, true},
+		{"human draft", "› human draft", rule, rule, codexComposerOther, true},
+		{"unmatched rule", "› reminder", rule, rule + "─", codexComposerUnknown, false},
+		{"indented rule is input", "› reminder", rule, "  " + rule, codexComposerUnknown, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{
+				"• Working (esc to interrupt)", "\x1b[38;2;128;128;128m" + tc.upper,
+				tc.input, "\x1b[0m\x1b[38;2;128;128;128m" + tc.lower, "  ? for shortcuts",
+			}
+			got := readCodexComposer(lines, "reminder")
+			if got.composer != tc.want || got.busy != tc.busy {
+				t.Fatalf("observation=%+v want state=%v busy=%v", got, tc.want, tc.busy)
+			}
+		})
+	}
+}
+
 // Codex 0.170 composes the goal and warning labels independently and changes
 // their widths after input. Exercise the source-defined labels in each layout.
 func TestCodexComposerStatusFooterVariants(t *testing.T) {

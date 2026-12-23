@@ -2393,23 +2393,73 @@ type respondErrorProvider struct {
 
 func (p *respondErrorProvider) Respond(string, runtime.InteractionResponse) error { return p.err }
 
-// TestRespondReportsUnavailableActionAsMismatch pins that a provider refusing
-// to guess an option (no single menu entry matches the action) surfaces as
-// an interaction mismatch, not an internal error.
-func TestRespondReportsUnavailableActionAsMismatch(t *testing.T) {
+// TestRespondReportsUnavailableActionAsActionUnavailable pins that a provider
+// refusing an action the pending prompt does not offer (no single menu entry
+// matches it, or the action is unknown to the prompt) surfaces as
+// ErrInteractionActionUnavailable, not as an interaction mismatch (which
+// reads as a request-id mismatch) nor as an internal error. The runtime's
+// refusal, which names what the prompt does take, stays wrapped.
+func TestRespondReportsUnavailableActionAsActionUnavailable(t *testing.T) {
+	for _, refusal := range []error{
+		fmt.Errorf("%w: 0 menu options match action \"deny\"", runtime.ErrInteractionActionUnavailable),
+		fmt.Errorf("%w: unknown action \"waive\"", runtime.ErrInteractionResponseInvalid),
+	} {
+		store := beads.NewMemStore()
+		sp := &respondErrorProvider{Fake: runtime.NewFake(), err: refusal}
+		mgr := newTestManager(t, store, sp)
+
+		info, err := mgr.CreateSession(context.Background(), CreateOptions{Template: "helper", Title: "", Command: "claude", WorkDir: t.TempDir(), Provider: "claude", Env: nil, Resume: ProviderResume{}, Hints: runtime.Config{}, ExtraMeta: map[string]string{"session_origin": "manual"}})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		sp.SetPendingInteraction(info.SessionName, &runtime.PendingInteraction{RequestID: "tmux-abc", Kind: "approval"})
+
+		err = mgr.Respond(info.ID, runtime.InteractionResponse{Action: "deny"})
+		if !errors.Is(err, ErrInteractionActionUnavailable) || !errors.Is(err, refusal) {
+			t.Fatalf("Respond error = %v, want ErrInteractionActionUnavailable wrapping %v", err, refusal)
+		}
+		if errors.Is(err, ErrInteractionMismatch) || strings.Contains(err.Error(), "does not match request") {
+			t.Fatalf("Respond error = %v, want no interaction mismatch: the request id matched", err)
+		}
+	}
+}
+
+// TestRespondDismissReachesTheProviderAndMismatchStaysMismatch: a dismiss
+// of the pending question is passed to the provider as any action is, and
+// one naming another request is still ErrInteractionMismatch, nothing sent.
+func TestRespondDismissReachesTheProviderAndMismatchStaysMismatch(t *testing.T) {
 	store := beads.NewMemStore()
-	sp := &respondErrorProvider{Fake: runtime.NewFake(), err: fmt.Errorf("%w: 0 menu options match action \"deny\"", runtime.ErrInteractionActionUnavailable)}
+	sp := runtime.NewFake()
 	mgr := newTestManager(t, store, sp)
 
 	info, err := mgr.CreateSession(context.Background(), CreateOptions{Template: "helper", Title: "", Command: "claude", WorkDir: t.TempDir(), Provider: "claude", Env: nil, Resume: ProviderResume{}, Hints: runtime.Config{}, ExtraMeta: map[string]string{"session_origin": "manual"}})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	sp.SetPendingInteraction(info.SessionName, &runtime.PendingInteraction{RequestID: "tmux-abc", Kind: "approval"})
+	question := &runtime.PendingInteraction{RequestID: "tmux-question-abc", Kind: "question", Options: []string{"Raise limit to 64 (Recommended)", "Waive code review"}}
+	sp.SetPendingInteraction(info.SessionName, question)
 
-	err = mgr.Respond(info.ID, runtime.InteractionResponse{Action: "deny"})
-	if !errors.Is(err, ErrInteractionMismatch) {
-		t.Fatalf("Respond error = %v, want ErrInteractionMismatch", err)
+	err = mgr.Respond(info.ID, runtime.InteractionResponse{RequestID: "tmux-question-other", Action: "dismiss"})
+	if !errors.Is(err, ErrInteractionMismatch) || errors.Is(err, ErrInteractionActionUnavailable) {
+		t.Fatalf("Respond(dismiss, another request) = %v, want ErrInteractionMismatch only", err)
+	}
+	for _, call := range sp.Calls {
+		if call.Method == "Respond" {
+			t.Fatalf("a mismatched dismiss reached the provider: %+v", call)
+		}
+	}
+
+	if err := mgr.Respond(info.ID, runtime.InteractionResponse{RequestID: question.RequestID, Action: "dismiss"}); err != nil {
+		t.Fatalf("Respond(dismiss) = %v, want nil", err)
+	}
+	var got []runtime.Call
+	for _, call := range sp.Calls {
+		if call.Method == "Respond" {
+			got = append(got, call)
+		}
+	}
+	if len(got) != 1 || got[0].Action != "dismiss" || got[0].RequestID != question.RequestID {
+		t.Fatalf("provider Respond calls = %+v, want one dismiss of %s", got, question.RequestID)
 	}
 }
 

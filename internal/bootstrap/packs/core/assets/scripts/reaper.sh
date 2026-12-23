@@ -1196,8 +1196,17 @@ reap_scope() {
         AND issue_type = 'message'
     "; then
         TOTAL_MAIL_WISPS=$((TOTAL_MAIL_WISPS + SQL_COUNT_RESULT))
-        if [ "$MAIL_ALERT_THRESHOLD" -gt 0 ] && [ "$SQL_COUNT_RESULT" -gt "$MAIL_ALERT_THRESHOLD" ]; then
-            scope_anomaly "$SQL_COUNT_RESULT open mail-wisps (mail threshold: $MAIL_ALERT_THRESHOLD)"
+        if [ "$MAIL_ALERT_THRESHOLD" -gt 0 ] && [ -z "$DRY_RUN" ]; then
+            # Keep this backlog independent of generic reaper anomalies.
+            # Counts are observations; a successful recovery, not a count
+            # change or failed probe, starts the next incident.
+            if [ "$SQL_COUNT_RESULT" -gt "$MAIL_ALERT_THRESHOLD" ]; then
+                raise_incident "reaper:mail-backlog:$DB" "above-threshold" \
+                    "ESCALATION: Reaper mail backlog [MEDIUM]" \
+                    "$DB: $SQL_COUNT_RESULT open mail-wisps (mail threshold: $MAIL_ALERT_THRESHOLD)" || true
+            else
+                resolve_incident "reaper:mail-backlog:$DB" || true
+            fi
         fi
     fi
 }

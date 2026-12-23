@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,13 @@ type Options struct {
 	// These deps are embedded at create time so readiness and assignment are
 	// correct before the recipe becomes visible to workers.
 	ExternalDeps []ExternalDep
+
+	// EntryBlockers lists existing readiness dependencies that must be satisfied before the
+	// recipe's entry steps (non-root steps with no in-recipe prerequisite)
+	// become ready. Instantiate expands them into blocking ExternalDeps so a
+	// workflow cooked for a blocked source stays unready until its blockers
+	// close, with no polling.
+	EntryBlockers []beads.Dep
 
 	// ParentID attaches the molecule to an existing bead. When set, the
 	// root bead's ParentID is set to this value.
@@ -871,6 +879,10 @@ func Instantiate(ctx context.Context, store beads.MoleculeTarget, recipe *formul
 	}
 	if err := refuseSessionSteps(recipe.Steps, applyVarDefaults(opts.Vars, recipe.Vars)); err != nil {
 		return nil, err // before any write: a refused recipe creates nothing
+	}
+	if len(opts.EntryBlockers) > 0 {
+		opts.ExternalDeps = append(slices.Clone(opts.ExternalDeps), entryBlockerDeps(recipe, opts.EntryBlockers)...)
+		opts.EntryBlockers = nil
 	}
 	if !opts.nativeStepTopologyPrepared {
 		recipe = recipeWithNativeStepDependencies(recipe)
@@ -1968,4 +1980,43 @@ func RecipeClass(recipe *formula.Recipe) coordclass.Class {
 		}
 	}
 	return coordclass.ClassWork
+}
+
+// entryBlockerDeps returns a blocking ExternalDep from every entry step of
+// recipe onto each distinct blocker ID. An entry step is a non-root step that
+// no "blocks" or "waits-for" dep makes wait on another step; parent-child and
+// tracking edges are structure, not prerequisites. Blank and duplicate
+// blocker IDs are dropped.
+func entryBlockerDeps(recipe *formula.Recipe, blockers []beads.Dep) []ExternalDep {
+	if recipe == nil || len(blockers) == 0 {
+		return nil
+	}
+	valid := make([]beads.Dep, 0, len(blockers))
+	seen := make(map[string]bool, len(blockers))
+	for _, blocker := range blockers {
+		blocker.DependsOnID = strings.TrimSpace(blocker.DependsOnID)
+		if blocker.DependsOnID == "" || seen[blocker.DependsOnID] || !beads.IsReadyBlockingDependencyType(blocker.Type) {
+			continue
+		}
+		seen[blocker.DependsOnID] = true
+		valid = append(valid, blocker)
+	}
+	// Only recipe entry steps inherit source blockers. A step behind an
+	// asynchronous gate still follows that gate if it closes first.
+	waiting := make(map[string]bool, len(recipe.Deps))
+	for _, dep := range recipe.Deps {
+		if beads.IsReadyBlockingDependencyType(dep.Type) {
+			waiting[dep.StepID] = true
+		}
+	}
+	var deps []ExternalDep
+	for _, step := range recipe.Steps {
+		if step.IsRoot || waiting[step.ID] {
+			continue
+		}
+		for _, blocker := range valid {
+			deps = append(deps, ExternalDep{StepID: step.ID, DependsOnID: blocker.DependsOnID, Type: blocker.Type})
+		}
+	}
+	return deps
 }

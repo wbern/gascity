@@ -108,7 +108,7 @@ func TestPendingInteractionErrorWordingIsKindAware(t *testing.T) {
 			t.Errorf("question refusal %q mentions %q, which does not apply to it", text, banned)
 		}
 	}
-	for _, want := range []string{"question", "How do you want to proceed?", "gc session attach", "select one of its options"} {
+	for _, want := range []string{"question", "How do you want to proceed?", "gc session attach", "select one of its options", "dismiss it"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("question refusal %q does not mention %q", text, want)
 		}

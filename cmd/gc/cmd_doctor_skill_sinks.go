@@ -18,7 +18,7 @@ func doctorSkillStaticSinks(cityPath string, cfg *config.City) []string {
 	var sinks []string
 	for i := range cfg.Agents {
 		agent := &cfg.Agents[i]
-		provider := effectiveAgentProviderFamily(agent, cfg.Workspace.Provider, cfg.Providers)
+		provider := materialize.AgentProviderFamily(agent, cfg.Workspace.Provider, cfg.Providers)
 		vendor, ok := materialize.VendorSink(provider)
 		if !ok {
 			continue

@@ -1421,7 +1421,7 @@ func (s *Server) answerLaneRespond(ctx context.Context, id, key string, op opjou
 
 // laneRespondRefusal is the refusal a closed lane respond answers with, nil
 // when it succeeded: skipped{stale} is 409 no_pending; failed{unsupported}
-// 501; refused:action the runtime's refusal, 409 invalid_interaction; and
+// 501; refused:action the runtime's refusal, 409 action_unavailable; and
 // any other failure, or a cancel, 409 op_already_failed. That last one
 // offers a resend under a new Idempotency-Key only when nothing was sent. An
 // answer that may have reached its prompt (maybe_delivered, or
@@ -1439,7 +1439,7 @@ func laneRespondRefusal(op opjournal.Op) error {
 	case arm == opjournal.ArmFailed && reason == opjournal.ReasonUnsupported:
 		return humaSessionManagerError(fmt.Errorf("%s: %w", closed, session.ErrInteractionUnsupported))
 	case arm == opjournal.ArmFailed && op.Outcome.Reason == opjournal.ReasonRefusedAction:
-		return humaSessionManagerError(fmt.Errorf("%s: %w: %w", closed, session.ErrInteractionMismatch, runtime.ErrInteractionActionUnavailable))
+		return humaSessionManagerError(fmt.Errorf("%s: %w: %w; read the session's pending interaction for the actions it takes", closed, session.ErrInteractionActionUnavailable, runtime.ErrInteractionActionUnavailable))
 	case op.MaybeDelivered > 0 || reason == opjournal.ReasonAmbiguousDelivery:
 		return apierr.OpAlreadyFailed.Msg(fmt.Sprintf("%s: %s: the answer may have reached its prompt, so it is never sent again; read the session's pending interaction before answering again", opAlreadyFailedCode, closed))
 	}
@@ -1903,28 +1903,37 @@ func (s *Server) proposeInitialMessage(id, message string) error {
 }
 
 // proposeExtmsgNotice is an extmsg member notice under lane authority: a lane
-// notice from gc:extmsg, delivered at the session's boundary, waking it if
-// needed, under a minted key (the notice path carries no message id).
+// notice from gc:extmsg (proposeLaneNotice; the notice path carries no
+// message id, so no causation).
 func (s *Server) proposeExtmsgNotice(id, message string) error {
+	_, err := s.proposeLaneNotice(id, extmsgNoticePrincipal, "", message)
+	return err
+}
+
+// proposeLaneNotice proposes message to session id as a lane notice from
+// principal, caused by causation ("" for none): delivered at the session's
+// boundary, waking it if needed, under a minted key.
+func (s *Server) proposeLaneNotice(id, principal, causation, message string) (opjournal.Op, error) {
 	st, err := s.conversationOpStore()
 	if err != nil {
-		return err
+		return opjournal.Op{}, err
 	}
 	key, err := legacyop.MintKey()
 	if err != nil {
-		return err
+		return opjournal.Op{}, err
 	}
-	_, _, err = s.proposeLaneOp(st, opjournal.Request{
+	op, _, err := s.proposeLaneOp(st, opjournal.Request{
 		Conversation: id,
 		Kind:         opjournal.KindMessage,
 		Executor:     opjournal.ExecutorLane,
 		ClientKey:    key,
 		MintedKey:    true,
-		Producer:     opjournal.Producer{Principal: extmsgNoticePrincipal, Actor: opjournal.ActorBackground},
+		Producer:     opjournal.Producer{Principal: principal, Actor: opjournal.ActorBackground},
 		Payload:      message,
+		Causation:    causation,
 		Policy:       opjournal.Policy{Message: opjournal.MessagePolicy{Role: opjournal.RoleNotice, When: opjournal.WhenBoundary, Wake: opjournal.WakeIfNeeded}},
 	})
-	return err
+	return op, err
 }
 
 // extmsgNoticeCutNote ends the inbound text of an extmsg notice that was cut

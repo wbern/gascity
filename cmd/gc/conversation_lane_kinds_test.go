@@ -10,6 +10,7 @@ import (
 	beadsexec "github.com/gastownhall/gascity/internal/beads/exec"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/fsys"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/opjournal"
 )
 
@@ -179,7 +180,7 @@ func TestMailNotifyDefaultsToTheLaneOnSQLite(t *testing.T) {
 	if _, err := sendMailNotifyWithOp(c.target, c.store, c.sp, "alice", "msg-1"); err != nil {
 		t.Fatalf("notify: %v", err)
 	}
-	c.noticeBy(t, mailNoticePrincipal, "msg-1")
+	c.noticeBy(t, mailnotify.Principal, "msg-1")
 	if n := len(c.nudges()); n != 0 || c.queuedItems(t) != 0 {
 		t.Fatalf("legacy delivery ran: %d nudges, %d queued", n, c.queuedItems(t))
 	}

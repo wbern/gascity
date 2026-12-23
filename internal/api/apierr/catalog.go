@@ -36,6 +36,14 @@ var (
 	ServiceNotFound = Register(ProblemType{Code: "service-not-found", Status: http.StatusNotFound, Title: "Service Not Found"})
 	PatchNotFound   = Register(ProblemType{Code: "patch-not-found", Status: http.StatusNotFound, Title: "Patch Not Found"})
 	PackNotFound    = Register(ProblemType{Code: "pack-not-found", Status: http.StatusNotFound, Title: "Pack Not Found"})
+	// SkillNotFound is a skill name that no catalog of the requested scope
+	// lists; SkillFileNotFound is a file the skill's directory does not hold
+	// (or hides: dotfiles are not served).
+	SkillNotFound     = Register(ProblemType{Code: "skill-not-found", Status: http.StatusNotFound, Title: "Skill Not Found"})
+	SkillFileNotFound = Register(ProblemType{Code: "skill-file-not-found", Status: http.StatusNotFound, Title: "Skill File Not Found"})
+	// SkillFileNotText refuses a skill file that is not UTF-8 text: the skill
+	// read serves text only.
+	SkillFileNotText = Register(ProblemType{Code: "skill-file-not-text", Status: http.StatusUnsupportedMediaType, Title: "Skill File Not Text"})
 
 	// Request validation.
 	InvalidRequest   = Register(ProblemType{Code: "invalid-request", Status: http.StatusBadRequest, Title: "Invalid Request"})
@@ -69,7 +77,7 @@ var (
 	ConflictWrongState       = Register(ProblemType{Code: "conflict-wrong-state", Status: http.StatusConflict, Title: "Wrong State Conflict"})
 	// SessionConflict is the one code for the session 409s. Many carry a
 	// differentiating detail prefix the CLI already branches on
-	// (ambiguous:/pending_interaction:/no_pending:/invalid_interaction:/
+	// (ambiguous:/pending_interaction:/no_pending:/invalid_interaction:/action_unavailable:/
 	// illegal_transition:), mirroring sling-source-workflow-conflict; the rest
 	// share a generic "conflict:" (or no) prefix. A later slice may split the
 	// create-time name/alias-uniqueness conflicts into their own code, since a

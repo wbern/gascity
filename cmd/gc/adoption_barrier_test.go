@@ -41,6 +41,14 @@ type fakeAdoptionProvider struct {
 	// GC_INSTANCE_TOKEN (e.g. a runtime that survived a supervisor restart).
 	// A name with no entry has no live token, i.e. GetMeta returns "".
 	tokens map[string]string
+	// cityPaths simulates each session's GC_CITY_PATH; cityPathErr makes
+	// reading it fail. A name with no entry carries no GC_CITY_PATH, the
+	// shape of a session started outside gc on gc's tmux server.
+	cityPaths   map[string]string
+	cityPathErr error
+	// city, when set, is the GC_CITY_PATH of every session without a
+	// cityPaths entry: sessions this city started.
+	city string
 	// stamps records LL5's SetMeta writes by name, then key.
 	stamps map[string]map[string]string
 }
@@ -146,10 +154,19 @@ func (f *fakeAdoptionProvider) ProcessAlive(name string, processNames []string) 
 func (f *fakeAdoptionProvider) IsAttached(string) bool { return false }
 
 func (f *fakeAdoptionProvider) GetMeta(name, key string) (string, error) {
-	if key != "GC_INSTANCE_TOKEN" {
-		return "", nil
+	switch key {
+	case "GC_INSTANCE_TOKEN":
+		return f.tokens[name], nil
+	case "GC_CITY_PATH":
+		if f.cityPathErr != nil {
+			return "", f.cityPathErr
+		}
+		if path, ok := f.cityPaths[name]; ok {
+			return path, nil
+		}
+		return f.city, nil
 	}
-	return f.tokens[name], nil
+	return "", nil
 }
 
 func (f *fakeAdoptionProvider) SetMeta(name, key, value string) error {
@@ -181,15 +198,17 @@ func TestAdoptionBarrier_NoRunning(t *testing.T) {
 }
 
 func TestAdoptionBarrier_PartialListUsesVisibleSessionsButFailsBarrier(t *testing.T) {
+	city := t.TempDir()
 	store := beads.NewMemStore()
 	sp := &fakeAdoptionProvider{
 		running: []string{"test-city-worker"},
+		city:    city,
 		listErr: &runtime.PartialListError{Err: runtime.ErrSessionNotFound},
 	}
 	cfg := &config.City{Agents: []config.Agent{{Name: "worker"}}}
 	var stderr bytes.Buffer
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
 	if passed {
 		t.Fatal("barrier should fail closed on partial session listing")
 	}
@@ -202,8 +221,9 @@ func TestAdoptionBarrier_PartialListUsesVisibleSessionsButFailsBarrier(t *testin
 }
 
 func TestAdoptionBarrier_AdoptsRunning(t *testing.T) {
+	city := t.TempDir()
 	store := beads.NewMemStore()
-	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor", "test-city-worker"}}
+	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor", "test-city-worker"}, city: city}
 	cfg := &config.City{
 		Agents: []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)},
@@ -213,7 +233,7 @@ func TestAdoptionBarrier_AdoptsRunning(t *testing.T) {
 	var stderr bytes.Buffer
 	clk := &clock.Fake{Time: time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)}
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clk, &stderr, false)
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clk, &stderr, false)
 	if !passed {
 		t.Errorf("barrier should pass, stderr: %s", stderr.String())
 	}
@@ -257,17 +277,19 @@ func TestAdoptionBarrier_AdoptsRunning(t *testing.T) {
 // anything other than the real value permanently poisons the drain-ack
 // token fence in session_reconciler.go (ga-lfr06j).
 func TestAdoptionBarrier_PreservesLiveInstanceToken(t *testing.T) {
+	city := t.TempDir()
 	store := beads.NewMemStore()
 	const liveToken = "440f67722bf9e7382ad684e057191659"
 	sp := &fakeAdoptionProvider{
 		running: []string{"test-city-worker"},
 		tokens:  map[string]string{"test-city-worker": liveToken},
+		city:    city,
 	}
 	cfg := &config.City{Agents: []config.Agent{{Name: "worker"}}}
 	var stderr bytes.Buffer
 	clk := &clock.Fake{Time: time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC)}
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clk, &stderr, false)
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clk, &stderr, false)
 	if !passed {
 		t.Fatalf("barrier should pass, stderr: %s", stderr.String())
 	}
@@ -292,11 +314,14 @@ type stampFake struct {
 	getErr, setErr map[string]error
 	lateToken      string
 	tokenReads     int
+	// city is the GC_CITY_PATH the runtime carries: it was started by the
+	// city adoptOne runs the barrier for.
+	city string
 }
 
 func newStampFake(t *testing.T, name string) *stampFake {
 	t.Helper()
-	f := &stampFake{Fake: runtime.NewFake(), getErr: map[string]error{}, setErr: map[string]error{}}
+	f := &stampFake{Fake: runtime.NewFake(), getErr: map[string]error{}, setErr: map[string]error{}, city: t.TempDir()}
 	if err := f.Start(context.Background(), name, runtime.Config{}); err != nil {
 		t.Fatal(err)
 	}
@@ -306,6 +331,9 @@ func newStampFake(t *testing.T, name string) *stampFake {
 func (f *stampFake) GetMeta(name, key string) (string, error) {
 	if err := f.getErr[key]; err != nil {
 		return "", err
+	}
+	if key == "GC_CITY_PATH" {
+		return f.city, nil
 	}
 	if key == "GC_INSTANCE_TOKEN" && f.lateToken != "" {
 		if f.tokenReads++; f.tokenReads > 1 {
@@ -323,6 +351,8 @@ func (f *stampFake) SetMeta(name, key, value string) error {
 }
 
 func (*stampFake) SupportsTransport(string) bool { return true }
+
+func (f *stampFake) cityPath() string { return f.city }
 
 // tmuxStampFake is a stampFake whose metadata is a session environment, as
 // tmux's is: it is a runtime.EnvironmentBatchProvider. A plain stampFake is
@@ -360,7 +390,8 @@ func adoptOne(t *testing.T, store beads.Store, sp runtime.Provider, dryRun bool)
 	t.Helper()
 	cfg := &config.City{Agents: []config.Agent{{Name: "worker"}}}
 	var stderr bytes.Buffer
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, dryRun)
+	city := sp.(interface{ cityPath() string }).cityPath()
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, dryRun)
 	if !passed || result.Adopted != 1 || result.Skipped != 0 {
 		t.Fatalf("barrier passed=%v result=%+v, want one adoption; stderr: %s", passed, result, stderr.String())
 	}
@@ -585,6 +616,10 @@ func TestAdoptionBarrier_AdoptedRuntimeCanLaterBeDrained(t *testing.T) {
 	if err := sp.Start(ctx, "test-city-worker", runtime.Config{Command: "test-cmd"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	// This city started it (gci-dcwai6: adoption requires the marker).
+	if err := sp.SetMeta("test-city-worker", "GC_CITY_PATH", city); err != nil {
+		t.Fatalf("SetMeta: %v", err)
+	}
 	// The runtime survived a supervisor restart untracked: it already
 	// carries its own real instance token from whenever it was originally
 	// launched, which cannot be changed retroactively from outside it.
@@ -641,6 +676,10 @@ func TestAdoptionBarrier_TokenlessAdoptedRuntimeCanLaterBeDrained(t *testing.T) 
 	if err := sp.Start(ctx, "test-city-worker", runtime.Config{Command: "test-cmd"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	// This city started it (gci-dcwai6: adoption requires the marker).
+	if err := sp.SetMeta("test-city-worker", "GC_CITY_PATH", city); err != nil {
+		t.Fatalf("SetMeta: %v", err)
+	}
 	// Deliberately no SetMeta(GC_INSTANCE_TOKEN, ...): the runtime survived a
 	// supervisor restart untracked and carries no instance token at all,
 	// mirroring a pre-instance-token-era survivor.
@@ -683,6 +722,7 @@ func TestAdoptionBarrier_TokenlessAdoptedRuntimeCanLaterBeDrained(t *testing.T) 
 }
 
 func TestAdoptionBarrier_SkipsExistingBead(t *testing.T) {
+	city := t.TempDir()
 	store := beads.NewMemStore()
 	// Pre-create a bead for mayor.
 	_, err := store.Create(beads.Bead{
@@ -698,7 +738,7 @@ func TestAdoptionBarrier_SkipsExistingBead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor", "test-city-worker"}}
+	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor", "test-city-worker"}, city: city}
 	cfg := &config.City{
 		Agents: []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)},
@@ -707,7 +747,7 @@ func TestAdoptionBarrier_SkipsExistingBead(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
 	if !passed {
 		t.Error("barrier should pass")
 	}
@@ -720,6 +760,7 @@ func TestAdoptionBarrier_SkipsExistingBead(t *testing.T) {
 }
 
 func TestAdoptionBarrier_ClosedBeadDoesNotBlock(t *testing.T) {
+	city := t.TempDir()
 	store := beads.NewMemStore()
 	// Pre-create and close a bead for mayor.
 	b, err := store.Create(beads.Bead{
@@ -738,11 +779,11 @@ func TestAdoptionBarrier_ClosedBeadDoesNotBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor"}}
+	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor"}, city: city}
 	cfg := &config.City{Agents: []config.Agent{{Name: "mayor", MaxActiveSessions: intPtr(1)}}}
 	var stderr bytes.Buffer
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
 	if !passed {
 		t.Error("barrier should pass")
 	}
@@ -752,19 +793,20 @@ func TestAdoptionBarrier_ClosedBeadDoesNotBlock(t *testing.T) {
 }
 
 func TestAdoptionBarrier_Rerunnable(t *testing.T) {
+	city := t.TempDir()
 	store := beads.NewMemStore()
-	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor"}}
+	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor"}, city: city}
 	cfg := &config.City{Agents: []config.Agent{{Name: "mayor", MaxActiveSessions: intPtr(1)}}}
 	var stderr bytes.Buffer
 
 	// First run: adopts.
-	r1, _ := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
+	r1, _ := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
 	if r1.Adopted != 1 {
 		t.Fatalf("first run Adopted = %d, want 1", r1.Adopted)
 	}
 
 	// Second run: dedup prevents duplicates.
-	r2, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
+	r2, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
 	if !passed {
 		t.Error("second run: barrier should pass")
 	}
@@ -908,12 +950,13 @@ func TestAdoptionBarrier_SerializesCreateWithSessionIdentifierLock(t *testing.T)
 }
 
 func TestAdoptionBarrier_ReportsInLockListFailuresAsChecks(t *testing.T) {
+	city := t.TempDir()
 	store := &adoptionListFailureStore{Store: beads.NewMemStore()}
-	sp := &fakeAdoptionProvider{running: []string{"test-city-worker"}}
+	sp := &fakeAdoptionProvider{running: []string{"test-city-worker"}, city: city}
 	cfg := &config.City{Agents: []config.Agent{{Name: "worker", MaxActiveSessions: intPtr(1)}}}
 	var stderr bytes.Buffer
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
 	if passed {
 		t.Fatal("barrier should fail when the in-lock bead check fails")
 	}
@@ -931,17 +974,18 @@ func TestAdoptionBarrier_ReportsInLockListFailuresAsChecks(t *testing.T) {
 
 func TestAdoptionBarrier_StampsSyncedAtAtCreateTime(t *testing.T) {
 	fakeClock := &clock.Fake{Time: time.Date(2026, 5, 15, 8, 0, 0, 0, time.UTC)}
+	city := t.TempDir()
 	store := &adoptionClockAdvanceStore{
 		Store: beads.NewMemStore(),
 		advance: func() {
 			fakeClock.Advance(time.Hour)
 		},
 	}
-	sp := &fakeAdoptionProvider{running: []string{"test-city-worker"}}
+	sp := &fakeAdoptionProvider{running: []string{"test-city-worker"}, city: city}
 	cfg := &config.City{Agents: []config.Agent{{Name: "worker", MaxActiveSessions: intPtr(1)}}}
 	var stderr bytes.Buffer
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", fakeClock, &stderr, false)
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", fakeClock, &stderr, false)
 	if !passed {
 		t.Fatalf("barrier should pass, result=%+v stderr=%q", result, stderr.String())
 	}
@@ -958,8 +1002,9 @@ func TestAdoptionBarrier_StampsSyncedAtAtCreateTime(t *testing.T) {
 }
 
 func TestAdoptionBarrier_DryRun(t *testing.T) {
+	city := t.TempDir()
 	store := beads.NewMemStore()
-	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor", "test-city-worker"}}
+	sp := &fakeAdoptionProvider{running: []string{"test-city-mayor", "test-city-worker"}, city: city}
 	cfg := &config.City{
 		Agents: []config.Agent{
 			{Name: "mayor", MaxActiveSessions: intPtr(1)},
@@ -968,7 +1013,7 @@ func TestAdoptionBarrier_DryRun(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, true)
+	result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, true)
 	if !passed {
 		t.Error("dry run barrier should pass")
 	}
@@ -1281,6 +1326,11 @@ func TestAdoptionBarrier_StaleDashNSingletonAdoptsCanonicalIdentity(t *testing.T
 	}
 }
 
+// TestAdoptionBarrier_UnknownSession is the gci-dcwai6 regression: a running
+// session that matches no configured agent and carries no GC_CITY_PATH (a
+// dev server an agent started with a plain `tmux new-session` on gc's
+// socket) is foreign. It gets no bead and no identity stamp, so the
+// reconciler never drains it as an orphan, and the barrier still passes.
 func TestAdoptionBarrier_UnknownSession(t *testing.T) {
 	store := beads.NewMemStore()
 	// Running session that doesn't match any config agent.
@@ -1288,12 +1338,127 @@ func TestAdoptionBarrier_UnknownSession(t *testing.T) {
 	cfg := &config.City{} // no agents configured
 	var stderr bytes.Buffer
 
-	result, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
+	result, passed := runAdoptionBarrier(t.TempDir(), sessionFrontDoor(store), sp, cfg, "test-city", clock.Real{}, &stderr, false)
 	if !passed {
-		t.Error("barrier should pass (adopt permissively)")
+		t.Errorf("barrier should pass with a foreign session; stderr: %s", stderr.String())
 	}
-	if result.Adopted != 1 {
-		t.Errorf("Adopted = %d, want 1", result.Adopted)
+	if result.Adopted != 0 || result.Foreign != 1 || result.Skipped != 0 {
+		t.Errorf("result = %+v, want Adopted=0 Foreign=1 Skipped=0", result)
+	}
+	if rows, _ := store.ListByLabel(sessionBeadLabel, 0); len(rows) != 0 {
+		t.Errorf("session beads = %d, want 0 for a foreign session", len(rows))
+	}
+	for _, key := range []string{"GC_SESSION_ID", "GC_INSTANCE_TOKEN", "GC_RUNTIME_EPOCH"} {
+		if v, ok := sp.stamps["unknown-session"][key]; ok {
+			t.Errorf("stamped %s=%q on a foreign session, want nothing stamped", key, v)
+		}
+	}
+	if !strings.Contains(stderr.String(), "foreign runtime, not adopted") {
+		t.Errorf("stderr = %q, want a foreign-runtime log line", stderr.String())
+	}
+}
+
+// TestAdoptionBarrier_UnknownSessionProvenance pins the GC_CITY_PATH fence
+// on sessions that match no configured agent: only one marked with this
+// city's path is adopted (a removed agent's runtime, kept for cleanup);
+// another city's, or one whose marker cannot be read, is left alone.
+func TestAdoptionBarrier_UnknownSessionProvenance(t *testing.T) {
+	city := t.TempDir()
+	for _, tc := range []struct {
+		name        string
+		cityPath    string
+		cityPathErr error
+		wantAdopted bool
+	}{
+		{name: "this city", cityPath: city, wantAdopted: true},
+		{name: "this city, unclean path", cityPath: city + "/./", wantAdopted: true},
+		{name: "another city", cityPath: "/srv/other-city"},
+		{name: "unreadable", cityPathErr: errors.New("server busy")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := beads.NewMemStore()
+			sp := &fakeAdoptionProvider{
+				running:     []string{"removed-agent"},
+				cityPaths:   map[string]string{"removed-agent": tc.cityPath},
+				cityPathErr: tc.cityPathErr,
+			}
+			var stderr bytes.Buffer
+			result, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, &config.City{}, "test-city", clock.Real{}, &stderr, false)
+			if !passed {
+				t.Fatalf("barrier failed; stderr: %s", stderr.String())
+			}
+			rows, _ := store.ListByLabel(sessionBeadLabel, 0)
+			if tc.wantAdopted {
+				if result.Adopted != 1 || result.Foreign != 0 || len(rows) != 1 {
+					t.Fatalf("result = %+v, rows = %d; want one adoption", result, len(rows))
+				}
+				if got := sp.stamps["removed-agent"]["GC_SESSION_ID"]; got != rows[0].ID {
+					t.Fatalf("GC_SESSION_ID = %q, want adopted row %s", got, rows[0].ID)
+				}
+				return
+			}
+			if result.Adopted != 0 || result.Foreign != 1 || len(rows) != 0 || len(sp.stamps) != 0 {
+				t.Fatalf("result = %+v, rows = %d, stamps = %v; want a foreign session left alone", result, len(rows), sp.stamps)
+			}
+		})
+	}
+}
+
+// TestAdoptionBarrier_ForeignRuntimeSurvivesReconcile is the end-to-end
+// gci-dcwai6 regression: a session on gc's runtime that gc never started
+// must survive a supervisor restart (the barrier) and the reconcile ticks
+// that follow it, rather than be adopted, drained as an orphan and killed.
+// A control session marked with this city's GC_CITY_PATH (a removed
+// agent's runtime) is still adopted and cleaned up by the same ticks.
+func TestAdoptionBarrier_ForeignRuntimeSurvivesReconcile(t *testing.T) {
+	env := newReconcilerTestEnv(t)
+	const (
+		foreign = "crm-xrada8-vite"
+		removed = "test-city-removed-agent"
+	)
+	ctx := context.Background()
+	if err := env.sp.Start(ctx, foreign, runtime.Config{Command: "npm run dev"}); err != nil {
+		t.Fatalf("Start foreign: %v", err)
+	}
+	if err := env.sp.Start(ctx, removed, runtime.Config{Command: "test-cmd"}); err != nil {
+		t.Fatalf("Start removed: %v", err)
+	}
+	if err := env.sp.SetMeta(removed, "GC_CITY_PATH", env.city); err != nil {
+		t.Fatalf("SetMeta: %v", err)
+	}
+
+	var barrierStderr bytes.Buffer
+	result, passed := runAdoptionBarrier(env.city, sessionFrontDoor(env.store), env.sp, env.cfg, "test-city", env.clk, &barrierStderr, false)
+	if !passed || result.Adopted != 1 || result.Foreign != 1 {
+		// Not fatal: the ticks below show what an adopted foreign session
+		// would suffer.
+		t.Errorf("barrier passed=%v result=%+v, want the city's session adopted and the foreign one skipped; stderr: %s", passed, result, barrierStderr.String())
+	}
+
+	for tick := 0; tick < 5; tick++ {
+		rows, err := env.store.ListByLabel(sessionBeadLabel, 0)
+		if err != nil {
+			t.Fatalf("ListByLabel: %v", err)
+		}
+		var open []beads.Bead
+		for _, row := range rows {
+			if row.Status != "closed" {
+				open = append(open, row)
+			}
+		}
+		env.reconcile(open)
+		env.stops.wait(time.Second)
+		env.clk.Advance(5 * time.Minute)
+	}
+
+	if !env.sp.IsRunning(foreign) {
+		t.Fatalf("foreign session was stopped by reconcile; stderr: %s", env.stderr.String())
+	}
+	if v, _ := env.sp.GetMeta(foreign, "GC_SESSION_ID"); v != "" {
+		t.Fatalf("GC_SESSION_ID = %q stamped on a foreign session", v)
+	}
+	if env.sp.IsRunning(removed) {
+		t.Fatalf("control: the adopted removed-agent session was never cleaned up, so this harness cannot show a foreign session would have been; stderr: %s", env.stderr.String())
 	}
 }
 
@@ -1332,8 +1497,9 @@ func TestProcessHintsUsesExplicitAgentProcessNames(t *testing.T) {
 // gets NO canonical record — a wrong authoritative identity is worse than an
 // absent one (S2-3).
 func TestAdoptionBarrier_StampsCanonicalIdentity(t *testing.T) {
+	city := t.TempDir()
 	store := beads.NewMemStore()
-	sp := &fakeAdoptionProvider{running: []string{"worker-3", "orphan-9"}}
+	sp := &fakeAdoptionProvider{running: []string{"worker-3", "orphan-9"}, city: city}
 	cfg := &config.City{
 		Agents: []config.Agent{
 			{Name: "worker", MinActiveSessions: intPtr(1), MaxActiveSessions: intPtr(5)},
@@ -1342,7 +1508,7 @@ func TestAdoptionBarrier_StampsCanonicalIdentity(t *testing.T) {
 	var stderr bytes.Buffer
 	clk := &clock.Fake{Time: time.Date(2026, 7, 8, 12, 0, 0, 0, time.UTC)}
 
-	_, passed := runAdoptionBarrier("", sessionFrontDoor(store), sp, cfg, "test-city", clk, &stderr, false)
+	_, passed := runAdoptionBarrier(city, sessionFrontDoor(store), sp, cfg, "test-city", clk, &stderr, false)
 	if !passed {
 		t.Fatalf("barrier should pass, stderr: %s", stderr.String())
 	}

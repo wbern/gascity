@@ -14,6 +14,7 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/clock"
 	"github.com/gastownhall/gascity/internal/events"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/opjournal/legacyop"
 	"github.com/gastownhall/gascity/internal/reconcilekey"
@@ -189,7 +190,7 @@ func TestHandoffRecordsRestartThenNotice(t *testing.T) {
 	if N.Scope != (opjournal.Scope{Kind: opjournal.ScopeContext, Epoch: 4}) || N.After != "" || N.Conversation != c.bead.ID {
 		t.Fatalf("notice scope %+v after %q conversation %q, want context(4), no after, %s", N.Scope, N.After, N.Conversation, c.bead.ID)
 	}
-	if N.Payload != mailNotifyText(killPokeSessionIdentity) || N.Executor != opjournal.ExecutorLegacyCLI {
+	if N.Payload != mailnotify.Text(killPokeSessionIdentity) || N.Executor != opjournal.ExecutorLegacyCLI {
 		t.Fatalf("notice payload %q executor %s", N.Payload, N.Executor)
 	}
 	if N.Outcome.Arm != opjournal.ArmSucceeded || N.Outcome.Result.Via != legacyop.ViaLegacyQueued {

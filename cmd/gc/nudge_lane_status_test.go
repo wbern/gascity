@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/opjournal"
 )
 
@@ -34,7 +35,7 @@ func TestNudgeStatusListsLaneOps(t *testing.T) {
 		}
 	}
 	pending := c.propose(t, st, c.msg("k-pending", opjournal.RoleNotice, "you have mail", func(r *opjournal.Request) {
-		r.Producer.Principal = mailNoticePrincipal
+		r.Producer.Principal = mailnotify.Principal
 	}))
 	failed := c.propose(t, st, c.msg("k-failed", opjournal.RoleNotice, "stale"))
 	if _, err := st.Close(failed.ID, opjournal.Outcome{Arm: opjournal.ArmFailed, Reason: "expired"}, "lane:ctl"); err != nil {
@@ -56,7 +57,7 @@ func TestNudgeStatusListsLaneOps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("laneNudgeItems: %v", err)
 	}
-	if len(p) != 1 || p[0].ID != pending.ID || p[0].Source != mailNoticePrincipal || p[0].Message != "you have mail" || p[0].Agent != c.target.agentKey() {
+	if len(p) != 1 || p[0].ID != pending.ID || p[0].Source != mailnotify.Principal || p[0].Message != "you have mail" || p[0].Agent != c.target.agentKey() {
 		t.Fatalf("pending = %+v, want the open notice", p)
 	}
 	if !p[0].DeliverAfter.Equal(pending.CreatedAt) {

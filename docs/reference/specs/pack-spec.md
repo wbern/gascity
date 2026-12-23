@@ -151,7 +151,7 @@ The following top-level paths are reserved by the pack format:
 | `formulas/` | directory | Well-known formula directory. |
 | `orders/` | directory | Well-known order definition directory. |
 | `skills/` | directory | Well-known skill catalog directory. |
-| `mcp/` | directory | Well-known MCP configuration directory. |
+| `mcp/` | directory | Well-known MCP configuration directory. See [MCP Server Definitions](/reference/mcp). |
 | `template-fragments/` | directory | Well-known directory for shared prompt template fragments loaded during prompt rendering. |
 | `overlay/` | directory | Pack-level overlay directory collected automatically from imported packs. |
 

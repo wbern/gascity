@@ -46,7 +46,7 @@ func TestWispGC_ReapThroughACacheSeesWispTierChildren(t *testing.T) {
 			if via == "cache" {
 				store = cache
 			}
-			reaped, err := reapOrphanedClosedWisps(store, time.Now().Add(time.Hour), 500)
+			reaped, _, err := reapOrphanedClosedWisps(store, time.Now().Add(time.Hour), 500, wispGCReapOrphanScanCap, nil)
 			if err != nil {
 				t.Fatalf("reapOrphanedClosedWisps: %v", err)
 			}

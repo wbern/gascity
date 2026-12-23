@@ -1,0 +1,77 @@
+name: gc-mcp
+
+# gc-mcp (examples/gc-mcp) is a standalone TypeScript service with no
+# BUILD.bazel, so neither the Go lanes nor Bazel ever compile or test it.
+# Container Scan only builds the separate gc-mcp-mail image. This workflow is
+# the one place its typecheck, test suite and runtime dependency audit run.
+#
+# It deliberately depends on nothing else in the CI graph: no runner policy,
+# no Bazel, no Go toolchain. A gc-mcp change gets a verdict in minutes even
+# when those lanes are slow or broken.
+
+on:
+  pull_request:
+    branches: [develop, main, "hotfix/**", "release/**"]
+    paths:
+      - "examples/gc-mcp/**"
+      # src/api-types.ts is generated from the supervisor OpenAPI spec, so a
+      # spec change can break gc-mcp without touching examples/gc-mcp.
+      - "internal/api/openapi.json"
+      - ".nvmrc"
+      - ".github/workflows/gc-mcp.yml"
+  push:
+    branches: [develop]
+    paths:
+      - "examples/gc-mcp/**"
+      - "internal/api/openapi.json"
+      - ".nvmrc"
+      - ".github/workflows/gc-mcp.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gc-mcp-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gc-mcp:
+    name: gc-mcp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: examples/gc-mcp
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: examples/gc-mcp/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-fund --no-audit
+
+      - name: Audit runtime dependencies
+        # Only what ships in the service: dev tooling never runs in production.
+        # High or critical fails the job; lower severities are reported only.
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Generated API types match the OpenAPI spec
+        run: |
+          npm run gen:types
+          if ! git diff --exit-code -- src/api-types.ts; then
+            echo "::error file=examples/gc-mcp/src/api-types.ts::src/api-types.ts is stale; run 'npm run gen:types' in examples/gc-mcp and commit the result"
+            exit 1
+          fi
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test

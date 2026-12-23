@@ -96,6 +96,10 @@ var turnFamilies = map[string]turnFamily{
 		support: TurnSupport{Start: TurnStartRecorded, End: TurnEndInferred, Link: TurnLinkCorrelated},
 		format:  geminiTurnFormat{},
 	},
+	"antigravity": {
+		support: TurnSupport{Start: TurnStartRecorded, End: TurnEndInferred, Link: TurnLinkCorrelated},
+		format:  antigravityTurnFormat{},
+	},
 }
 
 // defaultTurnSupport is the row of every family the table does not list: no
@@ -294,7 +298,7 @@ func ScanTurns(provider, path string) (TurnScan, error) {
 	if err != nil {
 		return TurnScan{}, err
 	}
-	return fold.scan(), nil
+	return snapshotTurnFold(fold)
 }
 
 func turnFormatFor(provider string) (turnFormat, error) {
@@ -320,6 +324,15 @@ type turnFold interface {
 	// records, so add can follow it.
 	appendable() bool
 	scan() TurnScan
+}
+
+func snapshotTurnFold(fold turnFold) (TurnScan, error) {
+	if checked, ok := fold.(interface{ scanError() error }); ok {
+		if err := checked.scanError(); err != nil {
+			return TurnScan{}, err
+		}
+	}
+	return fold.scan(), nil
 }
 
 // scanTurnFile opens path and scans it with format. It returns the fold, the
@@ -519,7 +532,7 @@ func (f *TurnFollower) Read() (TurnScan, error) {
 		return TurnScan{}, fmt.Errorf("reading transcript for turns: %w", err)
 	}
 	if f.unchanged(info) {
-		return f.fold.scan(), nil
+		return snapshotTurnFold(f.fold)
 	}
 	if !f.canFollow(info) {
 		return f.rescan()
@@ -532,7 +545,7 @@ func (f *TurnFollower) Read() (TurnScan, error) {
 	if f.invalidTail {
 		return TurnScan{}, ErrTornTurnRecord
 	}
-	return f.fold.scan(), nil
+	return snapshotTurnFold(f.fold)
 }
 
 // canFollow reports whether info's file continues the one already folded.
@@ -560,7 +573,7 @@ func (f *TurnFollower) rescan() (TurnScan, error) {
 		return TurnScan{}, err
 	}
 	f.fold, f.info, f.offset, f.invalidTail, f.readAt = fold, info, size, false, readAt
-	return fold.scan(), nil
+	return snapshotTurnFold(fold)
 }
 
 func (f *TurnFollower) reset() {

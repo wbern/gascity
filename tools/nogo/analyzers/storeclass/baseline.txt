@@ -641,7 +641,6 @@ cmd/gc/cmd_mail.go	tryOpenCityStore	raw-result	1
 cmd/gc/cmd_nudge.go	canRequestManagedNudgeWake	raw-param	1
 cmd/gc/cmd_nudge.go	cmdNudgeDrainWithFormat	unwrap	4
 cmd/gc/cmd_nudge.go	cmdNudgePoll	unwrap	4
-cmd/gc/cmd_nudge.go	deliverMailNotifyLegacy	raw-param	1
 cmd/gc/cmd_nudge.go	deliverSessionNudge	unwrap	2
 cmd/gc/cmd_nudge.go	deliverSessionNudgeKeyed	raw-param	1
 cmd/gc/cmd_nudge.go	deliverSessionNudgeLegacy	raw-param	1
@@ -1536,7 +1535,6 @@ cmd/gc/session_name_lookup.go	ensurePoolSessionIdentifiersAvailable	raw-param	1
 cmd/gc/session_name_lookup.go	ensurePoolSessionNameAvailable	mint	1
 cmd/gc/session_name_lookup.go	ensurePoolSessionNameAvailable	raw-param	1
 cmd/gc/session_name_lookup.go	findSessionNameByAgentLabel	raw-param	1
-cmd/gc/session_name_lookup.go	findSessionNameByMetadata	mint	1
 cmd/gc/session_name_lookup.go	findSessionNameByMetadata	raw-param	1
 cmd/gc/session_name_lookup.go	findSessionNameByTemplate	raw-param	1
 cmd/gc/session_name_lookup.go	lookupPoolSessionNameCandidates	raw-param	1

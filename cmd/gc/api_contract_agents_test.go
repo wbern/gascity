@@ -22,6 +22,7 @@ func contractAgentsFamily(t *testing.T, h *contractHarness) {
 	}
 	got, err := c.GetV0CityByCityNameAgentByBaseWithResponse(ctx, city, contractAgent)
 	expectStatus(t, "get agent", got, err, http.StatusOK)
+	contractSkills(t, h)
 	output, err := c.GetV0CityByCityNameAgentByBaseOutputWithResponse(ctx, city, contractAgent, nil)
 	expectStatus(t, "agent output", output, err, http.StatusOK, http.StatusNotFound)
 	h.openStreamOrStatus(t, "agent output stream", func(ctx context.Context) (*http.Response, error) {
@@ -199,4 +200,22 @@ func (h *contractHarness) openStreamOrStatus(t *testing.T, what string, open fun
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("%s: status %d, want 200 or %v", what, resp.StatusCode, allowed)
 	}
+}
+
+// contractSkills exercises the read-only skills catalog: the list, the list
+// narrowed to one agent, a skill read when the city has one, and an unknown
+// skill.
+func contractSkills(t *testing.T, h *contractHarness) {
+	c, ctx, city := h.client, h.ctx, contractCityName
+	skills, err := c.GetV0CityByCityNameSkillsWithResponse(ctx, city, nil)
+	expectStatus(t, "list skills", skills, err, http.StatusOK)
+	agentSkills, err := c.GetV0CityByCityNameSkillsWithResponse(ctx, city, &genclient.GetV0CityByCityNameSkillsParams{Agent: ptr(contractAgent)})
+	expectStatus(t, "list agent skills", agentSkills, err, http.StatusOK)
+	if skills.JSON200 != nil && skills.JSON200.Items != nil && len(*skills.JSON200.Items) > 0 {
+		first := (*skills.JSON200.Items)[0]
+		read, err := c.GetV0CityByCityNameSkillByNameWithResponse(ctx, city, first.Name, &genclient.GetV0CityByCityNameSkillByNameParams{Scope: ptr(first.Scope)})
+		expectStatus(t, "get skill", read, err, http.StatusOK)
+	}
+	missing, err := c.GetV0CityByCityNameSkillByNameWithResponse(ctx, city, "no-such-skill", nil)
+	expectStatus(t, "get unknown skill", missing, err, http.StatusNotFound)
 }

@@ -28,6 +28,24 @@ func TestClaudeInterruptCancelsPermissionPromptWithEscape(t *testing.T) {
 	}
 }
 
+// A question dialog is not a permission prompt: Interrupt (what /stop sends
+// a Claude tmux session) does not cancel it with Escape, the key its footer
+// offers, but sends the Ctrl-C a turn gets, which reaches the dialog. Pinned
+// so a change here is deliberate: Respond's dismiss is the typed way to
+// cancel a question.
+func TestClaudeInterruptOfAQuestionDialogSendsCtrlCNotEscape(t *testing.T) {
+	pane := newFakeClaudePane("")
+	pane.prompt = askUserQuestionPane
+	pane.promptOnCapture = 1
+
+	if err := (&Provider{tm: newFakeClaudeTmux(pane)}).Interrupt(pane.sessionName); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	if !slices.Equal(pane.promptKeys, []string{"C-c"}) {
+		t.Fatalf("question dialog received %q, want exactly C-c (no Escape)", pane.promptKeys)
+	}
+}
+
 // A turn with no prompt on screen is still interrupted with Ctrl-C.
 func TestClaudeInterruptWithoutPromptSendsCtrlC(t *testing.T) {
 	pane := newFakeClaudePane("")

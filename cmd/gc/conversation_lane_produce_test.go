@@ -14,6 +14,7 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/mail"
 	"github.com/gastownhall/gascity/internal/mail/beadmail"
+	"github.com/gastownhall/gascity/internal/mailnotify"
 	"github.com/gastownhall/gascity/internal/nudgequeue"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/runtime"
@@ -92,11 +93,11 @@ func TestMailNotifyUnderLaneProposesANotice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("notify: %v", err)
 	}
-	op := c.noticeBy(t, mailNoticePrincipal, "msg-1")
+	op := c.noticeBy(t, mailnotify.Principal, "msg-1")
 	if id != op.ID || op.Status == opjournal.StatusClosed {
 		t.Fatalf("op %s = %+v, want an open notice caused by msg-1", id, op)
 	}
-	assertLaneNotice(t, op, mailNoticePrincipal, opjournal.WakeIfNeeded, reminderGolden("mail", "You have mail from alice"))
+	assertLaneNotice(t, op, mailnotify.Principal, opjournal.WakeIfNeeded, reminderGolden("mail", "You have mail from alice"))
 	if n := len(c.nudges()); n != 0 || c.queuedItems(t) != 0 {
 		t.Fatalf("legacy delivery ran: %d nudges, %d queued", n, c.queuedItems(t))
 	}
@@ -447,7 +448,7 @@ func TestMailNotifyUnderLaneEachNotifyProposesOneNotice(t *testing.T) {
 	if err != nil || second == "" || second == first {
 		t.Fatalf("second notify = %q, %v; want a new notice, not %s", second, err, first)
 	}
-	c.assertOneNoticePerEvent(t, mailNoticePrincipal, "msg-1", 2, 1)
+	c.assertOneNoticePerEvent(t, mailnotify.Principal, "msg-1", 2, 1)
 }
 
 func TestHookClaimContinuationUnderLaneProposesANotice(t *testing.T) {
@@ -474,7 +475,7 @@ func TestCLIProducersWithoutLaneKeepLegacy(t *testing.T) {
 	c.target.cfg = c.cfg
 	if prod, err := routeCLILaneNotice(cliLaneNoticeRoute{
 		target: c.target, sp: c.sp,
-		req: cliLaneNotice(mailNoticePrincipal, "m", "x", opjournal.WakeIfNeeded),
+		req: cliLaneNotice(mailnotify.Principal, "m", "x", opjournal.WakeIfNeeded),
 	}); prod.handled || err != nil {
 		t.Fatalf("routeCLILaneNotice with message unlisted = %+v, %v; want unhandled", prod, err)
 	}

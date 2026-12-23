@@ -133,7 +133,7 @@ command = "uvx"
 	}
 	agent := &config.Agent{Name: "helper", Scope: "city", Provider: "copilot", MCPDir: helperMCP}
 
-	_, err := resolveAgentMCPProjection(cityPath, cfg, agent, agent.QualifiedName(), cityPath, "copilot", false)
+	_, err := resolveAgentMCPProjection(cityPath, cfg, agent, agent.QualifiedName(), cityPath, "copilot", "", false)
 	var harnessErr *unsupportedMCPHarnessError
 	if !errors.As(err, &harnessErr) {
 		t.Fatalf("err = %v, want *unsupportedMCPHarnessError", err)
@@ -164,7 +164,7 @@ command = "uvx"
 	}
 	agent := &config.Agent{Name: "helper", Scope: "city", Provider: "copilot"}
 
-	mcp, err := resolveAgentMCPProjection(cityPath, cfg, agent, agent.QualifiedName(), cityPath, "copilot", false)
+	mcp, err := resolveAgentMCPProjection(cityPath, cfg, agent, agent.QualifiedName(), cityPath, "copilot", "", false)
 	if err != nil {
 		t.Fatalf("resolveAgentMCPProjection: %v", err)
 	}

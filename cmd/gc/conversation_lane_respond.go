@@ -127,7 +127,7 @@ func laneRespondResult(ctx context.Context, err error, unfenced bool) opjournal.
 		return opjournal.Settled{Via: laneViaLive}
 	case errors.Is(err, session.ErrInteractionUnsupported), errors.Is(err, runtime.ErrInteractionUnsupported):
 		return opjournal.Rejected{Arm: opjournal.ArmFailed, Reason: opjournal.ReasonUnsupported}
-	case errors.Is(err, runtime.ErrInteractionActionUnavailable), errors.Is(err, runtime.ErrInteractionResponseInvalid):
+	case errors.Is(err, runtime.ErrInteractionActionUnavailable), errors.Is(err, runtime.ErrInteractionResponseInvalid), errors.Is(err, session.ErrInteractionActionUnavailable):
 		return opjournal.Rejected{Arm: opjournal.ArmFailed, Reason: laneRespondRefusedAction}
 	case errors.Is(err, runtime.ErrInteractionGone), errors.Is(err, session.ErrNoPendingInteraction), errors.Is(err, session.ErrInteractionMismatch):
 		return opjournal.Rejected{Arm: opjournal.ArmSkipped, Reason: opjournal.ReasonStale}

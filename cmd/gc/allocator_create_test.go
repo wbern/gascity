@@ -207,16 +207,18 @@ func workerPlan(cfg *config.City, id string, slot int) createPlan {
 	return createPlan{ID: id, Template: cfg.Agents[0].QualifiedName(), QualifiedInstance: qualifiedInstance, Slot: poolSlot}
 }
 
-// aliasQueryFailStore fails the first alias-keyed query, which is the
-// locked alias reservation check: the re-census before it and the identifier
-// checks after it answer, so only the alias check cannot.
+// aliasQueryFailStore fails the locked alias reservation check's read: its
+// one non-Live read of the open session beads (the type leg of the
+// type+label union), the first such read after the Live re-census. The
+// re-census before it and the identifier checks after it answer, so only the
+// alias check cannot.
 type aliasQueryFailStore struct {
 	beads.Store
 	failed bool
 }
 
 func (s *aliasQueryFailStore) List(q beads.ListQuery) ([]beads.Bead, error) {
-	if _, ok := q.Metadata["alias"]; ok && !s.failed {
+	if q.Type == session.BeadType && len(q.Metadata) == 0 && !q.Live && !q.IncludeClosed && !s.failed {
 		s.failed = true
 		return nil, errors.New("alias index unavailable")
 	}
@@ -1354,12 +1356,13 @@ func TestCreateEffect_PanicSettlesByWhetherTheWriteBegan(t *testing.T) {
 	})
 }
 
-// aliasPanicStore panics on an alias-keyed List: the locked alias check,
-// which runs on the effect's goroutine.
+// aliasPanicStore panics on the locked alias check's read, which runs on the
+// effect's goroutine: its non-Live read of the open session beads (the type
+// leg of the type+label union). The census before it reads Live.
 type aliasPanicStore struct{ beads.Store }
 
 func (s aliasPanicStore) List(q beads.ListQuery) ([]beads.Bead, error) {
-	if _, ok := q.Metadata["alias"]; ok {
+	if q.Type == session.BeadType && len(q.Metadata) == 0 && !q.Live && !q.IncludeClosed {
 		panic("alias index driver crashed")
 	}
 	return s.Store.List(q)

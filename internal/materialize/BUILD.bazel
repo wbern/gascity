@@ -3,12 +3,14 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "materialize",
     srcs = [
+        "agent_skills.go",
         "mcp.go",
         "mcp_project.go",
         "mcp_project_adopt.go",
         "mcp_project_lock.go",
         "mcp_project_plan.go",
         "mcp_project_safety.go",
+        "mcp_provider_settings.go",
         "mcp_read.go",
         "mcp_resolve.go",
         "mcp_runtime.go",
@@ -33,9 +35,11 @@ go_library(
 go_test(
     name = "materialize_test",
     srcs = [
+        "agent_skills_test.go",
         "mcp_project_adopt_test.go",
         "mcp_project_plan_test.go",
         "mcp_project_test.go",
+        "mcp_provider_settings_test.go",
         "mcp_read_test.go",
         "mcp_test.go",
         "skills_test.go",

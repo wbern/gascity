@@ -91,7 +91,10 @@ func TestTurnCapabilitiesCompositionMatrix(t *testing.T) {
 		// Replace is internal/session's, as interrupt_now decides it: a family
 		// that cannot cancel a turn replaces none, and a Pi row with no ACP
 		// transport restarts on an ACP runtime that reports keystroke mode.
-		{name: "tmux antigravity", provider: "antigravity", build: plain(runtime.ProfileTmux), want: "none none/none/none/none/false keystroke none"},
+		// Antigravity's keyed lookup finds the conversation's own trajectory
+		// log, which records starts and most ends; the idle overlay infers the
+		// rest. It cannot cancel a turn, so it replaces none.
+		{name: "tmux antigravity", provider: "antigravity", build: plain(runtime.ProfileTmux), transcript: "antigravity", want: "transcript recorded/inferred/checked/correlated/false keystroke none"},
 		{
 			name: "acp pi without acp transport", provider: "pi",
 			build: func() (runtime.Provider, func(string)) {
@@ -230,8 +233,8 @@ func TestTurnCapabilitiesProductionProfileTable(t *testing.T) {
 // Whether a family composes to the transcript tier is decided across three
 // tables in two packages: sessionlog's family table (records turns), and the
 // keyed lookups and their inexact exceptions (internal/worker/transcript).
-// Over every builtin provider on a local runtime the tier is exactly Claude's
-// and Codex's, so a change to any of the tables that moves a family in or out
+// Over every builtin provider on a local runtime the tier is exactly Claude's,
+// Codex's and Antigravity's, so a change to any of the tables that moves a family in or out
 // fails here.
 func TestTurnCapabilitiesTranscriptTierFamilies(t *testing.T) {
 	var got []string
@@ -245,7 +248,7 @@ func TestTurnCapabilitiesTranscriptTierFamilies(t *testing.T) {
 			got = append(got, provider)
 		}
 	}
-	if want := []string{"claude", "codex"}; !slices.Equal(got, want) {
+	if want := []string{"claude", "codex", "antigravity"}; !slices.Equal(got, want) {
 		t.Fatalf("transcript-tier builtin providers = %v, want %v", got, want)
 	}
 }
