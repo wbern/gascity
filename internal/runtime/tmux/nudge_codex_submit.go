@@ -72,9 +72,27 @@ func codexComposerName(state codexComposerState) string {
 	}
 }
 
+// Codex 0.170 fits goal_status_indicator_line and warning_labels independently.
+// Recognize complete source-defined labels, including count-only warnings, so
+// typing or resizing cannot turn a footer into apparent draft content.
+const (
+	codexStateFooterPattern = `(?:Pursuing goal(?: \([^()\r\n]+\))?|` +
+		`Goal (?:paused|stalled|hit usage limits) \(/goal resume\)|` +
+		`Goal (?:unmet|achieved) \([^()\r\n]+\)|Goal (?:abandoned|achieved)|` +
+		`Plan mode(?: \(shift\+tab to cycle\))?)`
+	codexWarningFooterPattern    = `⚠ [1-9][0-9]*(?: warnings? · (?:f2|/warnings) to view| · (?:f2|/warnings))?`
+	codexContextFooterPattern    = `(?:100|[0-9]{1,2})% context left`
+	codexIndicatorsFooterPattern = `(?:` + codexStateFooterPattern +
+		`(?: · ` + codexContextFooterPattern + `)?(?: · ` + codexWarningFooterPattern + `)?|` +
+		codexContextFooterPattern + `(?: · ` + codexWarningFooterPattern + `)?|` + codexWarningFooterPattern + `)`
+)
+
 var (
-	codexSGR     = regexp.MustCompile("\x1b\\[[0-9;]*m")
-	codexDimText = regexp.MustCompile("\x1b\\[2m([^\x1b]*)(?:\x1b\\[(?:0|22)m|$)")
+	codexSGR          = regexp.MustCompile("\x1b\\[[0-9;]*m")
+	codexStatusFooter = regexp.MustCompile(`^(?:← for agents(?: +| · ))?` +
+		codexIndicatorsFooterPattern + `$|^← for agents$`)
+	codexQueueFooter = regexp.MustCompile(`^tab to queue(?: message)?(?:(?: +| · )` + codexIndicatorsFooterPattern + `)?$`)
+	codexDimText     = regexp.MustCompile("\x1b\\[2m([^\x1b]*)(?:\x1b\\[(?:0|22)m|$)")
 )
 
 // captureCodexComposer retains terminal styling to distinguish a dim input
@@ -115,16 +133,6 @@ func readCodexComposer(lines []string, message string) codexSubmitObservation {
 	if start < 0 {
 		return obs
 	}
-	// Only the status adjacent to the live composer can describe its turn.
-	// Draft text and older transcript output are not busy-state evidence.
-	for i := start - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" {
-			continue
-		}
-		obs.busy = (strings.HasPrefix(line, "• Working") || strings.HasPrefix(line, "Working (")) && strings.Contains(line, "esc to interrupt")
-		break
-	}
 	// Footer controls belong to the trailing footer block, never to an
 	// arbitrary line within the draft. Keep hard newlines and input spaces;
 	// capture-pane -J already joins terminal soft wraps.
@@ -136,14 +144,34 @@ func readCodexComposer(lines []string, message string) codexSubmitObservation {
 	for footer > start+1 && codexFooterLine(strings.TrimSpace(lines[footer-1])) {
 		footer--
 	}
-	if footer < end {
+	// Codex can draw matching full-width rules around the input. Draft
+	// continuation rows are indented, so keep the rules column-sensitive.
+	statusStart := start
+	framed := start > 0 && footer > start+1 &&
+		strings.HasPrefix(lines[start-1], "─") &&
+		strings.Trim(lines[start-1], "─") == "" &&
+		lines[start-1] == lines[footer-1]
+	if framed {
+		statusStart--
+	}
+	// Only the status adjacent to the live composer can describe its turn.
+	// Draft text and older transcript output are not busy-state evidence.
+	for i := statusStart - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		obs.busy = (strings.HasPrefix(line, "• Working") || strings.HasPrefix(line, "Working (")) && strings.Contains(line, "esc to interrupt")
+		break
+	}
+	if footer < end || framed {
 		// Consume exactly one separator. Earlier blank lines remain input;
 		// a draft may itself contain footer-like text or trailing newlines.
-		if footer <= start+1 || strings.TrimSpace(lines[footer-1]) != "" {
+		if !framed && (footer <= start+1 || strings.TrimSpace(lines[footer-1]) != "") {
 			return obs
 		}
 		for _, line := range lines[footer:end] {
-			if strings.HasPrefix(strings.TrimSpace(line), "tab to queue message") {
+			if codexQueueFooter.MatchString(strings.TrimSpace(line)) {
 				obs.queue, obs.busy = true, true
 			}
 		}
@@ -217,9 +245,10 @@ func codexRenderedDraftMatches(lines []string, message string) bool {
 }
 
 func codexFooterLine(line string) bool {
-	return strings.HasPrefix(line, "tab to queue message") ||
+	return codexQueueFooter.MatchString(line) ||
 		strings.HasPrefix(strings.ToLower(line), "gpt-") ||
-		strings.Contains(line, "% context left") || strings.Contains(line, "? for shortcuts")
+		strings.Contains(line, "% context left") || strings.Contains(line, "? for shortcuts") ||
+		codexStatusFooter.MatchString(line)
 }
 
 func codexDimPlaceholder(raw, content string) bool {

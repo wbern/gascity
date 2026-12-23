@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/api/apierr"
 	"github.com/gastownhall/gascity/internal/beads"
@@ -21,8 +23,9 @@ import (
 // logic from mutations and streaming.
 
 func (s *Server) humaHandleSessionList(_ context.Context, input *SessionListInput) (*ListOutput[sessionResponse], error) {
-	store := s.state.SessionsBeadStore()
-	if store.Store == nil {
+	index := s.latestIndex()
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
 		return nil, apierr.ServiceUnavailable.Msg("no bead store configured")
 	}
 	// Validate the cursor before the read-model listing and per-session
@@ -32,10 +35,10 @@ func (s *Server) humaHandleSessionList(_ context.Context, input *SessionListInpu
 	if err != nil {
 		return nil, err
 	}
-	mgr := s.sessionManager(store.Store)
+	mgr := s.sessionManager(store)
 	cfg := s.state.Config()
 
-	listings, partialErrors, err := sessionReadModelListings(session.NewStore(store))
+	listings, partialErrors, err := sessionReadModelListings(session.NewStore(store), input.State)
 	if err != nil {
 		return nil, apierr.Internal.Msg(err.Error())
 	}
@@ -85,9 +88,14 @@ func (s *Server) humaHandleSessionList(_ context.Context, input *SessionListInpu
 		page[j] = sessionResponseWithReason(sess, responseByID[sess.ID], cfg, s.state.SessionProvider(), hasDeferredQueue)
 		s.enrichSessionResponseWithKeyedPaths(&page[j], sess, cfg, s.runtimeSessionResponseHandle(sess), wantPeek, false, false, 0, keyedTranscriptPaths)
 	}
+	if input.WakeReasons {
+		s.setSessionListWakeReasons(page, pageSessions, listings)
+	}
+	freshness := cacheAgeSeconds(store)
 	return &ListOutput[sessionResponse]{
-		Index:     s.latestIndex(),
-		CacheAgeS: cacheAgeSeconds(store.Store),
+		Index:        index,
+		CacheAgeS:    freshness.ageS,
+		CacheRefresh: freshness.refresh,
 		Body: ListBody[sessionResponse]{
 			Items:         page,
 			Total:         total,
@@ -96,6 +104,30 @@ func (s *Server) humaHandleSessionList(_ context.Context, input *SessionListInpu
 			PartialErrors: partialErrors,
 		},
 	}, nil
+}
+
+// setSessionListWakeReasons fills each page row's wake_reasons from the
+// State's SessionListWakeReasoner, asked once for the whole page. A State
+// without the capability leaves them unset.
+func (s *Server) setSessionListWakeReasons(page []sessionResponse, pageSessions []session.Info, listings []session.ListedSession) {
+	reasoner, ok := s.state.(SessionListWakeReasoner)
+	if !ok || len(pageSessions) == 0 {
+		return
+	}
+	onPage := make(map[string]bool, len(pageSessions))
+	for _, sess := range pageSessions {
+		onPage[sess.ID] = true
+	}
+	persisted := make(map[string]session.Info, len(pageSessions))
+	for _, listing := range listings {
+		if onPage[listing.Info.ID] {
+			persisted[listing.Info.ID] = listing.Info
+		}
+	}
+	reasons := reasoner.SessionListWakeReasons(pageSessions, persisted)
+	for j := range page {
+		page[j].WakeReasons = reasons[page[j].ID]
+	}
 }
 
 // --- Session Get ---
@@ -107,41 +139,105 @@ func (s *Server) humaHandleSessionList(_ context.Context, input *SessionListInpu
 // ladder runs — configured name, live, path alias, closed — whose closed-
 // inclusive steps scan the closed session population by metadata; that is what a
 // caller holding a durable id (the dashboard's run detail, one read per retired
-// seat on every render) must never pay for a miss.
-func (s *Server) resolveSessionGetID(store beads.Store, input *SessionGetInput) (string, error) {
+// seat on every render) must never pay for a miss. With peek_strict the live-
+// session ladder runs instead, as for gc session peek's local path: a closed
+// session is found only by its exact bead id.
+func (s *Server) resolveSessionGetID(store beads.SessionStore, input *SessionGetInput) (string, error) {
 	if input.ExactID {
 		return session.ResolveSessionIDByExactID(store, input.ID)
+	}
+	if input.PeekStrict {
+		return s.resolveSessionIDWithConfig(store, input.ID)
 	}
 	return s.resolveSessionIDAllowClosedWithConfig(store, input.ID)
 }
 
 // humaHandleSessionGet is the Huma-typed handler for GET /v0/session/{id}.
 
-func (s *Server) humaHandleSessionGet(_ context.Context, input *SessionGetInput) (*IndexOutput[sessionResponse], error) {
-	store := s.state.SessionsBeadStore()
-	if store.Store == nil {
+func (s *Server) humaHandleSessionGet(ctx context.Context, input *SessionGetInput) (*IndexOutput[sessionResponse], error) {
+	index := s.latestIndex()
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
 		return nil, apierr.ServiceUnavailable.Msg("no bead store configured")
 	}
-	mgr := s.sessionManager(store.Store)
+	mgr := s.sessionManager(store)
 	cfg := s.state.Config()
 	sp := s.state.SessionProvider()
 
-	id, err := s.resolveSessionGetID(store.Store, input)
-	if err != nil {
-		return nil, humaResolveError(err)
+	var (
+		id   string
+		info session.Info
+		pr   session.PersistedResponse
+		err  error
+	)
+	if input.Live {
+		id, info, pr, err = s.sessionGetLive(store, mgr, input)
+	} else {
+		id, err = s.resolveSessionGetID(store, input)
+		if err != nil {
+			return nil, humaResolveError(err)
+		}
+		info, pr, err = sessionGetEnriched(session.NewStore(store), mgr, id)
+		if err != nil {
+			return nil, humaSessionManagerError(err)
+		}
 	}
-	info, pr, err := sessionGetEnriched(session.NewStore(store), mgr, id)
 	if err != nil {
-		return nil, humaSessionManagerError(err)
+		return nil, err
 	}
-	wantPeek := input.Peek
+	var strictOutput string
+	if input.PeekStrict {
+		handle, handleErr := s.workerHandleForSession(store, id)
+		if handleErr != nil {
+			return nil, humaSessionManagerError(fmt.Errorf("peeking session %s: %w", id, handleErr))
+		}
+		strictOutput, err = strictSessionPeek(ctx, handle, id, input.PeekLines)
+		if err != nil {
+			return nil, err
+		}
+	}
+	wantPeek := input.Peek && !input.PeekStrict
 	resp := sessionResponseWithReason(info, pr, cfg, s.state.SessionProvider(), strings.TrimSpace(s.state.CityPath()) != "")
 	s.enrichSessionResponse(&resp, info, cfg, sp, wantPeek, true, true, input.PeekLines)
+	if input.PeekStrict {
+		resp.LastOutput = strictOutput
+	}
+	if len(s.conversationLaneKinds()) > 0 {
+		resp.Turn = s.observedSessionTurn(id, info.Generation)
+	}
+	var freshness cacheFreshness
+	if !input.Live {
+		freshness = cacheAgeSeconds(store)
+	}
 	return &IndexOutput[sessionResponse]{
-		Index:     s.latestIndex(),
-		CacheAgeS: cacheAgeSeconds(store.Store),
-		Body:      resp,
+		Index:        index,
+		CacheAgeS:    freshness.ageS,
+		CacheRefresh: freshness.refresh,
+		Body:         resp,
 	}, nil
+}
+
+func (s *Server) sessionGetLive(store beads.SessionStore, mgr *session.Manager, input *SessionGetInput) (string, session.Info, session.PersistedResponse, error) {
+	id := input.ID
+	if !input.ExactID {
+		var err error
+		id, err = s.resolveSessionGetID(store, input)
+		if err != nil {
+			return "", session.Info{}, session.PersistedResponse{}, humaResolveError(err)
+		}
+	}
+	sessFront := session.NewStore(store)
+	// Always perform an independent live read rather than sharing an in-flight
+	// fetch across callers: a request arriving after an external Dolt commit
+	// must never join a read that captured the pre-commit row.
+	info, pr, err := sessionGetEnrichedLive(sessFront, mgr, id)
+	if err != nil {
+		if input.ExactID && errors.Is(err, session.ErrNotSession) {
+			return "", session.Info{}, session.PersistedResponse{}, humaResolveError(fmt.Errorf("%w: %q", session.ErrSessionNotFound, id))
+		}
+		return "", session.Info{}, session.PersistedResponse{}, humaSessionManagerError(err)
+	}
+	return id, info, pr, nil
 }
 
 // --- Session Create ---
@@ -149,17 +245,18 @@ func (s *Server) humaHandleSessionGet(_ context.Context, input *SessionGetInput)
 // humaHandleSessionCreate is the Huma-typed handler for POST /v0/sessions.
 
 func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *SessionTranscriptInput) (*IndexOutput[sessionTranscriptGetResponse], error) {
-	store := s.state.SessionsBeadStore()
-	if store.Store == nil {
+	index := s.latestIndex()
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
 		return nil, apierr.ServiceUnavailable.Msg("no bead store configured")
 	}
 
-	id, err := s.resolveSessionIDAllowClosedWithConfig(store.Store, input.ID)
+	id, err := s.resolveSessionIDAllowClosedWithConfig(store, input.ID)
 	if err != nil {
 		return nil, humaResolveError(err)
 	}
 
-	mgr := s.sessionManager(store.Store)
+	mgr := s.sessionManager(store)
 	info, err := mgr.Get(id)
 	if err != nil {
 		return nil, humaSessionManagerError(err)
@@ -189,7 +286,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 		// entries, so default to 0 (sessionlog's "no pagination"
 		// sentinel) rather than 1 compaction.
 		tail, _ := input.Compactions()
-		handle, handleErr := s.workerHandleForSession(store.Store, id)
+		handle, handleErr := s.workerHandleForSession(store, id)
 		if handleErr != nil {
 			return nil, humaSessionManagerError(handleErr)
 		}
@@ -202,7 +299,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 			})
 			if historyErr != nil {
 				if errors.Is(historyErr, worker.ErrHistoryUnavailable) {
-					return s.structuredTranscriptFallback(info, input.IncludeThinking)
+					return s.structuredTranscriptFallback(index, info, input.IncludeThinking)
 				}
 				if problem := transcriptCursorInvalidatedProblem(historyErr, "reading session history"); problem != nil {
 					return nil, problem
@@ -220,9 +317,11 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 				StructuredMessages: messages,
 				Pagination:         history.Pagination,
 			}, input.IncludeThinking)
+			body := structuredTranscriptResponseFromEvent(projection)
+			body.ProviderSessionID, body.TranscriptLastEntryAt = transcriptSource(path, info.SessionKey)
 			return &IndexOutput[sessionTranscriptGetResponse]{
-				Index: s.latestIndex(),
-				Body:  structuredTranscriptResponseFromEvent(projection),
+				Index: index,
+				Body:  body,
 			}, nil
 		}
 
@@ -240,7 +339,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 				return nil, apierr.Internal.Msg("reading session log: " + err.Error())
 			}
 			return &IndexOutput[sessionTranscriptGetResponse]{
-				Index: s.latestIndex(),
+				Index: index,
 				Body: sessionTranscriptGetResponse{
 					ID:         info.ID,
 					Template:   info.Template,
@@ -248,7 +347,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 					Format:     "raw",
 					Messages:   rawMessagesField(wrapRawFrameBytes(transcript.RawMessages)),
 					Pagination: transcript.Session.Pagination,
-				},
+				}.withSource(path, info.SessionKey),
 			}, nil
 		}
 
@@ -274,7 +373,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 			turns = append(turns, turn)
 		}
 		return &IndexOutput[sessionTranscriptGetResponse]{
-			Index: s.latestIndex(),
+			Index: index,
 			Body: sessionTranscriptGetResponse{
 				ID:         info.ID,
 				Template:   info.Template,
@@ -282,17 +381,17 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 				Format:     "conversation",
 				Turns:      turns,
 				Pagination: sess.Pagination,
-			},
+			}.withSource(path, info.SessionKey),
 		}, nil
 	}
 
 	if wantStructured {
-		return s.structuredTranscriptFallback(info, input.IncludeThinking)
+		return s.structuredTranscriptFallback(index, info, input.IncludeThinking)
 	}
 
 	if wantRaw {
 		return &IndexOutput[sessionTranscriptGetResponse]{
-			Index: s.latestIndex(),
+			Index: index,
 			Body: sessionTranscriptGetResponse{
 				ID:       info.ID,
 				Template: info.Template,
@@ -313,7 +412,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 			turns = append(turns, outputTurn{Role: "output", Text: output})
 		}
 		return &IndexOutput[sessionTranscriptGetResponse]{
-			Index: s.latestIndex(),
+			Index: index,
 			Body: sessionTranscriptGetResponse{
 				ID:       info.ID,
 				Template: info.Template,
@@ -325,7 +424,7 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 	}
 
 	return &IndexOutput[sessionTranscriptGetResponse]{
-		Index: s.latestIndex(),
+		Index: index,
 		Body: sessionTranscriptGetResponse{
 			ID:       info.ID,
 			Template: info.Template,
@@ -336,11 +435,16 @@ func (s *Server) humaHandleSessionTranscript(ctx context.Context, input *Session
 	}, nil
 }
 
-func (s *Server) structuredTranscriptFallback(info session.Info, includeThinking bool) (*IndexOutput[sessionTranscriptGetResponse], error) {
+// structuredTranscriptFallback builds the degraded structured transcript from
+// info when no structured history is available. index is the caller's
+// handler-entry capture, taken before info was read, so it never covers an
+// event the body does not reflect. A running session reports unknown
+// activity: pane output alone does not show whether the agent is mid-turn.
+func (s *Server) structuredTranscriptFallback(index uint64, info session.Info, includeThinking bool) (*IndexOutput[sessionTranscriptGetResponse], error) {
 	activity := string(worker.TailActivityIdle)
 	output := ""
 	if info.State == session.StateActive && s.state.SessionProvider().IsRunning(info.SessionName) {
-		activity = string(worker.TailActivityInTurn)
+		activity = string(worker.TailActivityUnknown)
 		peekOutput, peekErr := s.state.SessionProvider().Peek(info.SessionName, 100)
 		if peekErr != nil {
 			return nil, apierr.Internal.Msg("peeking session: " + peekErr.Error())
@@ -353,11 +457,11 @@ func (s *Server) structuredTranscriptFallback(info session.Info, includeThinking
 		Provider:           info.Provider,
 		Format:             "structured",
 		SchemaVersion:      sessionStructuredSchemaVersion,
-		History:            structuredFallbackHistory(info.ID, info.SessionKey, activity),
+		History:            structuredFallbackHistory(info, activity),
 		StructuredMessages: structuredFallbackMessages(info.ID, info.Provider, output),
 	}, includeThinking)
 	return &IndexOutput[sessionTranscriptGetResponse]{
-		Index: s.latestIndex(),
+		Index: index,
 		Body:  structuredTranscriptResponseFromEvent(projection),
 	}, nil
 }
@@ -367,30 +471,31 @@ func (s *Server) structuredTranscriptFallback(info session.Info, includeThinking
 // humaHandleSessionPending is the Huma-typed handler for GET /v0/session/{id}/pending.
 
 func (s *Server) humaHandleSessionPending(_ context.Context, input *SessionIDInput) (*IndexOutput[sessionPendingResponse], error) {
-	store := s.state.SessionsBeadStore()
-	if store.Store == nil {
+	index := s.latestIndex()
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
 		return nil, apierr.ServiceUnavailable.Msg("no bead store configured")
 	}
 
-	id, err := s.resolveSessionIDWithConfig(store.Store, input.ID)
+	id, err := s.resolveSessionIDWithConfig(store, input.ID)
 	if err != nil {
 		return nil, humaResolveError(err)
 	}
 
 	if b, bErr := store.Get(id); bErr == nil && b.Metadata["state"] == "creating" {
 		return &IndexOutput[sessionPendingResponse]{
-			Index: s.latestIndex(),
+			Index: index,
 			Body:  sessionPendingResponse{Supported: false},
 		}, nil
 	}
 
-	mgr := s.sessionManager(store.Store)
+	mgr := s.sessionManager(store)
 	pending, supported, err := mgr.Pending(id)
 	if err != nil {
 		return nil, humaSessionManagerError(err)
 	}
 	return &IndexOutput[sessionPendingResponse]{
-		Index: s.latestIndex(),
+		Index: index,
 		Body: sessionPendingResponse{
 			Supported: supported,
 			Pending:   pending,
@@ -405,48 +510,50 @@ func (s *Server) humaHandleSessionPending(_ context.Context, input *SessionIDInp
 // probes nor floods the provider with unbounded concurrent captures.
 const cityPendingProbeConcurrency = 8
 
-// cityPendingProbe is one session's pending-probe outcome, collected by index
-// so the concurrent aggregate can be reassembled in deterministic order.
-type cityPendingProbe struct {
+// cityPendingProbeRow is one probed session and its pending-probe outcome.
+type cityPendingProbeRow struct {
+	info      session.Info
 	pending   *runtime.PendingInteraction
 	supported bool
 	err       error
 }
 
-// humaHandleCityPending is the Huma-typed handler for GET
-// /v0/city/{cityName}/pending. It returns the snapshot of active sessions
-// currently awaiting a human decision by probing each active session's
-// PendingInteraction via the session manager — the city-wide poll-based
-// complement to the per-session GET .../session/{id}/pending endpoint and
-// the per-session SSE pending frame. Per-session probe failures are surfaced
-// as Partial/PartialErrors rather than failing the whole aggregate, so one
-// gone runtime session does not blind the operator to the rest.
+// cityPendingSnapshot is one pass over the city's probe set: every session
+// probed, in deterministic order, plus the listing's own partial errors.
+// listingPartial means the session listing itself was incomplete, so a session
+// missing from rows may still exist.
+type cityPendingSnapshot struct {
+	rows           []cityPendingProbeRow
+	listingErrors  []string
+	listingPartial bool
+}
+
+// probeCityPending probes every session that could be holding a pending
+// decision. It backs GET /v0/city/{cityName}/pending. The controller's
+// pending-interaction lane (cmd/gc pending_interaction_lane.go), which
+// publishes session.pending transitions, probes the same active set through
+// the same runtime detector.
 //
 // The probe set is active sessions plus legacy empty-state ("none") beads,
-// which the codebase treats as active for upgrade/bootstrap cities; a live
-// runtime predating the state-metadata field can still hold a pending
-// decision and must not be dropped from the aggregate.
-func (s *Server) humaHandleCityPending(_ context.Context, _ *CityPendingInput) (*ListOutput[cityPendingEntry], error) {
-	store := s.state.SessionsBeadStore()
-	if store.Store == nil {
-		return nil, apierr.ServiceUnavailable.Msg("no bead store configured")
+// which the codebase treats as active for upgrade/bootstrap cities (see
+// resolveLiveSessionByPathAlias in session_resolution.go and the
+// StateNone->StateActive normalization in session/manager.go). A live runtime
+// predating the state-metadata field can still hold a PendingInteraction, so
+// it must be probed too. Asleep, draining, creating, and closed beads stay
+// excluded: they have no live runtime that could be holding a pending
+// decision. Pending() itself degrades gracefully (runtime-gone -> no pending),
+// so over-including a dormant empty-state bead is harmless.
+func (s *Server) probeCityPending() (cityPendingSnapshot, error) {
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
+		return cityPendingSnapshot{}, errNoSessionsStore
 	}
-	mgr := s.sessionManager(store.Store)
+	mgr := s.sessionManager(store)
 
 	infos, partialErrors, err := sessionReadModelInfos(session.NewStore(store))
 	if err != nil {
-		return nil, apierr.Internal.Msg(err.Error())
+		return cityPendingSnapshot{}, err
 	}
-	// Active sessions can be awaiting a human decision — and so can legacy
-	// empty-state ("none") beads, which the codebase treats as active for
-	// upgrade/bootstrap cities (see resolveLiveSessionByPathAlias in
-	// session_resolution.go and the StateNone->StateActive normalization in
-	// session/manager.go). A live runtime predating the state-metadata field
-	// can still hold a PendingInteraction, so it must be probed too. Asleep,
-	// draining, creating, and closed beads stay excluded: they have no live
-	// runtime that could be holding a pending decision. Pending() itself
-	// degrades gracefully (runtime-gone -> no pending), so over-including a
-	// dormant empty-state bead is harmless.
 	// ListFromInfos takes a comma-separated state filter; StateNone is the empty
 	// string, so this resolves to "active," — both states, closed beads still
 	// excluded by the status guard (sessionMatchesFiltersInfo).
@@ -459,42 +566,73 @@ func (s *Server) humaHandleCityPending(_ context.Context, _ *CityPendingInput) (
 	// the limit keeps a large city from spawning an unbounded probe storm.
 	// PendingByName reuses each session's already-resolved runtime name,
 	// skipping the redundant per-session bead-store lookup that Pending(id)
-	// would perform. Each goroutine writes its own slot in probes, and entries
-	// are assembled by iterating sessions in order afterward, so the aggregate
-	// stays deterministic regardless of probe completion order.
-	probes := make([]cityPendingProbe, len(sessions))
+	// would perform. Each goroutine writes its own slot in rows, so the
+	// result stays in session order regardless of probe completion order.
+	rows := make([]cityPendingProbeRow, len(sessions))
 	group := new(errgroup.Group)
 	group.SetLimit(cityPendingProbeConcurrency)
 	for i, sess := range sessions {
-		i, sessName := i, sess.SessionName
 		group.Go(func() error {
-			pending, supported, pErr := mgr.PendingByName(sessName)
-			probes[i] = cityPendingProbe{pending: pending, supported: supported, err: pErr}
+			pending, supported, pErr := mgr.PendingByName(sess.SessionName)
+			rows[i] = cityPendingProbeRow{info: sess, pending: pending, supported: supported, err: pErr}
 			return nil
 		})
 	}
 	_ = group.Wait()
 
-	entries := make([]cityPendingEntry, 0, len(sessions))
-	for i, sess := range sessions {
-		probe := probes[i]
-		if probe.err != nil {
-			partialErrors = append(partialErrors, fmt.Sprintf("session %s: %v", sess.ID, probe.err))
+	return cityPendingSnapshot{
+		rows:           rows,
+		listingErrors:  partialErrors,
+		listingPartial: len(partialErrors) > 0,
+	}, nil
+}
+
+// errNoSessionsStore reports a city with no session bead store configured.
+var errNoSessionsStore = errors.New("no bead store configured")
+
+// humaHandleCityPending is the Huma-typed handler for GET
+// /v0/city/{cityName}/pending. It returns the snapshot of active sessions
+// currently awaiting a human decision by probing each active session's
+// PendingInteraction via the session manager — the city-wide poll-based
+// complement to the per-session GET .../session/{id}/pending endpoint, the
+// per-session SSE pending frame, and the session.pending /
+// session.pending_cleared events on the city event stream. Per-session probe
+// failures are surfaced as Partial/PartialErrors rather than failing the whole
+// aggregate, so one gone runtime session does not blind the operator to the
+// rest.
+func (s *Server) humaHandleCityPending(_ context.Context, _ *CityPendingInput) (*ListOutput[cityPendingEntry], error) {
+	index := s.latestIndex()
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
+		return nil, apierr.ServiceUnavailable.Msg("no bead store configured")
+	}
+	snap, err := s.probeCityPending()
+	if err != nil {
+		return nil, apierr.Internal.Msg(err.Error())
+	}
+
+	partialErrors := snap.listingErrors
+	entries := make([]cityPendingEntry, 0, len(snap.rows))
+	for _, row := range snap.rows {
+		if row.err != nil {
+			partialErrors = append(partialErrors, fmt.Sprintf("session %s: %v", row.info.ID, row.err))
 			continue
 		}
-		if !probe.supported || probe.pending == nil {
+		if !row.supported || row.pending == nil {
 			continue
 		}
 		entries = append(entries, cityPendingEntry{
-			SessionID: sess.ID,
-			RequestID: probe.pending.RequestID,
-			Kind:      probe.pending.Kind,
+			SessionID: row.info.ID,
+			RequestID: row.pending.RequestID,
+			Kind:      row.pending.Kind,
 		})
 	}
 
+	freshness := cacheAgeSeconds(store)
 	return &ListOutput[cityPendingEntry]{
-		Index:     s.latestIndex(),
-		CacheAgeS: cacheAgeSeconds(store.Store),
+		Index:        index,
+		CacheAgeS:    freshness.ageS,
+		CacheRefresh: freshness.refresh,
 		Body: ListBody[cityPendingEntry]{
 			Items:         entries,
 			Total:         len(entries),
@@ -509,24 +647,25 @@ func (s *Server) humaHandleCityPending(_ context.Context, _ *CityPendingInput) (
 // humaHandleSessionPatch is the Huma-typed handler for PATCH /v0/session/{id}.
 
 func (s *Server) humaHandleSessionAgentList(_ context.Context, input *SessionIDInput) (*IndexOutput[sessionAgentListResponse], error) {
-	store := s.state.SessionsBeadStore()
-	if store.Store == nil {
+	index := s.latestIndex()
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
 		return nil, apierr.ServiceUnavailable.Msg("no bead store configured")
 	}
 
-	id, err := s.resolveSessionIDAllowClosedWithConfig(store.Store, input.ID)
+	id, err := s.resolveSessionIDAllowClosedWithConfig(store, input.ID)
 	if err != nil {
 		return nil, humaResolveError(err)
 	}
 
-	mgr := s.sessionManager(store.Store)
+	mgr := s.sessionManager(store)
 	logPath, err := mgr.TranscriptPath(id, s.sessionLogPaths())
 	if err != nil {
 		return nil, humaSessionManagerError(err)
 	}
 	if logPath == "" {
 		return &IndexOutput[sessionAgentListResponse]{
-			Index: s.latestIndex(),
+			Index: index,
 			Body:  sessionAgentListResponse{Agents: []sessionlog.AgentMapping{}},
 		}, nil
 	}
@@ -540,7 +679,7 @@ func (s *Server) humaHandleSessionAgentList(_ context.Context, input *SessionIDI
 		mappings = []sessionlog.AgentMapping{}
 	}
 	return &IndexOutput[sessionAgentListResponse]{
-		Index: s.latestIndex(),
+		Index: index,
 		Body:  sessionAgentListResponse{Agents: mappings},
 	}, nil
 }
@@ -550,12 +689,13 @@ func (s *Server) humaHandleSessionAgentList(_ context.Context, input *SessionIDI
 // humaHandleSessionAgentGet is the Huma-typed handler for GET /v0/session/{id}/agents/{agentId}.
 
 func (s *Server) humaHandleSessionAgentGet(_ context.Context, input *SessionAgentGetInput) (*IndexOutput[sessionAgentGetResponse], error) {
-	store := s.state.SessionsBeadStore()
-	if store.Store == nil {
+	index := s.latestIndex()
+	store := s.state.Stores().Sessions()
+	if store == (beads.SessionStore{}) {
 		return nil, apierr.ServiceUnavailable.Msg("no bead store configured")
 	}
 
-	id, err := s.resolveSessionIDAllowClosedWithConfig(store.Store, input.ID)
+	id, err := s.resolveSessionIDAllowClosedWithConfig(store, input.ID)
 	if err != nil {
 		return nil, humaResolveError(err)
 	}
@@ -567,7 +707,7 @@ func (s *Server) humaHandleSessionAgentGet(_ context.Context, input *SessionAgen
 		return nil, apierr.InvalidRequest.Msg(err.Error())
 	}
 
-	mgr := s.sessionManager(store.Store)
+	mgr := s.sessionManager(store)
 	logPath, err := mgr.TranscriptPath(id, s.sessionLogPaths())
 	if err != nil {
 		return nil, humaSessionManagerError(err)
@@ -585,7 +725,7 @@ func (s *Server) humaHandleSessionAgentGet(_ context.Context, input *SessionAgen
 	}
 
 	return &IndexOutput[sessionAgentGetResponse]{
-		Index: s.latestIndex(),
+		Index: index,
 		Body: sessionAgentGetResponse{
 			Messages: agentSession.RawPayloads(),
 			Status:   agentSession.Status,
@@ -611,3 +751,23 @@ type sessionStreamState struct {
 // resolveSessionStream is the shared resolution logic used by both the
 // precheck and the stream callback. It returns the resolved state or an
 // error suitable for HTTP response.
+
+// transcriptSource is what a transcript response says about where it was read
+// from: the session_key it was found under (the provider's conversation id)
+// and when the transcript file at path was last written. A stat that fails
+// leaves the time out and is logged; the transcript itself was read.
+func transcriptSource(path, sessionKey string) (string, *time.Time) {
+	info, err := os.Stat(path)
+	if err != nil {
+		log.Printf("gc api: transcript %s: reading its last write time: %v", path, err)
+		return strings.TrimSpace(sessionKey), nil
+	}
+	written := info.ModTime().UTC()
+	return strings.TrimSpace(sessionKey), &written
+}
+
+// withSource is r with its transcript source fields set (transcriptSource).
+func (r sessionTranscriptGetResponse) withSource(path, sessionKey string) sessionTranscriptGetResponse {
+	r.ProviderSessionID, r.TranscriptLastEntryAt = transcriptSource(path, sessionKey)
+	return r
+}

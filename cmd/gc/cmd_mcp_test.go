@@ -42,10 +42,13 @@ max_active_sessions = 1
 	}
 }
 
-func TestMcpValidateAllowsImplicitEmptyCatalogAgentOnSharedTarget(t *testing.T) {
-	// Since #181 (77796869e) an implicit provider agent with an empty catalog is
-	// skipped during stage-1 projection, so it no longer conflicts with an
-	// explicit agent that projects servers to the same target.
+func TestMcpValidateAcceptsImplicitEmptyCatalogAgentOnSharedTarget(t *testing.T) {
+	// The fork's #181 (77796869e) rule: an implicit provider agent with an empty
+	// catalog is skipped during stage-1 projection, so it never conflicts with an
+	// explicit agent projecting servers to the same target. Upstream's claims model
+	// counts every agent with a provider as a claimant; the fork keeps its rule
+	// because deployed cities (the GC3 city's mayor and claude-haiku share the city
+	// root) depend on it.
 	clearGCEnv(t)
 	cityDir := t.TempDir()
 	t.Setenv("GC_CITY", cityDir)
@@ -69,10 +72,7 @@ command = "npx"
 
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"mcp", "validate"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("gc mcp validate failed (code %d): stdout=%q stderr=%q", code, stdout.String(), stderr.String())
-	}
-	if strings.Contains(stderr.String(), "MCP target conflict") {
-		t.Fatalf("stderr reports a conflict for an implicit empty-catalog agent:\n%s", stderr.String())
+		t.Fatalf("gc mcp validate failed, want an implicit empty-catalog agent to share the target: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }
 
@@ -262,6 +262,65 @@ API_TOKEN = "super-secret"
 	}
 	if strings.Contains(stdout.String(), "super-secret") {
 		t.Fatalf("mcp list JSON leaked env value:\n%s", stdout.String())
+	}
+}
+
+// An ACP session receives its servers in session/new; gc writes no file for
+// it, so gc mcp list shows the in-band delivery instead of a file target.
+func TestMcpListShowsInBandDeliveryForACPAgents(t *testing.T) {
+	clearGCEnv(t)
+	cityDir := t.TempDir()
+	t.Setenv("GC_CITY", cityDir)
+	writeProjectedMCPCity(t, cityDir, `[beads]
+provider = "file"
+
+[session]
+provider = "tmux"
+
+[providers.relay]
+base = "builtin:claude"
+command = "echo"
+prompt_mode = "none"
+supports_acp = true
+acp_command = "echo"
+`, `
+provider = "relay"
+scope = "city"
+session = "acp"
+`)
+	writeCatalogFile(t, cityDir, "mcp/notes.toml", `
+name = "notes"
+command = "uvx"
+`)
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"mcp", "list", "--agent", "mayor"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("gc mcp list --agent exited %d: %s", code, stderr.String())
+	}
+	for _, want := range []string{
+		"Target: (none: an ACP session receives these servers in-band, in session/new)",
+		"Delivery: acp",
+		"notes",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("mcp list output missing %q:\n%s", want, stdout.String())
+		}
+	}
+	if strings.Contains(stdout.String(), ".mcp.json") {
+		t.Fatalf("mcp list shows a file target for an ACP agent:\n%s", stdout.String())
+	}
+
+	stdout.Reset()
+	if code := run([]string{"mcp", "list", "--agent", "mayor", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("gc mcp list --agent --json exited %d: %s", code, stderr.String())
+	}
+	contentOpValidate(t, "schemas/mcp/list/result.schema.json", stdout.String())
+	var got projectedMCPJSON
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout.String())
+	}
+	if got.Projection.Delivery != "acp" || got.Projection.Target != "" || len(got.Servers) != 1 {
+		t.Fatalf("projection = %+v, servers %d; want acp delivery, no target, one server", got.Projection, len(got.Servers))
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gastownhall/gascity/internal/clock"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/fsys"
 	"github.com/gastownhall/gascity/internal/orders"
@@ -187,7 +188,7 @@ func (cr *CityRuntime) runOrdersLanePass(ctx context.Context, cityRoot, reason s
 	}
 
 	phaseStart := time.Now()
-	cr.ensureManagedDoltPublishedForTick()
+	cr.ensureManagedDoltPublishedForTick(ctx)
 	if trace != nil {
 		trace.RecordControllerOperation(TraceSiteControllerTickPhase, TraceReasonRetained, TraceOutcomeComplete,
 			"managed_dolt_preflight", time.Since(phaseStart), nil)
@@ -289,6 +290,12 @@ func (cr *CityRuntime) dispatchOrdersLocked(ctx context.Context, cityRoot string
 	if ctx.Err() != nil {
 		return
 	}
+	// A suspended city gets no order pass at all: dispatch already skips it,
+	// and the tracking and mail watchdogs below would read every scope's
+	// store, restarting the proxies suspension retired.
+	if effectiveCitySuspended(cfg, loadSuspensionStateBestEffort(cr.cityPath)) {
+		return
+	}
 	now := time.Now()
 	if !cr.wispIndexMigrationApplied {
 		cr.wispIndexMigrationApplied = true
@@ -300,11 +307,15 @@ func (cr *CityRuntime) dispatchOrdersLocked(ctx context.Context, cityRoot string
 	// against the outgoing dispatcher.
 	cr.installPendingOrderDispatcherLocked(ctx)
 	cr.runOrderTrackingSweepWatchdog(cfg, now)
-	cr.runOrderTrackingRetentionWatchdog(cfg, now)
 	cr.runNudgeMailSweepWatchdog(cfg, now)
 	if cr.od != nil {
 		cr.od.dispatch(ctx, cityRoot, now)
 	}
+	// Retention runs last, still inside the locked pass: due orders never
+	// wait behind pruning (up to orderTrackingRetentionWatchdogPassTimeBudget)
+	// and dispatch never evaluates cron/cooldown against a now made stale
+	// by it.
+	cr.runOrderTrackingRetentionWatchdog(cfg, now)
 }
 
 // stageOrderDispatcher is the reload-side stage: it records next as the
@@ -390,7 +401,7 @@ func (cr *CityRuntime) orderRescanDue(now time.Time) bool {
 	lane := cr.ordersLaneOf()
 	lane.setMu.Lock()
 	defer lane.setMu.Unlock()
-	return cr.orderRescanLast.IsZero() || now.Sub(cr.orderRescanLast) >= orderRescanInterval
+	return cr.orderRescanLast.IsZero() || now.Sub(cr.orderRescanLast) >= clock.Backstop(orderRescanInterval)
 }
 
 // markOrderRescan records a rescan attempt so a failing scan is retried on the

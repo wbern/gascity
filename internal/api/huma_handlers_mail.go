@@ -196,9 +196,10 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 	if bp.isBlocking() {
 		waitForChange(ctx, s.state.EventProvider(), bp)
 	}
+	index := s.latestIndex()
 
-	cityStore := s.state.CityBeadStore()
-	if err := cacheLiveOr503(cityStore); err != nil {
+	work := s.state.Stores().Work()
+	if err := cacheLiveOr503(work); err != nil {
 		return nil, err
 	}
 
@@ -214,11 +215,10 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 		return nil, err
 	}
 
-	agents := s.resolveMailQueryRecipientsWithContext(ctx, input.Agent)
+	query := s.resolveMailQueryWithContext(ctx, input.Agent)
 	status := input.Status
 	rig := input.Rig
-	index := s.latestIndex()
-	cacheAge := cacheAgeSeconds(cityStore)
+	freshness := cacheAgeSeconds(work)
 
 	switch status {
 	case "", "unread":
@@ -226,13 +226,14 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 			mp := s.state.MailProvider(rig)
 			if mp == nil {
 				return &MailListOutput{
-					Index:     index,
-					CacheAgeS: cacheAge,
-					Body:      MailListBody{Items: []mail.Message{}, Total: 0},
+					Index:        index,
+					CacheAgeS:    freshness.ageS,
+					CacheRefresh: freshness.refresh,
+					Body:         MailListBody{Items: []mail.Message{}, Total: 0},
 				}, nil
 			}
 			msgs, err := withMailReadDeadline(ctx, func() ([]mail.Message, error) {
-				return mailInboxForRecipients(mp, agents)
+				return mailInboxForQuery(mp, query)
 			})
 			if err != nil {
 				return nil, mailReadAPIError(err)
@@ -242,9 +243,10 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 			}
 			msgs = tagRig(msgs, rig)
 			return &MailListOutput{
-				Index:     index,
-				CacheAgeS: cacheAge,
-				Body:      mailKeysetBody(msgs, seek, limit, false, nil),
+				Index:        index,
+				CacheAgeS:    freshness.ageS,
+				CacheRefresh: freshness.refresh,
+				Body:         mailKeysetBody(msgs, seek, limit, false, nil),
 			}, nil
 		}
 
@@ -253,7 +255,7 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 		var partialErrs []string
 		partialStoreSlow := false
 		for _, res := range withMailProviderReadDeadline(ctx, providers, func(provider mail.Provider) ([]mail.Message, error) {
-			return mailInboxForRecipients(provider, agents)
+			return mailInboxForQuery(provider, query)
 		}) {
 			if res.err != nil {
 				var timeoutErr *mailReadTimeoutError
@@ -270,9 +272,10 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 			allMsgs = []mail.Message{}
 		}
 		return &MailListOutput{
-			Index:     index,
-			CacheAgeS: cacheAge,
-			Body:      mailKeysetBody(allMsgs, seek, limit, len(partialErrs) > 0, partialErrs),
+			Index:        index,
+			CacheAgeS:    freshness.ageS,
+			CacheRefresh: freshness.refresh,
+			Body:         mailKeysetBody(allMsgs, seek, limit, len(partialErrs) > 0, partialErrs),
 		}, nil
 
 	case "all":
@@ -280,13 +283,14 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 			mp := s.state.MailProvider(rig)
 			if mp == nil {
 				return &MailListOutput{
-					Index:     index,
-					CacheAgeS: cacheAge,
-					Body:      MailListBody{Items: []mail.Message{}, Total: 0},
+					Index:        index,
+					CacheAgeS:    freshness.ageS,
+					CacheRefresh: freshness.refresh,
+					Body:         MailListBody{Items: []mail.Message{}, Total: 0},
 				}, nil
 			}
 			msgs, err := withMailReadDeadline(ctx, func() ([]mail.Message, error) {
-				return mailAllForRecipients(mp, agents)
+				return mailAllForQuery(mp, query)
 			})
 			if err != nil {
 				return nil, mailReadAPIError(err)
@@ -296,9 +300,10 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 			}
 			msgs = tagRig(msgs, rig)
 			return &MailListOutput{
-				Index:     index,
-				CacheAgeS: cacheAge,
-				Body:      mailKeysetBody(msgs, seek, limit, false, nil),
+				Index:        index,
+				CacheAgeS:    freshness.ageS,
+				CacheRefresh: freshness.refresh,
+				Body:         mailKeysetBody(msgs, seek, limit, false, nil),
 			}, nil
 		}
 
@@ -307,7 +312,7 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 		var partialErrs []string
 		partialStoreSlow := false
 		for _, res := range withMailProviderReadDeadline(ctx, providers, func(provider mail.Provider) ([]mail.Message, error) {
-			return mailAllForRecipients(provider, agents)
+			return mailAllForQuery(provider, query)
 		}) {
 			if res.err != nil {
 				var timeoutErr *mailReadTimeoutError
@@ -324,9 +329,10 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 			allMsgs = []mail.Message{}
 		}
 		return &MailListOutput{
-			Index:     index,
-			CacheAgeS: cacheAge,
-			Body:      mailKeysetBody(allMsgs, seek, limit, len(partialErrs) > 0, partialErrs),
+			Index:        index,
+			CacheAgeS:    freshness.ageS,
+			CacheRefresh: freshness.refresh,
+			Body:         mailKeysetBody(allMsgs, seek, limit, len(partialErrs) > 0, partialErrs),
 		}, nil
 
 	default:
@@ -336,8 +342,9 @@ func (s *Server) humaHandleMailList(ctx context.Context, input *MailListInput) (
 
 // humaHandleMailGet is the Huma-typed handler for GET /v0/mail/{id}.
 func (s *Server) humaHandleMailGet(ctx context.Context, input *MailGetInput) (*IndexOutput[mail.Message], error) {
-	cityStore := s.state.CityBeadStore()
-	if err := cacheLiveOr503(cityStore); err != nil {
+	index := s.latestIndex()
+	work := s.state.Stores().Work()
+	if err := cacheLiveOr503(work); err != nil {
 		return nil, err
 	}
 	id := input.ID
@@ -366,17 +373,23 @@ func (s *Server) humaHandleMailGet(ctx context.Context, input *MailGetInput) (*I
 		return nil, apierr.MailNotFound.Msg("message " + id + " not found")
 	}
 	result.Message.Rig = result.Rig
+	freshness := cacheAgeSeconds(work)
 	return &IndexOutput[mail.Message]{
-		Index:     s.latestIndex(),
-		CacheAgeS: cacheAgeSeconds(cityStore),
-		Body:      result.Message,
+		Index:        index,
+		CacheAgeS:    freshness.ageS,
+		CacheRefresh: freshness.refresh,
+		Body:         result.Message,
 	}, nil
 }
 
 // humaHandleMailSend is the Huma-typed handler for POST /v0/mail.
 // Body validation (To and Subject required, minLength:"1") is enforced by
 // the framework from MailSendInput's struct tags.
-func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (*IndexOutput[mail.Message], error) {
+func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (*IndexOutput[MailSendResult], error) {
+	index := s.latestIndex()
+	if err := s.refuseUnconfiguredMailSender(ctx, input.Body.From); err != nil {
+		return nil, err
+	}
 	resolved, resolveErr := s.resolveMailSendRecipientWithContext(ctx, input.Body.To)
 	if resolveErr != nil {
 		if errors.Is(resolveErr, errMailNoBeadStore) {
@@ -391,55 +404,65 @@ func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (
 	}
 
 	// Idempotency: send at most once per Idempotency-Key. On replay the closure
-	// is skipped entirely, so no duplicate Send, telemetry op, or MailSent event
-	// fires. The helper guarantees the reservation is released on a send error.
-	msg, err := withIdempotency(s.idem, "/v0/mail", input.IdempotencyKey, input.Body,
-		func() (mail.Message, error) {
-			sent, sendErr := mp.Send(input.Body.From, resolved, input.Body.Subject, input.Body.Body)
+	// is skipped entirely, so no duplicate Send, notify, telemetry op, or
+	// MailSent event fires, and the result cached with the message is
+	// returned, not the current head. The helper guarantees the reservation
+	// is released on a send error. A dedup suppression is a success: its
+	// result, the earlier message, is cached like a send's.
+	res, err := withIndexedIdempotency(s.idem, "/v0/mail", input.IdempotencyKey, input.Body, index,
+		func() (MailSendResult, error) {
+			sent, suppressed, sendErr := sendMailDeduped(mp, input.Body.From, resolved, input.Body.Subject, input.Body.Body, input.Body.Dedup)
 			telemetry.RecordMailOp(ctx, "send", sendErr)
 			if sendErr != nil {
-				return mail.Message{}, apierr.Internal.Msg(sendErr.Error())
+				return MailSendResult{}, apierr.Internal.Msg(sendErr.Error())
 			}
 			sent.Rig = input.Body.Rig
+			if suppressed {
+				// Nothing was created: no mail.sent event and no notice, as
+				// the CLI's --dedup: the earlier message already told the
+				// recipient.
+				return MailSendResult{Message: sent, Suppressed: true}, nil
+			}
 			s.recordMailEvent(events.MailSent, sent.From, sent.ID, input.Body.Rig, &sent)
-			return sent, nil
+			notified := s.notifyMail(ctx, input.Body.Notify, sent.To, sent.From, sent.ID)
+			return MailSendResult{Message: sent, MailNotifyResult: notified.result()}, nil
 		})
 	if err != nil {
 		return nil, err
 	}
 
-	return &IndexOutput[mail.Message]{
-		Index: s.latestIndex(),
-		Body:  msg,
+	return &IndexOutput[MailSendResult]{
+		Index: res.Index,
+		Body:  res.Body,
 	}, nil
 }
 
 // humaHandleMailCount is the Huma-typed handler for GET /v0/mail/count.
 func (s *Server) humaHandleMailCount(ctx context.Context, input *MailCountInput) (*MailCountOutput, error) {
-	cityStore := s.state.CityBeadStore()
-	if err := cacheLiveOr503(cityStore); err != nil {
+	work := s.state.Stores().Work()
+	if err := cacheLiveOr503(work); err != nil {
 		return nil, err
 	}
-	agents := s.resolveMailQueryRecipientsWithContext(ctx, input.Agent)
+	query := s.resolveMailQueryWithContext(ctx, input.Agent)
 	rig := input.Rig
-	cacheAge := cacheAgeSeconds(cityStore)
+	freshness := cacheAgeSeconds(work)
 
 	if rig != "" {
 		mp := s.state.MailProvider(rig)
 		if mp == nil {
-			resp := &MailCountOutput{CacheAgeS: cacheAge}
+			resp := &MailCountOutput{CacheAgeS: freshness.ageS, CacheRefresh: freshness.refresh}
 			resp.Body.Total = 0
 			resp.Body.Unread = 0
 			return resp, nil
 		}
 		counts, err := withMailReadDeadline(ctx, func() (mailReadCounts, error) {
-			total, unread, err := mailCountForRecipients(mp, agents)
+			total, unread, err := mailCountForQuery(mp, query)
 			return mailReadCounts{Total: total, Unread: unread}, err
 		})
 		if err != nil {
 			return nil, mailReadAPIError(err)
 		}
-		resp := &MailCountOutput{CacheAgeS: cacheAge}
+		resp := &MailCountOutput{CacheAgeS: freshness.ageS, CacheRefresh: freshness.refresh}
 		resp.Body.Total = counts.Total
 		resp.Body.Unread = counts.Unread
 		return resp, nil
@@ -453,7 +476,7 @@ func (s *Server) humaHandleMailCount(ctx context.Context, input *MailCountInput)
 	var partialErrs []string
 	partialStoreSlow := false
 	for _, res := range withMailProviderReadDeadline(ctx, providers, func(provider mail.Provider) (mailReadCounts, error) {
-		total, unread, err := mailCountForRecipients(provider, agents)
+		total, unread, err := mailCountForQuery(provider, query)
 		return mailReadCounts{Total: total, Unread: unread}, err
 	}) {
 		if res.err != nil {
@@ -468,7 +491,7 @@ func (s *Server) humaHandleMailCount(ctx context.Context, input *MailCountInput)
 	if len(partialErrs) == len(providers) && len(providers) > 0 {
 		return nil, allMailProvidersFailedError(partialErrs, partialStoreSlow)
 	}
-	resp := &MailCountOutput{CacheAgeS: cacheAge}
+	resp := &MailCountOutput{CacheAgeS: freshness.ageS, CacheRefresh: freshness.refresh}
 	resp.Body.Total = totalAll
 	resp.Body.Unread = unreadAll
 	resp.Body.Partial = len(partialErrs) > 0
@@ -478,9 +501,9 @@ func (s *Server) humaHandleMailCount(ctx context.Context, input *MailCountInput)
 
 // humaHandleMailThread is the Huma-typed handler for GET /v0/mail/thread/{id}.
 func (s *Server) humaHandleMailThread(ctx context.Context, input *MailThreadInput) (*MailListOutput, error) {
+	index := s.latestIndex()
 	threadID := input.ID
 	rig := input.Rig
-	index := s.latestIndex()
 
 	if rig != "" {
 		mp := s.state.MailProvider(rig)
@@ -639,9 +662,13 @@ func (s *Server) humaHandleMailArchive(ctx context.Context, input *MailArchiveIn
 }
 
 // humaHandleMailReply is the Huma-typed handler for POST /v0/mail/{id}/reply.
-func (s *Server) humaHandleMailReply(ctx context.Context, input *MailReplyInput) (*IndexOutput[mail.Message], error) {
+func (s *Server) humaHandleMailReply(ctx context.Context, input *MailReplyInput) (*IndexOutput[MailReplyResult], error) {
+	index := s.latestIndex()
 	id := input.ID
 	rig := input.Rig
+	if err := s.refuseUnconfiguredMailSender(ctx, input.Body.From); err != nil {
+		return nil, err
+	}
 
 	// Idempotency: reply at most once per Idempotency-Key. The message ID is
 	// folded into the cache path because it lives in the URL, not the body —
@@ -649,33 +676,36 @@ func (s *Server) humaHandleMailReply(ctx context.Context, input *MailReplyInput)
 	// PathEscape keeps a crafted ID (%2F-encoded slash) from forging the
 	// "/reply:" boundary and aliasing another (id, key) pair's scope. The
 	// provider lookup stays INSIDE the closure so a replay still succeeds
-	// after the original message was archived (the closure is skipped).
-	msg, err := withIdempotency(s.idem, "/v0/mail/"+url.PathEscape(id)+"/reply", input.IdempotencyKey, input.Body,
-		func() (mail.Message, error) {
+	// after the original message was archived (the closure is skipped). A
+	// replay returns the index cached with the reply, not the current head,
+	// and does not notify again.
+	res, err := withIndexedIdempotency(s.idem, "/v0/mail/"+url.PathEscape(id)+"/reply", input.IdempotencyKey, input.Body, index,
+		func() (MailReplyResult, error) {
 			mp, resolvedRig, mpErr := s.findMailProviderForMessage(id, rig)
 			if mpErr != nil {
-				return mail.Message{}, apierr.Internal.Msg(mpErr.Error())
+				return MailReplyResult{}, apierr.Internal.Msg(mpErr.Error())
 			}
 			if mp == nil {
-				return mail.Message{}, apierr.MailNotFound.Msg("message " + id + " not found")
+				return MailReplyResult{}, apierr.MailNotFound.Msg("message " + id + " not found")
 			}
 
 			sent, replyErr := mp.Reply(id, input.Body.From, input.Body.Subject, input.Body.Body)
 			telemetry.RecordMailOp(ctx, "reply", replyErr)
 			if replyErr != nil {
-				return mail.Message{}, apierr.Internal.Msg(replyErr.Error())
+				return MailReplyResult{}, apierr.Internal.Msg(replyErr.Error())
 			}
 			sent.Rig = resolvedRig
 			s.recordMailEvent(events.MailReplied, sent.From, sent.ID, resolvedRig, &sent)
-			return sent, nil
+			notified := s.notifyMail(ctx, input.Body.Notify, sent.To, sent.From, sent.ID)
+			return MailReplyResult{Message: sent, MailNotifyResult: notified.result()}, nil
 		})
 	if err != nil {
 		return nil, err
 	}
 
-	return &IndexOutput[mail.Message]{
-		Index: s.latestIndex(),
-		Body:  msg,
+	return &IndexOutput[MailReplyResult]{
+		Index: res.Index,
+		Body:  res.Body,
 	}, nil
 }
 

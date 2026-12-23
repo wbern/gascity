@@ -1,0 +1,67 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { redactText } from "./redact.js";
+
+export interface AuditEvent {
+  kind: "tool" | "auth" | "write";
+  client?: string;
+  app?: string;      // OAuth client display name (Claude / ChatGPT), never a secret
+  tool?: string;
+  args?: unknown;
+  ok?: boolean;
+  ms?: number;
+  chars?: number;
+  note?: string;
+  // tool events: what the request said about its client (metadata only, gcw-i4rq1)
+  era?: "modern" | "legacy";
+  protocol?: string;
+  tasks_declared?: boolean;
+  client_name?: string;
+  client_version?: string;
+  extensions?: string[];
+  // write events (Phase 4): who, where, what kind, how long, a short redacted preview, and the outcome
+  session?: string;
+  intent?: string;
+  length?: number;
+  preview?: string;
+  result?: string;
+  target?: string;   // whom a write reaches: session id, mail recipient, sling target (rig-qualified), "mail:<id>"
+  rig?: string;
+  ref?: string;      // the mail message or bead the write acts on
+  template?: string;   // spawn_session: the agent template started
+  alias?: string;      // spawn_session: the alias asked for
+  request_id?: string; // spawn_session: the supervisor's request id for the create
+  command?: string;  // run_command: the redacted command, in full (at most 8000 characters) only on its "started" line, else clipped. Its output is never audited
+  command_sha256?: string;  // run_command: sha256 of the redacted command, to match a clipped line to its "started" line
+}
+
+/** A stable, non-secret tag for an OAuth client id: the first 8 hex characters of its SHA-256 (the same tag the tool lines use). */
+export const clientTag = (clientId: string): string => crypto.createHash("sha256").update(clientId).digest("hex").slice(0, 8);
+
+// Append-only JSONL, size-rotated (keeps .1 .2 .3). Arguments and notes are redacted and
+// clipped; tokens and passphrases are never passed in.
+export class AuditLog {
+  constructor(private file: string | null, private now: () => Date = () => new Date(), private maxBytes = 5_000_000) {
+    if (file) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  }
+  private rotate() {
+    if (!this.file) return;
+    try {
+      if (fs.statSync(this.file).size < this.maxBytes) return;
+    } catch { return; }
+    for (let i = 2; i >= 1; i--) { try { fs.renameSync(`${this.file}.${i}`, `${this.file}.${i + 1}`); } catch { /* missing */ } }
+    fs.renameSync(this.file, `${this.file}.1`);
+  }
+  write(e: AuditEvent) {
+    if (!this.file) return;
+    this.rotate();
+    const line = JSON.stringify({ ts: this.now().toISOString(), ...e,
+      args: e.args === undefined ? undefined : redactText(JSON.stringify(e.args)).slice(0, 300),
+      note: e.note ? redactText(e.note).slice(0, 200) : undefined,
+      command: e.command === undefined ? undefined : redactText(e.command),
+      // redact BEFORE clipping (a clipped secret can fall under a pattern threshold), one line, first 80 characters only
+      preview: e.preview ? redactText(e.preview).replace(/\s+/g, " ").trim().slice(0, 80) : undefined });
+    fs.appendFileSync(this.file, line + "\n", { mode: 0o600 });
+  }
+}

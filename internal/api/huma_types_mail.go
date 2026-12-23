@@ -28,9 +28,10 @@ type MailListBody struct {
 
 // MailListOutput is the response envelope for mail list and thread endpoints.
 type MailListOutput struct {
-	Index     uint64  `header:"X-GC-Index" doc:"Latest event sequence number."`
-	CacheAgeS float64 `header:"X-GC-Cache-Age-S" doc:"Age in seconds of the CachingStore snapshot that served this response (0 if not applicable)."`
-	Body      MailListBody
+	Index     uint64  `header:"X-GC-Index" doc:"City event sequence captured before this response's state was read. Resume or block after it to observe every change made through this server that the body does not reflect; a change another process writes directly to the city's stores is reflected once this server applies its event."`
+	CacheAgeS float64 `header:"X-GC-Cache-Age-S" doc:"Seconds since the server's bead cache last took in fresh data from its store: a full re-scan, or a write, event or row re-read it applied. It is the cache's age, not each row's, so it grows between re-scans and while the city is suspended. An endpoint reports it only when its body is read from the cache, and not every such endpoint does; 0 when this one does not, the store it read has no cache, or the cache has never been primed."`
+	CacheRefresh
+	Body MailListBody
 }
 
 // --- Mail types ---
@@ -58,11 +59,37 @@ type MailSendInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Idempotency key for safe retries."`
 	Body           struct {
 		Rig     string `json:"rig,omitempty" doc:"Rig name."`
-		From    string `json:"from,omitempty" doc:"Sender name."`
+		From    string `json:"from,omitempty" doc:"Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from)."`
 		To      string `json:"to" doc:"Recipient name." minLength:"1"`
 		Subject string `json:"subject" doc:"Message subject." minLength:"1"`
 		Body    string `json:"body,omitempty" doc:"Message body."`
+		Notify  bool   `json:"notify,omitempty" doc:"Ask Gas City for a recipient turn about this message, as gc mail send --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient."`
+		Dedup   string `json:"dedup,omitempty" doc:"Key for repeating alerts, as gc mail send --dedup: the send is skipped while an earlier message with this key is still unarchived in the recipient's mailbox. A skipped send stores nothing, emits no event and notifies no one; the response is the earlier message with suppressed true."`
 	}
+}
+
+// MailSendResult is the response body for POST /v0/city/{cityName}/mail:
+// the message (the earlier one when dedup suppressed the send) and what its
+// notify did.
+type MailSendResult struct {
+	mail.Message
+	Suppressed bool `json:"suppressed,omitempty" doc:"True when dedup skipped the send because an earlier message with the key is still unarchived; the message is that earlier one, and nothing was sent or notified."`
+	MailNotifyResult
+}
+
+// MailReplyResult is the response body for POST
+// /v0/city/{cityName}/mail/{id}/reply: the reply and what its notify did.
+type MailReplyResult struct {
+	mail.Message
+	MailNotifyResult
+}
+
+// MailNotifyResult is what a mail request's notify did. A notify that fails
+// does not fail the request, since the message is already stored.
+type MailNotifyResult struct {
+	Notified    bool     `json:"notified,omitempty" doc:"True when notify was requested and the recipient's notice was delivered, queued or proposed."`
+	NotifyOpIDs []string `json:"notify_op_ids,omitempty" doc:"Ids of the ops recording the notice, when the operation journal recorded it."`
+	NotifyError string   `json:"notify_error,omitempty" doc:"Why a requested notify did not reach the recipient; empty when it did or was not requested. The message itself was sent."`
 }
 
 // MailReadInput is the Huma input for POST /v0/city/{cityName}/mail/{id}/read.
@@ -93,9 +120,10 @@ type MailReplyInput struct {
 	Rig            string `query:"rig" required:"false" doc:"Rig hint."`
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Idempotency key for safe retries."`
 	Body           struct {
-		From    string `json:"from,omitempty" doc:"Sender name."`
+		From    string `json:"from,omitempty" doc:"Sender: the operator (human, or the dashboard's wire alias DASHBOARD_OPERATOR_WIRE_ALIAS), a configured agent, a configured named session, or a live session of a configured agent. Optional in the schema, but an empty or unconfigured sender is refused (422 at body.from)."`
 		Subject string `json:"subject,omitempty" doc:"Reply subject."`
 		Body    string `json:"body,omitempty" doc:"Reply body."`
+		Notify  bool   `json:"notify,omitempty" doc:"Ask Gas City for a recipient turn about this message, as gc mail reply --notify does: a notice delivered when the recipient's current turn ends, never interrupting it, that wakes a recipient session that is asleep (never over an operator's hold). It is sent once per message and withdrawn if the message is read or archived first. Without notify the mail waits in the inbox until the recipient next starts a turn. Ignored for the human recipient."`
 	}
 }
 
@@ -126,8 +154,9 @@ type MailCountInput struct {
 // the shortfall rather than returning 500 and losing the count
 // entirely.
 type MailCountOutput struct {
-	CacheAgeS float64 `header:"X-GC-Cache-Age-S" doc:"Age in seconds of the CachingStore snapshot that served this response (0 if not applicable)."`
-	Body      struct {
+	CacheAgeS float64 `header:"X-GC-Cache-Age-S" doc:"Seconds since the server's bead cache last took in fresh data from its store: a full re-scan, or a write, event or row re-read it applied. It is the cache's age, not each row's, so it grows between re-scans and while the city is suspended. An endpoint reports it only when its body is read from the cache, and not every such endpoint does; 0 when this one does not, the store it read has no cache, or the cache has never been primed."`
+	CacheRefresh
+	Body struct {
 		Total         int      `json:"total" doc:"Total message count."`
 		Unread        int      `json:"unread" doc:"Unread message count."`
 		Partial       bool     `json:"partial,omitempty" doc:"True when one or more rig providers failed and the counts are not authoritative."`

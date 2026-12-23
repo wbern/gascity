@@ -87,12 +87,15 @@ func ValidateSkillCollisions(cfg *config.City) []SkillCollision {
 		// used throughout the binary. Without this fallback,
 		// workspace-level "provider = claude" configs with
 		// non-overriding agents would bypass collision detection.
-		// TrimSpace mirrors cmd/gc/skill_integration.go's
+		// TrimSpace mirrors internal/materialize's
 		// effectiveAgentProvider so whitespace-only overrides don't
 		// bypass either the materializer or this gate.
 		vendor := strings.TrimSpace(a.Provider)
 		if vendor == "" {
 			vendor = cfg.Workspace.Provider
+		}
+		if family := config.BuiltinFamily(vendor, cfg.Providers); family != "" {
+			vendor = family
 		}
 		sink, ok := materialize.VendorSink(vendor)
 		if !ok {

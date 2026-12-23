@@ -1,0 +1,15 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`step-up OFF (GC_MCP_STEPUP_TOTP unset): recorded tool lists > writes on: the consent page is unchanged 1`] = `
+"<!doctype html><meta name=viewport content="width=device-width"><title>Approve Gas City access</title>
+<body style="font:16px system-ui;max-width:28em;margin:2em auto;padding:0 1em">
+<h2>Approve Gas City access?</h2>
+<p>An application (<b>Claude (owner client)</b>, unverified name) wants <b>READ AND WRITE</b> access: it can read Gas City status, sessions, mail subjects and beads, <b>and send messages to your agents, send and reply to mail, mark mail read, create beads and route beads to agents</b> (never stop, kill, reset, delete or change configuration).</p>
+<p>Scopes granted: <code>gc:read gc:write</code></p>
+<p>It will be sent back to:<br><code>https://claude.ai/api/mcp/auth_callback</code><br>Only approve if you just started this from <b>Claude</b>.</p>
+<form method=post action="/consent">
+<input type=hidden name=rid value="">
+<p><label>Owner passphrase<br><input type=password name=passphrase autocomplete=current-password autofocus style="width:100%;font-size:1em"></label></p>
+<button name=decision value=approve>Approve</button> <button name=decision value=deny>Deny</button>
+</form></body>"
+`;

@@ -1843,6 +1843,7 @@ func deepCopyProviderSpec(in ProviderSpec) ProviderSpec {
 	out.EmitsPermissionWarning = copyBoolPtr(in.EmitsPermissionWarning)
 	out.SupportsACP = copyBoolPtr(in.SupportsACP)
 	out.SupportsHooks = copyBoolPtr(in.SupportsHooks)
+	out.ProgramStatus = in.ProgramStatus.clone()
 	return out
 }
 
@@ -2887,6 +2888,7 @@ func (ov *AgentOverride) toAgentPatch() *AgentPatch {
 		PromptTemplate:           ov.PromptTemplate,
 		Session:                  ov.Session,
 		Provider:                 ov.Provider,
+		ProviderPool:             ov.ProviderPool,
 		OutputFirewallByteBudget: ov.OutputFirewallByteBudget,
 		ContextAdvisory:          ov.ContextAdvisory,
 		Upstream:                 ov.Upstream,

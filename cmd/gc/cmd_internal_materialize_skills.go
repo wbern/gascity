@@ -27,6 +27,7 @@ func newInternalCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.AddCommand(newInternalMaterializeSkillsCmd(stdout, stderr))
 	cmd.AddCommand(newInternalProjectMCPCmd(stdout, stderr))
 	cmd.AddCommand(newInternalBeadsCredentialCmd(stdout, stderr))
+	cmd.AddCommand(newInternalProgramStatusShadowReportCmd(stdout, stderr))
 	return cmd
 }
 
@@ -167,7 +168,7 @@ func materializeSkillsIntoWorkdir(cfg *config.City, agent *config.Agent, cityPat
 		return errExit
 	}
 
-	provider := effectiveAgentProviderFamily(agent, cfg.Workspace.Provider, cfg.Providers)
+	provider := materialize.AgentProviderFamily(agent, cfg.Workspace.Provider, cfg.Providers)
 	vendorSink, sinkOK := materialize.VendorSink(provider)
 	if !sinkOK {
 		// Providers outside the v0.15.1 four-vendor set (copilot,
@@ -182,8 +183,8 @@ func materializeSkillsIntoWorkdir(cfg *config.City, agent *config.Agent, cityPat
 	if sharedCatalog != nil {
 		cityCat = cloneCityCatalog(*sharedCatalog)
 	} else {
-		rigName := agentRigScopeName(agent, cfg.Rigs)
-		cat, err := loadSharedSkillCatalog(cfg, rigName)
+		rigName := materialize.AgentRigScope(agent, cfg.Rigs)
+		cat, err := materialize.LoadSharedCatalog(cfg, rigName)
 		if err != nil {
 			fmt.Fprintf(stderr, "gc internal materialize-skills: shared skill catalog unavailable for %q: %v\n", agent.QualifiedName(), err) //nolint:errcheck // best-effort stderr
 			cat.Entries = nil
@@ -197,7 +198,7 @@ func materializeSkillsIntoWorkdir(cfg *config.City, agent *config.Agent, cityPat
 		fmt.Fprintf(stderr, "gc internal materialize-skills: %v\n", err) //nolint:errcheck // best-effort stderr
 		return errExit
 	}
-	desired := filterSkillEntries(materialize.EffectiveSet(cityCat, agentCat), agent.SkillInclude, agent.SkillExclude)
+	desired := materialize.FilterSkillEntries(materialize.EffectiveSet(cityCat, agentCat), agent.SkillInclude, agent.SkillExclude)
 
 	owned := append([]string{}, cityCat.OwnedRoots...)
 	if agentCat.OwnedRoot != "" {

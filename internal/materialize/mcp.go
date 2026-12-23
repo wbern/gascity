@@ -45,6 +45,13 @@ type MCPServer struct {
 	Template    bool
 	Layer       string
 	Origin      string
+
+	// IncludeProviders, when set, limits the server to these provider
+	// families; ExcludeProviders leaves it out of them (ProjectsTo).
+	IncludeProviders []string
+	ExcludeProviders []string
+	// Providers holds the [providers.<family>] settings, keyed by family.
+	Providers map[string]MCPProviderSettings
 }
 
 // MCPShadow records a same-name replacement across precedence layers.
@@ -91,6 +98,10 @@ type rawMCPServer struct {
 	Env         map[string]string `toml:"env"`
 	URL         string            `toml:"url"`
 	Headers     map[string]string `toml:"headers"`
+
+	IncludeProviders []string        `toml:"include_providers"`
+	ExcludeProviders []string        `toml:"exclude_providers"`
+	Providers        rawMCPProviders `toml:"providers"`
 }
 
 // MCPDirSource identifies one directory contributing MCP definitions.
@@ -234,6 +245,33 @@ func mergeMCPDirs(sources []MCPDirSource, templateData mcpTemplateDataFunc) (MCP
 	return out, nil
 }
 
+// Filter returns a copy of the catalog holding only the servers keep accepts.
+// Servers, ByName, ByLayer and RawOrder are narrowed to match. Shadows are
+// kept as they are: they record how precedence resolved, whether or not the
+// winner is kept.
+func (c MCPCatalog) Filter(keep func(MCPServer) bool) MCPCatalog {
+	out := MCPCatalog{
+		Servers: make([]MCPServer, 0, len(c.Servers)),
+		Shadows: append([]MCPShadow(nil), c.Shadows...),
+		ByName:  make(map[string]MCPServer, len(c.Servers)),
+		ByLayer: make(map[string][]MCPServer),
+	}
+	for _, server := range c.Servers {
+		if !keep(server) {
+			continue
+		}
+		out.Servers = append(out.Servers, server)
+		out.ByName[server.Name] = server
+		out.ByLayer[server.Layer] = append(out.ByLayer[server.Layer], server)
+	}
+	for _, name := range c.RawOrder {
+		if _, kept := out.ByName[name]; kept {
+			out.RawOrder = append(out.RawOrder, name)
+		}
+	}
+	return out
+}
+
 // NormalizeMCPServer returns the deterministic behavioral representation used
 // for equality and hashing.
 func NormalizeMCPServer(server MCPServer) NormalizedMCPServer {
@@ -277,8 +315,16 @@ func loadMCPFile(path, label string, templateData mcpTemplateDataFunc) (MCPServe
 	}
 
 	var raw rawMCPServer
-	if _, err := toml.Decode(string(data), &raw); err != nil {
+	meta, err := toml.Decode(string(data), &raw)
+	if err != nil {
 		return MCPServer{}, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
+		keys := make([]string, 0, len(undecoded))
+		for _, key := range undecoded {
+			keys = append(keys, key.String())
+		}
+		return MCPServer{}, fmt.Errorf("%s: unknown key(s) %s", path, strings.Join(keys, ", "))
 	}
 
 	identity, ok := MCPIdentityForFilename(filepath.Base(path))
@@ -312,6 +358,10 @@ func loadMCPFile(path, label string, templateData mcpTemplateDataFunc) (MCPServe
 		Template:    isTemplate,
 		Layer:       label,
 		Origin:      label,
+	}
+	server.IncludeProviders, server.ExcludeProviders, server.Providers, err = resolveMCPProviderRules(raw)
+	if err != nil {
+		return MCPServer{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if command != "" {
 		if len(raw.Headers) > 0 {

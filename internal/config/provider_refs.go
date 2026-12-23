@@ -47,6 +47,13 @@ func MissingProviderReferences(cfg *City) []ProviderReference {
 			Agent:    agent.QualifiedName(),
 			Provider: agent.Provider,
 		})
+		for _, poolProvider := range agent.ProviderPool {
+			add(ProviderReference{
+				Kind:     "agent",
+				Agent:    agent.QualifiedName(),
+				Provider: poolProvider,
+			})
+		}
 	}
 
 	sort.Slice(refs, func(i, j int) bool {

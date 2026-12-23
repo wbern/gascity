@@ -25,6 +25,11 @@ type Session struct {
 	// progress hooks) are filtered out.
 	Messages []*Entry
 
+	// DetachedUsage holds per-invocation usage parsed from the whole transcript
+	// for providers that record usage apart from assistant messages (Codex).
+	// Consumers associate it against the full message list before paging.
+	DetachedUsage []TailUsage
+
 	// OrphanedToolUseIDs contains tool_use IDs with no matching result.
 	OrphanedToolUseIDs map[string]bool
 
@@ -43,6 +48,9 @@ type Session struct {
 type SessionDiagnostics struct {
 	MalformedLineCount int
 	MalformedTail      bool
+	// DroppedRecordCount counts records the transcript writer reported it
+	// could not record (gc ACP captures under backpressure).
+	DroppedRecordCount int
 }
 
 // PaginationInfo describes the pagination state of a session response.
@@ -157,7 +165,9 @@ func ReadProviderFile(provider, path string, tailCompactions int) (*Session, err
 		sess *Session
 		err  error
 	)
-	switch ProviderFamily(provider) {
+	switch transcriptFamily(provider, path) {
+	case acpCaptureFamily:
+		sess, err = ReadACPCaptureFile(path, tailCompactions)
 	case "auggie":
 		sess, err = ReadAuggieFile(path, tailCompactions)
 	case "amp":
@@ -239,7 +249,9 @@ func ReadProviderFileRaw(provider, path string, tailCompactions int) (*Session, 
 		sess *Session
 		err  error
 	)
-	switch ProviderFamily(provider) {
+	switch transcriptFamily(provider, path) {
+	case acpCaptureFamily:
+		sess, err = ReadACPCaptureFile(path, tailCompactions)
 	case "auggie":
 		sess, err = ReadAuggieFile(path, tailCompactions)
 	case "amp":
@@ -651,6 +663,59 @@ func FindSessionFileByID(searchPaths []string, workDir, sessionID string) string
 		return ""
 	}
 	return findSessionFileByIDForCandidates(searchPaths, claudeProjectSlugCandidates(workDir), fileName)
+}
+
+// FindSessionFileByIDAnyProject is FindSessionFileByID for a reader: when the
+// work dir's project dirs miss, it also looks in every other project dir. The
+// provider writes under the project dir of the directory it ran in, which can
+// differ from the bead's work_dir (the pane's cwd moved), and the id names one
+// conversation, so a file of that name in any project dir is it. A resume
+// probe must not use it: the provider resumes only conversations of the
+// directory it is launched in.
+func FindSessionFileByIDAnyProject(searchPaths []string, workDir, sessionID string) string {
+	if path := FindSessionFileByID(searchPaths, workDir, sessionID); path != "" {
+		return path
+	}
+	if workDir == "" || sessionID == "" {
+		return ""
+	}
+	fileName := safeSessionLogFileName(sessionID)
+	if fileName == "" {
+		return ""
+	}
+	return findSessionFileByIDInAnyProject(searchPaths, fileName)
+}
+
+// findSessionFileByIDInAnyProject finds fileName in any project dir directly
+// under a search path, the newest when several hold it, preferring earlier
+// search paths as findSessionFileByIDForCandidates does.
+func findSessionFileByIDInAnyProject(searchPaths []string, fileName string) string {
+	for _, base := range searchPaths {
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			continue
+		}
+		var bestPath string
+		var bestTime int64
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			path := filepath.Join(base, entry.Name(), fileName)
+			info, err := os.Stat(path)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if mt := info.ModTime().UnixNano(); mt > bestTime {
+				bestTime = mt
+				bestPath = path
+			}
+		}
+		if bestPath != "" {
+			return bestPath
+		}
+	}
+	return ""
 }
 
 func findSessionFileByIDForCandidates(searchPaths, slugs []string, fileName string) string {
@@ -1585,6 +1650,14 @@ func WholeFileJSONFamily(provider string) bool {
 // Extending this set is a per-family exercise, not a shape check.
 func DerivesActivityFromHistory(provider string) bool {
 	return ProviderFamily(provider) == "zcode"
+}
+
+// DerivesActivityFromTurns reports whether a family's tail activity is its
+// transcript's turn state (ExtractAntigravityTailMetaFromSearchPaths), a claim
+// about one conversation that only that conversation's own transcript may
+// make, never a file discovered by work directory.
+func DerivesActivityFromTurns(provider string) bool {
+	return ProviderFamily(provider) == "antigravity"
 }
 
 // ProviderFamily returns the canonical transcript provider family for provider.

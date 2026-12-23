@@ -3,7 +3,7 @@ name: fork-verify
 # Minimal fork-only CI for gascity forks. Verifies WIP feature branches
 # WITHOUT upstream's Blacksmith
 # self-hosted runners, runner-policy gating, or secrets — none of which a fork
-# has. ubuntu-latest compiles the Dolt go-icu-regex CGO dependency cleanly; the
+# has. ubuntu-24.04 compiles the Dolt go-icu-regex CGO dependency cleanly; the
 # `unicode/regex.h` build failure is macOS-only (icu4c@78 header layout), so a
 # Linux runner is exactly what's needed to get a real green/red signal.
 #
@@ -15,7 +15,10 @@ on:
   # source branches here would let a newly introduced branch convention skip
   # CI entirely.
   pull_request:
-    branches: [develop]
+    # develop is the fork integration branch; main, hotfix/** and release/**
+    # are listed so the workflow covers every base upstream's branch-filter
+    # policy names, even though the fork does not currently target them.
+    branches: [develop, main, "hotfix/**", "release/**"]
   workflow_dispatch:
 
 permissions:
@@ -32,10 +35,10 @@ jobs:
     # This lightweight fallback exists only for forks that cannot use those
     # runners or repository secrets.
     if: ${{ github.repository != 'gastownhall/gascity' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
-      DOLT_VERSION: "2.1.7"
-      BD_VERSION: "v1.3.1"
+      DOLT_VERSION: "2.6.0"
+      BD_VERSION: "v1.3.4"
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -131,7 +134,7 @@ jobs:
   preflight-generated:
     name: Preflight / generated artifacts
     if: ${{ github.repository != 'gastownhall/gascity' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       # genschema/genspec are pure Go; the transitive dolt ICU dependency
@@ -182,7 +185,15 @@ jobs:
         run: ./scripts/check-generated-docs-drift.sh
       - name: OpenAPI spec + generated client drift check
         if: ${{ !cancelled() && steps.gate.outputs.run == 'true' }}
-        run: make spec-ci
+        env:
+          # spec-ci ends in the openapi-breaking gate, whose default base is the
+          # merge-base with origin/main. This job checks out a single commit with
+          # no origin/main, and the fork's PRs target develop: compare against the
+          # PR base commit instead (the checked-out commit itself on dispatch).
+          OPENAPI_BREAKING_BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$OPENAPI_BREAKING_BASE"
+          make spec-ci
       - name: make check-schema
         if: ${{ !cancelled() && steps.gate.outputs.run == 'true' }}
         run: make check-schema
@@ -223,7 +234,7 @@ jobs:
   preflight-dashboard:
     name: Preflight / dashboard bundle + client
     if: ${{ github.repository != 'gastownhall/gascity' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -287,7 +298,7 @@ jobs:
     name: Fork / handoff-config proof
     needs: verify
     if: ${{ always() && github.repository == 'wbern/gascity' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Require executed proof from successful verification
@@ -304,10 +315,10 @@ jobs:
   # baseline on develop is measured rather than assumed.
   lint:
     if: ${{ github.repository != 'gastownhall/gascity' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
-      DOLT_VERSION: "2.1.7"
-      BD_VERSION: "v1.3.1"
+      DOLT_VERSION: "2.6.0"
+      BD_VERSION: "v1.3.4"
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -334,7 +345,9 @@ jobs:
       - name: Lint full repository
         env:
           GOLANGCI_LINT_CACHE: ${{ github.workspace }}/.cache/golangci-lint
-          # Bound the peak the OOM came from. ubuntu-latest is 4 vCPU / 16GB;
+          # Bound the peak the OOM came from. ubuntu-24.04 is 4 vCPU / 16GB;
           # the unbounded default is what exhausted a 10-core workstation.
           LINT_FLAGS: --concurrency=2 --timeout=20m
-        run: make lint
+        # The cmd/gc test analyzer can use most of a hosted runner's RAM.
+        # Run one Bazel action at a time so concurrent compilers cannot exhaust it.
+        run: make lint NOGO_BUILD_FLAGS="--keep_going --output_groups=nogo_fix --jobs=1"
