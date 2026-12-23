@@ -72,3 +72,50 @@ func TestHistorySnapshotTurnsCarryProviderEntryID(t *testing.T) {
 		t.Errorf("ids = %q, want %q", ids, want)
 	}
 }
+
+// A system turn that records a provider error carries it as a typed
+// system_event, so a client need not parse the text. Turns without one omit it.
+func TestEntryToTurnCarriesSystemEvent(t *testing.T) {
+	e := &worker.TranscriptEntry{
+		UUID:    "err-1",
+		Type:    "system",
+		Message: json.RawMessage(`{"role":"system","content":"usage limit"}`),
+		SystemEvent: &worker.TranscriptSystemEvent{
+			Kind: "error", Category: "usage_limit", Code: "usage_limit_exceeded", Message: "usage limit",
+		},
+	}
+	turn := entryToTurn(e)
+	if turn.SystemEvent == nil {
+		t.Fatal("turn.SystemEvent = nil, want the entry's system event")
+	}
+	want := SessionStructuredSystemEvent{Kind: "error", Category: "usage_limit", Code: "usage_limit_exceeded", Message: "usage limit"}
+	if *turn.SystemEvent != want {
+		t.Fatalf("turn.SystemEvent = %+v, want %+v", *turn.SystemEvent, want)
+	}
+
+	plain := entryToTurn(&worker.TranscriptEntry{Type: "assistant", Message: json.RawMessage(`{"role":"assistant","content":"hi"}`)})
+	if plain.SystemEvent != nil {
+		t.Fatalf("plain turn SystemEvent = %+v, want nil", plain.SystemEvent)
+	}
+	body, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"role":"assistant","text":"hi"}` {
+		t.Fatalf("plain turn JSON = %s, want no system_event key", body)
+	}
+}
+
+func TestHistoryEntryToTurnCarriesSystemEvent(t *testing.T) {
+	turn := historyEntryToTurn(worker.HistoryEntry{
+		Kind: "system",
+		Text: "boom",
+		SystemEvent: &worker.HistorySystemEvent{
+			Kind: "error", Category: "provider_error", Code: "503", Message: "boom",
+		},
+	})
+	want := SessionStructuredSystemEvent{Kind: "error", Category: "provider_error", Code: "503", Message: "boom"}
+	if turn.SystemEvent == nil || *turn.SystemEvent != want {
+		t.Fatalf("turn.SystemEvent = %+v, want %+v", turn.SystemEvent, want)
+	}
+}

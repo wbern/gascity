@@ -25,6 +25,9 @@ type outputTurn struct {
 	Role      string `json:"role"`
 	Text      string `json:"text"`
 	Timestamp string `json:"timestamp,omitempty"`
+	// SystemEvent is the typed event a system turn records, such as a
+	// provider error. It is omitted for turns that carry none.
+	SystemEvent *SessionStructuredSystemEvent `json:"system_event,omitempty"`
 }
 
 // agentOutputResponse is the response for GET /v0/agent/{name}/output.

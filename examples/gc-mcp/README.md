@@ -116,6 +116,10 @@ ticks on screen repaints, so this is never more than "possibly"), and the facts 
 `pending_interaction` and `session_last_active`. `pending_unknown` means the open prompt could not be
 read. A stale or possibly stale read also gets a one-sentence `freshness_hint`, appended to the text
 when it fits. `wait_for_reply` already reports an open prompt as "waiting for input".
+A reply that will not come is reported at once (gcw-d2qci), measured from the send: `agent_reported_error` when the transcript ends on a typed provider error
+(`system_event.kind` error) and has been still for 15 s; `agent_not_running` when the session record says the process is gone; `no_transcript_after_send` when
+the message was delivered (`last_nudge_delivered_at`) but the log has not moved for 60 s and the agent is not in a turn. A Task completes with that result;
+`session_state` shows the same as an `observation` without changing the state. A core older than `system_event` on conversation turns skips the error check only.
 
 Chat-sized reads: `latest_reply`, `read_more` and `read_session` take `mode` (`voice`|`chat`, set by the model, never sniffed from the client) and `max_chars` (200 to 8000);
 chat pages default to 3000 characters and every page keeps the untrusted framing; voice or no mode keeps each tool's default page (spoken length; `read_session` its byte budget). `send_to_session` takes `reply_words`

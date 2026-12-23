@@ -13,6 +13,14 @@ func entryToTurn(e *worker.TranscriptEntry) outputTurn {
 		ID:   e.UUID,
 		Role: e.Type,
 	}
+	if e.SystemEvent != nil {
+		turn.SystemEvent = &SessionStructuredSystemEvent{
+			Kind:     e.SystemEvent.Kind,
+			Category: e.SystemEvent.Category,
+			Code:     e.SystemEvent.Code,
+			Message:  e.SystemEvent.Message,
+		}
+	}
 	if !e.Timestamp.IsZero() {
 		turn.Timestamp = e.Timestamp.Format("2006-01-02T15:04:05Z07:00")
 	}
@@ -65,8 +73,9 @@ func historyEntryToTurn(entry worker.HistoryEntry) outputTurn {
 		// The provider entry ID, not HistoryEntry.ID: an entry without a
 		// provider UUID gets a synthesized ID that no cursor matches, and its
 		// turn must omit id instead.
-		ID:   entry.Provenance.RawEntryID,
-		Role: entry.Kind,
+		ID:          entry.Provenance.RawEntryID,
+		Role:        entry.Kind,
+		SystemEvent: sessionStructuredSystemEventFromWorker(entry.SystemEvent),
 	}
 	if turn.Role == "" {
 		turn.Role = string(entry.Actor)

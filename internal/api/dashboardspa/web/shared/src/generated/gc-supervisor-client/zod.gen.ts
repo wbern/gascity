@@ -1439,13 +1439,6 @@ export const zOutboundEventPayload = z.object({
     session: z.string()
 });
 
-export const zOutputTurn = z.object({
-    id: z.string().optional(),
-    role: z.string(),
-    text: z.string(),
-    timestamp: z.string().optional()
-});
-
 export const zPackAddInputBody = z.object({
     name: z.string().optional(),
     source: z.string().min(1),
@@ -1480,13 +1473,6 @@ export const zPaginationInfo = z.object({
     total_compactions: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     total_message_count: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     truncated_before_message: z.string().optional()
-});
-
-export const zAgentOutputResponse = z.object({
-    agent: z.string(),
-    format: z.string(),
-    pagination: zPaginationInfo.optional(),
-    turns: z.array(zOutputTurn).nullable()
 });
 
 export const zPatchDeletedResponseBody = z.object({
@@ -2505,15 +2491,6 @@ export const zSessionStreamCommonEvent = z.union([
     zHeartbeatEvent
 ]);
 
-export const zSessionStreamMessageEvent = z.object({
-    format: z.string(),
-    id: z.string(),
-    pagination: zPaginationInfo.optional(),
-    provider: z.string(),
-    template: z.string(),
-    turns: z.array(zOutputTurn).nullable()
-});
-
 export const zSessionStreamRawMessageEvent = z.object({
     format: z.string(),
     id: z.string(),
@@ -2637,6 +2614,30 @@ export const zSessionStructuredSystemEvent = z.object({
     code: z.string().optional(),
     kind: z.string().optional(),
     message: z.string().optional()
+});
+
+export const zOutputTurn = z.object({
+    id: z.string().optional(),
+    role: z.string(),
+    system_event: zSessionStructuredSystemEvent.optional(),
+    text: z.string(),
+    timestamp: z.string().optional()
+});
+
+export const zAgentOutputResponse = z.object({
+    agent: z.string(),
+    format: z.string(),
+    pagination: zPaginationInfo.optional(),
+    turns: z.array(zOutputTurn).nullable()
+});
+
+export const zSessionStreamMessageEvent = z.object({
+    format: z.string(),
+    id: z.string(),
+    pagination: zPaginationInfo.optional(),
+    provider: z.string(),
+    template: z.string(),
+    turns: z.array(zOutputTurn).nullable()
 });
 
 export const zSessionStructuredTailState = z.object({

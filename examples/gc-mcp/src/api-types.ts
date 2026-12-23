@@ -4918,6 +4918,7 @@ export interface components {
         OutputTurn: {
             id?: string;
             role: string;
+            system_event?: components["schemas"]["SessionStructuredSystemEvent"];
             text: string;
             timestamp?: string;
         };

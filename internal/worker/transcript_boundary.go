@@ -11,6 +11,8 @@ type (
 	TranscriptSession = sessionlog.Session
 	// TranscriptEntry aliases a single transcript entry.
 	TranscriptEntry = sessionlog.Entry
+	// TranscriptSystemEvent aliases provider-neutral system event metadata.
+	TranscriptSystemEvent = sessionlog.SystemEvent
 	// TranscriptContentBlock aliases a single structured content block.
 	TranscriptContentBlock = sessionlog.ContentBlock
 	// TranscriptMessageContent aliases normalized message content.

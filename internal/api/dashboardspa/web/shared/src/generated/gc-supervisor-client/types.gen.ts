@@ -2973,6 +2973,7 @@ export type OutboundResult = {
 export type OutputTurn = {
     id?: string;
     role: string;
+    system_event?: SessionStructuredSystemEvent;
     text: string;
     timestamp?: string;
 };

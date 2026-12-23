@@ -1,5 +1,5 @@
 import {GcClient, GcError, TRANSCRIPT_MAX_BYTES} from './gc-client.js';
-export interface TranscriptTurn { id?: string; role?: string; text?: string; timestamp?: string }
+export interface TranscriptTurn { id?: string; role?: string; text?: string; timestamp?: string; system_event?: { kind?: string; category?: string; code?: string; message?: string } }
 
 /** What the transcript endpoint served instead of a faithful conversation. */
 export type FallbackProjection = 'terminal_preview' | 'unknown';
@@ -21,12 +21,13 @@ export function conversationTurns(page: any): TranscriptTurn[] {
  * Keep the anchor BEFORE the earliest relevant output, and retain one preceding entry
  * so an in-progress tail can be re-read. Never advance it on polling: that would skip
  * edits and change lost-response replay semantics. This is not a lossless stream. */
-export function waitTranscript(gc: GcClient, id: string, since: number) {
+export function waitTranscript(gc: GcClient, id: string, since: number, onPage?: (page: any) => void) {
  let anchor: string | undefined;
  return async (timeoutMs: number, signal?: AbortSignal): Promise<TranscriptTurn[]> => {
   const page: any = await gc.get(`/session/${encodeURIComponent(id)}/transcript`,
    {format:'conversation',tail:1,after:anchor},timeoutMs,TRANSCRIPT_MAX_BYTES,signal);
   const turns = conversationTurns(page);
+  onPage?.(page);
   if (anchor && (page.id !== id || page.pagination?.has_newer_messages === true || turns.some(t => t.id === anchor)))
    throw new GcError(409,'Transcript cursor continuity is unknown. Do not resend.');
   if (!anchor && page.id === id && page.pagination?.has_newer_messages !== true && turns.length >= 2 &&

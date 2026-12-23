@@ -28,16 +28,16 @@ export const GUIDE_SOURCES = {
   "mcp": {
     "repository": "wbern/gascity",
     "path": "examples/gc-mcp/README.md",
-    "sha256": "6caf7c824af404366a37df538b07bec496cc4c026f0e60e6e6e9965958f2c486"
+    "sha256": "aa8a2956a49023152056ac21abd741d73b8e030ea8a717c14fda66d142076079"
   },
   "reply": {
     "repository": "wbern/gascity",
     "path": "examples/gc-mcp/src/voice.ts",
-    "sha256": "41c70c44c8bf450d8ff5d4a21ab95aeac4ad406f53976e5bf51837856ecaafc8"
+    "sha256": "4f9debe21677e090f40e0b0e81754484a4b2f275ce7276dd9d35b0f3ec69cd32"
   },
   "agents": {
     "repository": "wbern/gascity",
     "path": "internal/api/openapi.json",
-    "sha256": "1c2c7fd1a30212667356e4c12752968697711ae08742bc7d0f4ed591c7228831"
+    "sha256": "127e3ed64922218d937a49a8a1c5a9577d63674f68c5f576af1c8c23737a573d"
   }
 } as const;

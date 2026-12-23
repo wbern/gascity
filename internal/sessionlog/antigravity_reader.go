@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,6 +32,8 @@ type agyLogEntry struct {
 	ToolCallID   string           `json:"tool_call_id"`
 	ToolCallIDJS string           `json:"toolCallId"`
 	CallID       string           `json:"call_id"`
+	Error        string           `json:"error"`
+	ErrorCode    json.RawMessage  `json:"error_code"`
 }
 
 type agyToolCall struct {
@@ -268,10 +271,50 @@ func convertAgyEntry(raw agyLogEntry, rawLine []byte, pendingCallIDs *[]string, 
 			}),
 			Raw: append(json.RawMessage(nil), rawLine...),
 		}
+	case "ERROR_MESSAGE":
+		return agyErrorEntry(raw, rawLine, ts, uuid)
 	default:
 		// Default system logs fallback to system turns.
 		return agySystemEntry(raw, rawLine, ts, uuid)
 	}
+}
+
+// agyErrorEntry converts an agy ERROR_MESSAGE record into a system turn that
+// carries a typed provider-error event, matching the Claude and Codex
+// error entries.
+func agyErrorEntry(raw agyLogEntry, rawLine []byte, ts time.Time, uuid string) *Entry {
+	message := firstTrimmedNonEmpty(raw.Error, raw.Content)
+	if message == "" {
+		return nil
+	}
+	return &Entry{
+		UUID:      uuid,
+		Type:      "system",
+		Timestamp: ts,
+		Message: mustMarshal(MessageContent{
+			Role:    "system",
+			Content: mustMarshal(message),
+		}),
+		SystemEvent: &SystemEvent{
+			Kind:     "error",
+			Category: "provider_error",
+			Code:     agyErrorCode(raw.ErrorCode),
+			Message:  message,
+		},
+		Raw: append(json.RawMessage(nil), rawLine...),
+	}
+}
+
+// agyErrorCode renders an agy error_code, which is a number for HTTP-style
+// failures and may be a string for model errors.
+func agyErrorCode(raw json.RawMessage) string {
+	if s := jsonStringValue(raw); s != "" {
+		return s
+	}
+	if n, ok := jsonIntValue(raw); ok {
+		return strconv.Itoa(n)
+	}
+	return ""
 }
 
 func agyToolCallID(tc agyToolCall, fallback string) string {
