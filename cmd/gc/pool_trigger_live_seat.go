@@ -83,7 +83,7 @@ func poolSeatPlacedElsewhere(bp *agentBuildParams, cfgAgent *config.Agent, info 
 // reads as alive: the seat may still run where its row says. No provider, or
 // a row with no runtime name, is not alive.
 func poolSeatAlive(bp *agentBuildParams, cfgAgent *config.Agent, info session.Info) bool {
-	return poolSeatAliveAs(bp, poolSeatProcessNames(bp, cfgAgent), info)
+	return poolSeatAliveAs(bp, poolSeatProcessNames(bp, cfgAgent, info), info)
 }
 
 // poolSeatAliveAs is poolSeatAlive with the provider's process names
@@ -100,14 +100,18 @@ func poolSeatAliveAs(bp *agentBuildParams, processNames []string, info session.I
 	return alive || err != nil
 }
 
-// poolSeatProcessNames returns the process names of cfgAgent's provider, by
-// which poolSeatAlive tells a live agent from a pane whose agent died; none
-// when the provider does not resolve.
-func poolSeatProcessNames(bp *agentBuildParams, cfgAgent *config.Agent) []string {
-	if bp == nil || bp.lookPath == nil {
+// poolSeatProcessNames returns the process names of the provider the seat
+// info runs on (cfgAgent bound to the row's provider_pool entry), by which
+// poolSeatAlive tells a live agent from a pane whose agent died; none when
+// the provider does not resolve. Without the bind, a seat rotated to a later
+// pool entry would be probed for provider_pool[0]'s processes and read as
+// dead.
+func poolSeatProcessNames(bp *agentBuildParams, cfgAgent *config.Agent, info session.Info) []string {
+	if bp == nil || bp.lookPath == nil || cfgAgent == nil {
 		return nil
 	}
-	resolved, err := config.ResolveProvider(cfgAgent, bp.workspace, bp.providers, bp.lookPath)
+	bound := cfgAgent.BindPoolSessionProvider(info.Provider)
+	resolved, err := config.ResolveProvider(&bound, bp.workspace, bp.providers, bp.lookPath)
 	if err != nil {
 		return nil
 	}
@@ -144,12 +148,11 @@ type poolSeatsElsewhere struct {
 	cfgAgent     *config.Agent
 	template     string
 	alive        map[string]bool
-	processNames []string
-	resolved     bool
+	processNames map[string][]string // by the seat's bound provider
 }
 
 func newPoolSeatsElsewhere(bp *agentBuildParams, cfgAgent *config.Agent, template string) *poolSeatsElsewhere {
-	return &poolSeatsElsewhere{bp: bp, cfgAgent: cfgAgent, template: template, alive: map[string]bool{}}
+	return &poolSeatsElsewhere{bp: bp, cfgAgent: cfgAgent, template: template, alive: map[string]bool{}, processNames: map[string][]string{}}
 }
 
 // selectOrPlan is selectOrPlanPoolSessionBeadAvoiding for request, passing
@@ -193,10 +196,16 @@ func (s *poolSeatsElsewhere) forRequest(request SessionRequest, used map[string]
 func (s *poolSeatsElsewhere) isAlive(info session.Info) bool {
 	alive, observed := s.alive[info.ID]
 	if !observed {
-		if !s.resolved {
-			s.processNames, s.resolved = poolSeatProcessNames(s.bp, s.cfgAgent), true
+		key := ""
+		if s.cfgAgent != nil {
+			key = s.cfgAgent.BindPoolSessionProvider(info.Provider).Provider
 		}
-		alive = poolSeatAliveAs(s.bp, s.processNames, info)
+		names, resolved := s.processNames[key]
+		if !resolved {
+			names = poolSeatProcessNames(s.bp, s.cfgAgent, info)
+			s.processNames[key] = names
+		}
+		alive = poolSeatAliveAs(s.bp, names, info)
 		s.alive[info.ID] = alive
 	}
 	return alive

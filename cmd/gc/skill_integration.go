@@ -335,10 +335,61 @@ func writeSkillBullets(b *strings.Builder, entries []materialize.SkillEntry, ori
 // The gc binary path comes from $GC_BIN (populated by the runtime env
 // setup) with "gc" as a fallback if the env var isn't available at
 // PreStart expansion time. Argument values are shell-quoted.
-func appendMaterializeSkillsPreStart(prestart []string, qualifiedName, workDir string) []string {
+//
+// boundProvider is the provider_pool entry the session is bound to
+// (preStartBoundProvider). When set, the command carries --provider so
+// materialize-skills binds the template to it before choosing a vendor
+// sink; a seat rotated claude->codex would otherwise get claude's sink.
+// It is empty for agents without provider_pool, so their command, and the
+// runtime fingerprint that hashes it, does not change.
+func appendMaterializeSkillsPreStart(prestart []string, qualifiedName, workDir, boundProvider string) []string {
 	cmd := `"${GC_BIN:-gc}" internal materialize-skills --best-effort --agent ` +
-		shellquote.Join([]string{qualifiedName}) + ` --workdir ` + shellquote.Join([]string{workDir})
+		shellquote.Join([]string{qualifiedName}) + ` --workdir ` + shellquote.Join([]string{workDir}) +
+		preStartProviderFlag(boundProvider)
 	return append(prestart, cmd)
+}
+
+// preStartBoundProvider is the provider a pooled agent's generated PreStart
+// commands bind to: cfgAgent.Provider, which poolBoundAgent pins to the
+// session row's pool entry before resolveTemplate runs, else
+// provider_pool[0], as config.ResolveProvider picks it. It is empty for an
+// agent without provider_pool.
+func preStartBoundProvider(cfgAgent *config.Agent) string {
+	if cfgAgent == nil || len(cfgAgent.ProviderPool) == 0 {
+		return ""
+	}
+	if provider := strings.TrimSpace(cfgAgent.Provider); provider != "" {
+		return provider
+	}
+	return strings.TrimSpace(cfgAgent.ProviderPool[0])
+}
+
+// preStartProviderFlag renders the --provider argument of a generated
+// PreStart command, or nothing when no provider is bound.
+func preStartProviderFlag(boundProvider string) string {
+	if boundProvider == "" {
+		return ""
+	}
+	return ` --provider ` + shellquote.Join([]string{boundProvider})
+}
+
+// bindPreStartProvider binds the agent a generated PreStart command
+// resolved by name to the provider its --provider flag names. An empty
+// flag returns agent unchanged, as does a flag naming the provider the agent
+// already has. Any other provider that is not one of the agent's
+// provider_pool entries is an error: the pool changed after the command was
+// rendered, and running with the template's default provider would write
+// another engine's files.
+func bindPreStartProvider(agent config.Agent, provider string) (config.Agent, error) {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return agent, nil
+	}
+	bound := agent.BindPoolSessionProvider(provider)
+	if strings.TrimSpace(bound.Provider) != provider {
+		return agent, fmt.Errorf("provider %q is not in agent %q provider_pool", provider, agent.QualifiedName())
+	}
+	return bound, nil
 }
 
 // skillSnapshotFilePath returns the deterministic path used to persist

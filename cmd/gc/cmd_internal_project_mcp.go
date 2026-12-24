@@ -16,7 +16,7 @@ import (
 )
 
 func newInternalProjectMCPCmd(stdout, stderr io.Writer) *cobra.Command {
-	var agentName, identity, workdir string
+	var agentName, identity, workdir, provider string
 	cmd := &cobra.Command{
 		Use:    "project-mcp",
 		Short:  "Project MCP for one agent into one workdir",
@@ -46,6 +46,14 @@ func newInternalProjectMCPCmd(stdout, stderr io.Writer) *cobra.Command {
 			agent, ok := resolveAgentIdentity(cfg, agentName, currentRigContext(cfg))
 			if !ok {
 				fmt.Fprintf(stderr, "gc internal project-mcp: unknown agent %q\n", agentName) //nolint:errcheck // best-effort stderr
+				return errExit
+			}
+			// Bind before resolving anything from the agent: a pooled
+			// session rotated off the template's default provider must get
+			// its own engine's MCP file, not provider_pool[0]'s.
+			agent, err = bindPreStartProvider(agent, provider)
+			if err != nil {
+				fmt.Fprintf(stderr, "gc internal project-mcp: %v\n", err) //nolint:errcheck // best-effort stderr
 				return errExit
 			}
 			if strings.TrimSpace(identity) == "" {
@@ -116,5 +124,6 @@ func newInternalProjectMCPCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&agentName, "agent", "", "qualified template identity (dir/name or name)")
 	cmd.Flags().StringVar(&identity, "identity", "", "concrete agent/session identity for template expansion")
 	cmd.Flags().StringVar(&workdir, "workdir", "", "workdir whose native provider config should be reconciled")
+	cmd.Flags().StringVar(&provider, "provider", "", "provider_pool entry the session is bound to (pooled agents only)")
 	return cmd
 }

@@ -788,7 +788,7 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 				default:
 					removeSkillSnapshotFile(workDir, materializeAgent)
 				}
-				expandedPreStart = appendMaterializeSkillsPreStart(expandedPreStart, materializeAgent, workDir)
+				expandedPreStart = appendMaterializeSkillsPreStart(expandedPreStart, materializeAgent, workDir, preStartBoundProvider(cfgAgent))
 			}
 		}
 	}
@@ -861,7 +861,7 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 			fpExtra = mergeMCPFingerprintEntry(fpExtra, mcpProjection)
 			if stage2Delivers {
 				projectAgent := templateNameFor(cfgAgent, qualifiedName)
-				expandedPreStart = appendProjectMCPPreStart(expandedPreStart, projectAgent, qualifiedName, workDir)
+				expandedPreStart = appendProjectMCPPreStart(expandedPreStart, projectAgent, qualifiedName, workDir, preStartBoundProvider(cfgAgent))
 				warnStage2MCPAdoptionRefusal(p.cityPath, qualifiedName, mcpProjection, p.fs, p.stderr)
 			}
 		case mcpInBand:

@@ -204,11 +204,17 @@ func mergeMCPFingerprintEntry(fpExtra map[string]string, projection materialize.
 	return fpExtra
 }
 
-func appendProjectMCPPreStart(prestart []string, agentName, identity, workDir string) []string {
+// appendProjectMCPPreStart appends the stage-2 PreStart command that
+// projects agentName's MCP into workDir. boundProvider, when set, is the
+// provider_pool entry the session is bound to (preStartBoundProvider), so the
+// projection targets that engine's native file; see
+// appendMaterializeSkillsPreStart.
+func appendProjectMCPPreStart(prestart []string, agentName, identity, workDir, boundProvider string) []string {
 	cmd := `"${GC_BIN:-gc}" internal project-mcp --agent ` +
 		shellquote.Join([]string{agentName}) +
 		` --identity ` + shellquote.Join([]string{identity}) +
-		` --workdir ` + shellquote.Join([]string{workDir})
+		` --workdir ` + shellquote.Join([]string{workDir}) +
+		preStartProviderFlag(boundProvider)
 	return append(prestart, cmd)
 }
 

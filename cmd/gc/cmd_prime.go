@@ -509,6 +509,11 @@ func doPrimeWithHookFormatOpts(args []string, stdout, stderr io.Writer, hookMode
 		if isAgentEffectivelySuspendedWith(cfg, cityPath, &a, loadSuspensionStateBestEffort(cityPath)) {
 			return 0, nil
 		}
+		if live := sessionStart.liveInfo(); live != nil {
+			// A pooled session rotated off provider_pool[0] nudges, and is
+			// fenced, as the provider it runs on.
+			a = a.BindPoolSessionProvider(live.Provider)
+		}
 		resolved, rErr := config.ResolveProvider(&a, &cfg.Workspace, cfg.Providers, exec.LookPath)
 		if rErr == nil && hookMode {
 			sessionName := os.Getenv("GC_SESSION_NAME")
