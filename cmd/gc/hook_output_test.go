@@ -145,7 +145,7 @@ func TestWriteProviderHookContextCodexPreCompactUniversalOnly(t *testing.T) {
 			t.Setenv("GC_HOOK_EVENT_NAME", tc.envEvent)
 
 			var out bytes.Buffer
-			err := writeProviderHookContextForEvent(&out, "codex", tc.eventName, "Handoff: sent auto mail gc-abc12 (restart skipped).\n")
+			err := writeProviderHookContextForEvent(&out, "codex", tc.eventName, "Auto handoff: saved mail gc-abc12; no restart requested.\n")
 			if err != nil {
 				t.Fatalf("writeProviderHookContextForEvent: %v", err)
 			}
@@ -159,7 +159,7 @@ func TestWriteProviderHookContextCodexPreCompactUniversalOnly(t *testing.T) {
 			if payload.SystemMessage == nil {
 				t.Fatalf("systemMessage missing; handoff reference not preserved:\n%s", out.String())
 			}
-			if got, want := *payload.SystemMessage, "Handoff: sent auto mail gc-abc12 (restart skipped)."; got != want {
+			if got, want := *payload.SystemMessage, "Auto handoff: saved mail gc-abc12; no restart requested."; got != want {
 				t.Fatalf("systemMessage = %q, want %q", got, want)
 			}
 			if payload.Continue != nil && !*payload.Continue {

@@ -535,7 +535,7 @@ func doHandoffAuto(msgStore, sessStore beads.Store, rec events.Recorder, session
 	observation.MailIDs = []string{b.ID}
 	observation.MessageCount = continuationInt(1)
 	observation.BodyBytes = continuationInt(len([]byte(b.Body)))
-	message := fmt.Sprintf("Handoff: sent auto mail %s (restart skipped).\n", b.ID)
+	message := fmt.Sprintf("Auto handoff: saved mail %s; no restart requested.\n", b.ID)
 	if suppressed {
 		message = fmt.Sprintf("Handoff: auto mail %s already pending.\n", b.ID)
 	}
