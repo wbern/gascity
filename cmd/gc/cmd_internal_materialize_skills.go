@@ -41,7 +41,7 @@ func newInternalCmd(stdout, stderr io.Writer) *cobra.Command {
 // resolve city config → find named agent → look up its vendor sink →
 // build desired set → materialize. Never invoked by humans directly.
 func newInternalMaterializeSkillsCmd(stdout, stderr io.Writer) *cobra.Command {
-	var agentName, workdir, sharedCatalogSnapshot, sharedCatalogSnapshotFile string
+	var agentName, workdir, provider, sharedCatalogSnapshot, sharedCatalogSnapshotFile string
 	var bestEffort bool
 	cmd := &cobra.Command{
 		Use:    "materialize-skills",
@@ -91,6 +91,18 @@ func newInternalMaterializeSkillsCmd(stdout, stderr io.Writer) *cobra.Command {
 				fmt.Fprintf(stderr, "gc internal materialize-skills: unknown agent %q\n", agentName) //nolint:errcheck // best-effort stderr
 				return errExit
 			}
+			// Bind before choosing the vendor sink: a pooled session rotated
+			// claude->codex must get codex's sink. A provider that left the
+			// pool skips rather than writing the default provider's sink.
+			agent, err = bindPreStartProvider(agent, provider)
+			if err != nil {
+				if bestEffort {
+					fmt.Fprintf(stderr, "gc internal materialize-skills: %v; skipping (best-effort)\n", err) //nolint:errcheck // best-effort stderr
+					return nil
+				}
+				fmt.Fprintf(stderr, "gc internal materialize-skills: %v\n", err) //nolint:errcheck // best-effort stderr
+				return errExit
+			}
 			// Resolve snapshot source: explicit --shared-catalog-snapshot-file
 			// → deterministic workdir-local snapshot file (keeps the
 			// pre-start command shape stable across upgrades) →
@@ -136,6 +148,7 @@ func newInternalMaterializeSkillsCmd(stdout, stderr io.Writer) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&agentName, "agent", "", "qualified agent identity (dir/name or name)")
 	cmd.Flags().StringVar(&workdir, "workdir", "", "agent working directory (skills materialize into workdir/.<vendor>/skills/)")
+	cmd.Flags().StringVar(&provider, "provider", "", "provider_pool entry the session is bound to (pooled agents only)")
 	cmd.Flags().StringVar(&sharedCatalogSnapshot, "shared-catalog-snapshot", "", "base64-encoded shared catalog snapshot from the controller")
 	cmd.Flags().StringVar(&sharedCatalogSnapshotFile, "shared-catalog-snapshot-file", "", "path to a file containing the base64-encoded shared catalog snapshot (preferred over --shared-catalog-snapshot for large catalogs to avoid argv/env limits)")
 	cmd.Flags().BoolVar(&bestEffort, "best-effort", false, "warn and exit 0 instead of failing when city path, city config, or agent identity can't be resolved; used by pre_start so session startup is non-fatal when city state is transiently unavailable (dirty import cache, missing city.toml) or the session identity can't be matched to a config template")

@@ -170,7 +170,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "ProviderPool lists an ordered set of provider presets to rotate across on\nfresh session starts and handoff recycles (--recycle). Running and resumed\nsessions stay pinned to their active provider so transcripts never cross\nengines; when .gc/quota/state.json marks an engine demoted, matching\nproviders are skipped until healthy again."
+          "description": "ProviderPool lists an ordered set of provider presets to rotate across on\nfresh session starts and handoff recycles (--recycle). Running and resumed\nsessions stay pinned to their active provider so transcripts never cross\nengines; when .gc/quota/state.json marks an engine demoted, matching\nproviders are skipped until healthy again. A new session, including\nevery new seat of a pool agent, starts on the first healthy entry;\nrotation happens only when a session recycles, so short-lived pool\nworkers do not round-robin across the list."
         },
         "output_firewall_byte_budget": {
           "type": "integer",

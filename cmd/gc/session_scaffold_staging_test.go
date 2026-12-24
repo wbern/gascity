@@ -79,7 +79,7 @@ func TestPrepareStartCandidateStagesScaffoldInResolvedTaskWorkDirWhenCWDIsShared
 				ProviderName:        "codex",
 				ProviderOverlayName: "codex",
 				PackOverlayDirs:     []string{packOverlay},
-				PreStart:            appendMaterializeSkillsPreStart(nil, "gascity/builder", leakedWorkDir),
+				PreStart:            appendMaterializeSkillsPreStart(nil, "gascity/builder", leakedWorkDir, ""),
 			},
 		},
 		order: 0,
@@ -177,13 +177,13 @@ func TestRetargetPreStartWorkDirPreservesShellQuoting(t *testing.T) {
 		{
 			label: "materialize-skills",
 			preStart: func(workDir string) []string {
-				return appendMaterializeSkillsPreStart(nil, agentName, workDir)
+				return appendMaterializeSkillsPreStart(nil, agentName, workDir, "")
 			},
 		},
 		{
 			label: "project-mcp",
 			preStart: func(workDir string) []string {
-				return appendProjectMCPPreStart(nil, agentName, identity, workDir)
+				return appendProjectMCPPreStart(nil, agentName, identity, workDir, "")
 			},
 		},
 	}
@@ -248,7 +248,7 @@ func TestRetargetPreStartWorkDirPreservesUserAuthoredLiterals(t *testing.T) {
 	userCmd := "worktree-setup.sh " + oldWorkDir + " \"$GC_DIR\" gc-worker --sync"
 
 	preStart := []string{userCmd}
-	preStart = appendMaterializeSkillsPreStart(preStart, "gascity/builder", oldWorkDir)
+	preStart = appendMaterializeSkillsPreStart(preStart, "gascity/builder", oldWorkDir, "")
 
 	retargeted := retargetPreStartWorkDir(preStart, oldWorkDir, newWorkDir)
 	if len(retargeted) != 2 {
@@ -263,7 +263,7 @@ func TestRetargetPreStartWorkDirPreservesUserAuthoredLiterals(t *testing.T) {
 	// strings.Contains(retargeted[1], oldWorkDir) check would pass
 	// spuriously even on a correctly-retargeted value. Compare against
 	// what a fresh generation against newWorkDir produces instead.
-	want := appendMaterializeSkillsPreStart(nil, "gascity/builder", newWorkDir)[0]
+	want := appendMaterializeSkillsPreStart(nil, "gascity/builder", newWorkDir, "")[0]
 	if retargeted[1] != want {
 		t.Errorf("generated materialize-skills entry not retargeted:\n got:  %s\n want: %s", retargeted[1], want)
 	}

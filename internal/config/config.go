@@ -4093,7 +4093,10 @@ type Agent struct {
 	// fresh session starts and handoff recycles (--recycle). Running and resumed
 	// sessions stay pinned to their active provider so transcripts never cross
 	// engines; when .gc/quota/state.json marks an engine demoted, matching
-	// providers are skipped until healthy again.
+	// providers are skipped until healthy again. A new session, including
+	// every new seat of a pool agent, starts on the first healthy entry;
+	// rotation happens only when a session recycles, so short-lived pool
+	// workers do not round-robin across the list.
 	ProviderPool []string `toml:"provider_pool,omitempty"`
 	// OutputFirewallByteBudget overrides this agent's managed-output byte budget.
 	// The controller resolves it and clamps it to output_firewall.max_byte_budget.
