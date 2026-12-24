@@ -14,6 +14,8 @@ const record = z.object({
   cancelledAt: z.number().int().nonnegative().optional(),
   // The reply_words the send asked for (gcw-ijh0a): it sizes the voice budget of the handle's final reply.
   replyWords: z.number().int().min(5).max(500).optional(),
+  // When a wait on this handle first saw the session running after the send: a later call that finds it gone knows it stopped (gcw-1m4jg).
+  sawRunningAt: z.number().int().nonnegative().optional(),
 }).strict();
 const snapshot = z.object({ version: z.literal(1), handles: z.array(record).max(500) }).strict();
 type Entry = z.infer<typeof record>;
@@ -105,7 +107,7 @@ export class SendMarkers {
   resolve(client: string, handle: string) {
     this.prune();
     const entry = this.handles.get(handle);
-    return entry?.client === client ? { session: entry.session, since: entry.since, firstReplyId: entry.firstReplyId, cancelledAt: entry.cancelledAt, replyWords: entry.replyWords } : undefined;
+    return entry?.client === client ? { session: entry.session, since: entry.since, firstReplyId: entry.firstReplyId, cancelledAt: entry.cancelledAt, replyWords: entry.replyWords, sawRunning: entry.sawRunningAt !== undefined } : undefined;
   }
   /** The open (unexpired, not cancelled) handles of these clients, newest send first, at most `limit`. A read: nothing is pinned or renewed. */
   openFor(clients: readonly string[], limit: number): OpenHandle[] {
@@ -116,6 +118,15 @@ export class SendMarkers {
       .sort((a, b) => b.since - a.since)
       .slice(0, Math.max(0, limit))
       .map((e) => ({ handle: e.handle, client: e.client, session: e.session, since: e.since }));
+  }
+  /** Records that a wait on this handle saw the session running after the send; the first sighting stays. False when the handle is not this client's. */
+  noteRunning(client: string, handle: string): boolean {
+    this.prune();
+    const entry = this.handles.get(handle);
+    if (!entry || entry.client !== client) return false;
+    if (entry.sawRunningAt !== undefined) return true;
+    const next = new Map(this.handles); next.set(handle, record.parse({ ...entry, sawRunningAt: this.now() }));
+    this.save(next); return true;
   }
   pinFirstReply(client: string, handle: string, id: string): string | undefined {
     this.prune();

@@ -181,7 +181,9 @@ async function sendObservation(d: Deps, who: WriteCtx | undefined, hit: SessionR
   let read: { turns: Turn[]; source: any };
   try { read = await transcriptWithSource(d, hit.id, 3000); } catch { return undefined; }   // no readable conversation: nothing to observe
   const error = trailingError(read.turns, since);
-  if (error) return { text: `It is reporting an error: ${error.category}: ${error.message}`, observation: { kind: "agent_reported_error", category: error.category, code: error.code, message: error.message, at: error.at } };
+  // Only an error that has settled, by the window wait_for_reply uses: a provider retry may still answer the message, and a persistent error is reported once the window has passed.
+  const settled = error && (d.clock ?? realClock).now() >= errorSettledAt(error, turnState(full, hit) === "running");
+  if (error && settled) return { text: `It is reporting an error: ${error.category}: ${error.message}`, observation: { kind: "agent_reported_error", category: error.category, code: error.code, message: error.message, at: error.at } };
   if (deliveredButNotLogged({ detail: full, lastEntryAt: read.source?.transcript_last_entry_at, inTurn: state === "working", sinceMs: since, nowMs: (d.clock ?? realClock).now() })) {
     return { text: "It has not logged your message.", observation: { kind: "no_transcript_after_send" } };
   }
@@ -343,7 +345,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       let seen = "", at: string | undefined, polls = 0, fetches = 0, lastSig = "", lastFetchAt = -Infinity, dirty = false, cursorMissing = false, candidateMissing = false;
       let interim = undefined as { text: string; at?: string } | undefined, turn = "unknown" as TurnState, seenTurn = "unknown" as TurnState;
       // What the log shows about a failure (gcw-d2qci). A failure is reported only on a transcript read made after it could be judged, so a newer entry is never missed.
-      let errorSeen: ErrorObservation | undefined, lastEntryAt: string | undefined, confirmNeeded = false, fetchedNow = false, sawRunning = false, wakingState: string | undefined;
+      let errorSeen: ErrorObservation | undefined, lastEntryAt: string | undefined, confirmNeeded = false, fetchedNow = false, sawRunning = tracked?.sawRunning === true, wakingState: string | undefined;
       // The session record is small; a transcript segment can be hundreds of KB. So poll the record to notice change and read the transcript only when
       // something changed, at least every 7.5 s, and never more than 3 times per call.
       const readTranscript = waitTranscript(d.gc, hit.id, since, (page) => { lastEntryAt = typeof page?.transcript_last_entry_at === "string" ? page.transcript_last_entry_at : undefined; });
@@ -398,8 +400,11 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
         try { detail = await d.gc.get(`/session/${encodeURIComponent(hit.id)}`, {}, readBudget(3000), undefined, cancellation?.signal); } catch { /* the transcript read below still tells */ }
         const stoppedAfterRead = trackingStatus(); if (stoppedAfterRead) return stoppedAfterRead;
         if (clock.now() >= deadline) break;
-        // Process facts come from THIS poll's record, never the lookup-time list row. A session seen running that is now gone has stopped; one that was never seen running may be waking.
-        if (detail?.running === true && !processDown(detail)) sawRunning = true;
+        // Process facts come from THIS poll's record, never the lookup-time list row (running seen on any earlier call of this handle counts). A session seen running that is now gone has stopped; one that was never seen running may be waking.
+        if (detail?.running === true && !processDown(detail)) {
+          if (!sawRunning && tracked) d.markers?.noteRunning(client, a.handle!);   // the handle carries it to the next call: a crash between calls is still a crash
+          sawRunning = true;
+        }
         const programState = detail?.program_status?.state;
         const blocker = programState === "blocked" || programState === "error" ? {
           state: programState === "blocked" ? "waiting for input" : "reporting an error", source: "program_status",

@@ -9,6 +9,8 @@ export const ERROR_SETTLE_RUNNING_S = 60;
 /** A delivered message whose log has not moved for this long is reported as not logged. */
 export const NO_LOG_S = 60;
 const MAX_ERROR_MESSAGE = 300;
+/** Said when an error carries neither a message nor turn text. */
+const NO_ERROR_MESSAGE = "the provider reported an error";
 
 /** The reasons a wait stops at once because the agent will not answer. */
 export const FAILURE_REASONS = ["agent_reported_error", "agent_not_running", "no_transcript_after_send"] as const;
@@ -26,7 +28,8 @@ export function trailingError(turns: readonly FailureTurn[], sinceMs: number): E
   const last = after.at(-1);
   if (last?.system_event?.kind !== "error") return undefined;
   const e = last.system_event;
-  return { category: clean(String(e.category ?? "")) || "error", code: clean(String(e.code ?? "")), message: clip(clean(String(e.message ?? last.text ?? "")), MAX_ERROR_MESSAGE), at: String(last.timestamp), atMs: Date.parse(String(last.timestamp)) };
+  const message = clean(String(e.message ?? "")) || clean(String(last.text ?? "")) || NO_ERROR_MESSAGE;   // blank, not only missing: ?? would keep an empty message
+  return { category: clean(String(e.category ?? "")) || "error", code: clean(String(e.code ?? "")), message: clip(message, MAX_ERROR_MESSAGE), at: String(last.timestamp), atMs: Date.parse(String(last.timestamp)) };
 }
 
 /** When the error becomes reportable, in epoch ms; later while the turn is still running. */

@@ -4,6 +4,7 @@ import { GcClient } from "../src/gc-client.js";
 import { SendMarkers } from "../src/reply-state.js";
 import { buildVoiceTools } from "../src/voice.js";
 import { outcomeOf } from "../src/tasks.js";
+import { trailingError } from "../src/agent-failure.js";
 
 const T0 = 1_800_000_000_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -16,6 +17,8 @@ interface Script {
   turns: (t: number) => Record<string, unknown>[];
   detail?: (t: number) => Record<string, unknown>;
   lastEntryAt?: (t: number) => string | undefined;
+  /** From this fake time on, every session-record read also moves the clock by 500 ms, so a loop that stops sleeping still reaches its deadline. */
+  tickFrom?: number;
 }
 
 /** One session, scripted by the fake clock. The default detail is a live, idle agent. */
@@ -30,7 +33,10 @@ function fixture(s: Script) {
       return new Response(JSON.stringify({ format: "conversation", turns: s.turns(clock.t), ...(last ? { transcript_last_entry_at: last } : {}) }));
     }
     if (p.endsWith("/pending")) return new Response("{}", { status: 404 });
-    if (/\/session\/s1$/.test(p)) return new Response(JSON.stringify({ id: "s1", ...idle, ...(s.detail?.(clock.t) ?? {}) }));
+    if (/\/session\/s1$/.test(p)) {
+      if (s.tickFrom !== undefined && clock.t >= s.tickFrom) clock.t += 500;
+      return new Response(JSON.stringify({ id: "s1", ...idle, ...(s.detail?.(clock.t) ?? {}) }));
+    }
     return new Response("{}");
   }) as unknown as typeof fetch });
   const markers = new SendMarkers({ now: () => clock.t });
@@ -296,9 +302,9 @@ describe("(d) a slow normal reply and a stale transcript", () => {
 });
 
 describe("session_state shows the same observations without changing the state", () => {
-  it("reports a post-send error", async () => {
+  it("reports a post-send error once it has settled", async () => {
     const f = fixture({ turns: () => [OLD, USAGE] });
-    f.clock.t = T0 + 3_000;
+    f.clock.t = T0 + 20_000;
     const r = await f.tool("session_state").handler({ session: "s1" });
     expect(r.text).toMatch(/reporting an error: usage_limit/);
     expect(r.structured).toMatchObject({ state: "idle", observation: { kind: "agent_reported_error", category: "usage_limit" } });
@@ -317,5 +323,106 @@ describe("session_state shows the same observations without changing the state",
     f.clock.t = T0 + 90_000;
     const r = await f.tool("session_state").handler({ session: "s1" });
     expect(r.structured.observation).toBeUndefined();
+  });
+});
+
+describe("session_state reports an error only once it has settled (the wait_for_reply window)", () => {
+  const retry = errorTurn(T0 + 1_000, "provider_error", "503 no capacity available (attempt 1/2)", "503");
+  it("says nothing about an error logged moments ago, which a provider retry may still answer", async () => {
+    const f = fixture({ turns: () => [OLD, retry] });
+    f.clock.t = T0 + 3_000;
+    const r = await f.tool("session_state").handler({ session: "s1" });
+    expect(r.text).not.toMatch(/error/);
+    expect(r.structured.observation).toBeUndefined();
+  });
+  it("reports the same error after 15 s, so a persistent error is not hidden", async () => {
+    const f = fixture({ turns: () => [OLD, retry] });
+    f.clock.t = T0 + 16_000;
+    const r = await f.tool("session_state").handler({ session: "s1" });
+    expect(r.text).toMatch(/reporting an error: provider_error/);
+    expect(r.structured.observation).toMatchObject({ kind: "agent_reported_error", category: "provider_error", code: "503" });
+  });
+  it("waits 60 s while the agent's turn still shows as running", async () => {
+    const f = fixture({ turns: () => [OLD, retry], detail: () => ({ activity: "working", turn: { state: "running" } }) });
+    f.clock.t = T0 + 30_000;
+    expect((await f.tool("session_state").handler({ session: "s1" })).structured.observation).toBeUndefined();
+    f.clock.t = T0 + 62_000;
+    expect((await f.tool("session_state").handler({ session: "s1" })).structured.observation).toMatchObject({ kind: "agent_reported_error" });
+  });
+});
+
+describe("an error with a blank message", () => {
+  const blank = (message: string | undefined, text: string) => [{ role: "system", text, timestamp: iso(T0 + 1_000), system_event: { kind: "error", category: "provider_error", code: "", ...(message === undefined ? {} : { message }) } }];
+  it("falls back to the turn text when the message is empty or only spaces", () => {
+    expect(trailingError(blank("", "quota exhausted"), T0)?.message).toBe("quota exhausted");
+    expect(trailingError(blank("   ", "quota exhausted"), T0)?.message).toBe("quota exhausted");
+    expect(trailingError(blank(undefined, "quota exhausted"), T0)?.message).toBe("quota exhausted");
+  });
+  it("says that the provider reported an error when message and turn text are both blank", () => {
+    expect(trailingError(blank("", "  "), T0)?.message).toBe("the provider reported an error");
+  });
+  it("keeps a message that is there", () => {
+    expect(trailingError(blank("503 no capacity", "other"), T0)?.message).toBe("503 no capacity");
+  });
+  it("reaches the spoken report", async () => {
+    const f = fixture({ turns: () => [OLD, ...blank("", "Provider said: out of credit")] });
+    f.clock.t = T0 + 30_000;
+    const r = await f.tool().handler({ handle: f.handle, max_seconds: 1 });
+    expect(r.structured.agent_observation).toMatchObject({ message: "Provider said: out of credit" });
+    expect(r.text).toMatch(/Provider said: out of credit/);
+  });
+});
+
+describe("the confirming read after the transcript fetch cap is spent", () => {
+  it("a reply that landed just before the session slept is still delivered after three fetches", async () => {
+    const f = fixture({
+      turns: (t) => [OLD, ...(t >= T0 + 4_400 ? [asst(T0 + 4_400, "Done, going to sleep.")] : [])],
+      detail: (t) => (t >= T0 + 4_400 ? { state: "asleep", running: false, last_active: iso(t), last_nudge_delivered_at: iso(T0 + 500) } : { last_active: iso(t) }),   // last_active moves every poll: each poll reads the transcript until the cap
+      tickFrom: T0 + 4_400,
+    });
+    const r = await f.tool().handler({ handle: f.handle, max_seconds: 20 });
+    expect(r.structured).toMatchObject({ reply_available: true, page: "Done, going to sleep.", fetches: 4 });
+    expect(r.structured.reason).toBeUndefined();
+  });
+});
+
+describe("a crash seen in one call is known to the next (carried by the send handle)", () => {
+  const running = { running: true, state: "active", activity: "working", turn: { state: "running" } };
+  it("reports agent_not_running when the process was seen running before and is gone now", async () => {
+    const f = fixture({ turns: () => [OLD], detail: (t) => (t < T0 + 20_000 ? running : { running: false, state: "asleep" }) });
+    const first = await f.tool().handler({ handle: f.handle, max_seconds: 5 });
+    expect(first.structured.reason).toBeUndefined();   // still running: nothing to report yet
+    expect(first.structured.continue_wait).toBeDefined();
+    f.clock.t = T0 + 30_000;                         // the process died between the calls
+    const second = await f.tool().handler({ handle: f.handle, max_seconds: 5 });
+    expect(second.structured).toMatchObject({ reason: "agent_not_running", wait_stopped: true, reply_available: false });
+    expect(second.structured.continue_wait).toBeDefined();   // an asleep session may still wake
+  });
+  it("carries it through a marker file, so a restart of the server keeps it", async () => {
+    const file = `${(await import("node:os")).tmpdir()}/gcmcp-sawrunning-${process.pid}-${Date.now()}.json`;
+    try {
+      const clock = { t: T0 };
+      const a = new SendMarkers({ file, now: () => clock.t });
+      const handle = a.create("client-a", "s1", T0);
+      expect(a.resolve("client-a", handle)?.sawRunning).toBe(false);
+      a.noteRunning("client-a", handle);
+      expect(new SendMarkers({ file, now: () => clock.t }).resolve("client-a", handle)?.sawRunning).toBe(true);
+    } finally { (await import("node:fs")).rmSync(file, { force: true }); }
+  });
+  it("never invents a crash: a process never seen running is not reported down across calls", async () => {
+    const f = fixture({ turns: () => [OLD], detail: () => ({ running: false, state: "asleep" }) });
+    const first = await f.tool().handler({ handle: f.handle, max_seconds: 3 });
+    f.clock.t += 20_000;
+    const second = await f.tool().handler({ handle: f.handle, max_seconds: 3 });
+    expect(first.structured.reason).toBeUndefined();
+    expect(second.structured.reason).toBeUndefined();
+    expect(second.structured.continue_wait).toBeDefined();
+  });
+  it("still delivers a reply that landed before the process went away", async () => {
+    const f = fixture({ turns: (t) => [OLD, ...(t >= T0 + 25_000 ? [asst(T0 + 25_000, "Finished, then exited.")] : [])], detail: (t) => (t < T0 + 20_000 ? running : { running: false, state: "asleep" }) });
+    await f.tool().handler({ handle: f.handle, max_seconds: 5 });
+    f.clock.t = T0 + 30_000;
+    const second = await f.tool().handler({ handle: f.handle, max_seconds: 5 });
+    expect(second.structured).toMatchObject({ reply_available: true, page: "Finished, then exited." });
   });
 });
