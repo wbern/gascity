@@ -1963,6 +1963,7 @@ go_test(
         "order_list_filter_disclosure_test.go",
         "order_outcome_test.go",
         "order_override_env_propagation_test.go",
+        "order_retention_bounded_test.go",
         "order_scan_contract_test.go",
         "order_store_bdshim_path_test.go",
         "order_store_bdshim_test.go",

@@ -3884,61 +3884,43 @@ func sweepClosedOrderTrackingRetention(store beads.Store, now time.Time, policy 
 	if policy.retainLast < minClosedOrderTrackingRetained {
 		policy.retainLast = minClosedOrderTrackingRetained
 	}
+	cutoff := now.Add(-policy.deleteAfterClose)
 	// A scope leg of the retention sweep reads pre-cutover tracking relics;
 	// see sweepStaleOrderTrackingWithOptionsLimitMode.
 	var runs []orders.OrderRun
 	err := beads.RelicRead(func() error {
 		var listErr error
-		runs, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetention()
+		runs, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetentionBounded(cutoff, policy.retainLast)
 		return listErr
 	})
 	if err != nil {
 		return 0, fmt.Errorf("listing closed order-tracking beads: %w", err)
 	}
 
-	byOrder := bucketClosedRetentionRuns(runs, onlyOrders)
-
-	cutoff := now.Add(-policy.deleteAfterClose)
 	deleted := 0
 	var retained []string
 	var deleteErr error
-	for _, runs := range byOrder {
-		sort.Slice(runs, func(i, j int) bool {
-			left := orderTrackingClosedReferenceTime(runs[i])
-			right := orderTrackingClosedReferenceTime(runs[j])
-			if left.Equal(right) {
-				return runs[i].ID > runs[j].ID
+	for _, run := range closedRetentionDeletable(runs, onlyOrders, policy.retainLast, cutoff) {
+		// deleteWorkflowBead is the graph-aware delete (dep unwind) the
+		// retention prune uses; it stays raw graph residual. A closed
+		// tracking root can still own OPEN steps — the delete refuses
+		// those rather than stranding them (ga-ejwo1q).
+		if err := deleteWorkflowBead(store, run.ID); err != nil {
+			if errors.Is(err, errWorkflowDeleteLiveDescendants) {
+				retained = append(retained, run.ID)
+				continue
 			}
-			return left.After(right)
-		})
-		if len(runs) <= policy.retainLast {
+			if errors.Is(err, beads.ErrNotFound) {
+				// Another deleter (wisp GC, an overlapping sweep) removed
+				// the bead between the list and this delete. The prune's
+				// goal is already met, so this is neither an error nor a
+				// deletion this sweep performed.
+				continue
+			}
+			deleteErr = errors.Join(deleteErr, fmt.Errorf("deleting closed order-tracking bead %q: %w", run.ID, err))
 			continue
 		}
-		for _, run := range runs[policy.retainLast:] {
-			if !orderTrackingClosedReferenceTime(run).Before(cutoff) {
-				continue
-			}
-			// deleteWorkflowBead is the graph-aware delete (dep unwind) the
-			// retention prune uses; it stays raw graph residual. A closed
-			// tracking root can still own OPEN steps — the delete refuses
-			// those rather than stranding them (ga-ejwo1q).
-			if err := deleteWorkflowBead(store, run.ID); err != nil {
-				if errors.Is(err, errWorkflowDeleteLiveDescendants) {
-					retained = append(retained, run.ID)
-					continue
-				}
-				if errors.Is(err, beads.ErrNotFound) {
-					// Another deleter (wisp GC, an overlapping sweep) removed
-					// the bead between the list and this delete. The prune's
-					// goal is already met, so this is neither an error nor a
-					// deletion this sweep performed.
-					continue
-				}
-				deleteErr = errors.Join(deleteErr, fmt.Errorf("deleting closed order-tracking bead %q: %w", run.ID, err))
-				continue
-			}
-			deleted++
-		}
+		deleted++
 	}
 	logRetainedForLiveDescendants(retained)
 	return deleted, deleteErr
@@ -3972,64 +3954,43 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 	if policy.retainLast < minClosedOrderTrackingRetained {
 		policy.retainLast = minClosedOrderTrackingRetained
 	}
+	cutoff := now.Add(-policy.deleteAfterClose)
 	// A scope leg of the retention sweep reads pre-cutover tracking relics;
 	// see sweepStaleOrderTrackingWithOptionsLimitMode.
 	var runs []orders.OrderRun
 	err = beads.RelicRead(func() error {
 		var listErr error
-		runs, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetention()
+		runs, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetentionBounded(cutoff, policy.retainLast)
 		return listErr
 	})
 	if err != nil {
 		return 0, false, fmt.Errorf("listing closed order-tracking beads: %w", err)
 	}
 
-	byOrder := bucketClosedRetentionRuns(runs, onlyOrders)
-
-	cutoff := now.Add(-policy.deleteAfterClose)
 	var retained []string
 	var deleteErr error
-	for _, runs := range byOrder {
-		if deleted >= limit || timedOut {
+	for _, run := range closedRetentionDeletable(runs, onlyOrders, policy.retainLast, cutoff) {
+		if deleted >= limit {
 			break
 		}
-		sort.Slice(runs, func(i, j int) bool {
-			left := orderTrackingClosedReferenceTime(runs[i])
-			right := orderTrackingClosedReferenceTime(runs[j])
-			if left.Equal(right) {
-				return runs[i].ID > runs[j].ID
+		if expired != nil && expired() {
+			timedOut = true
+			break
+		}
+		if err := deleteWorkflowBead(store, run.ID); err != nil {
+			if errors.Is(err, errWorkflowDeleteLiveDescendants) {
+				retained = append(retained, run.ID)
+				continue
 			}
-			return left.After(right)
-		})
-		if len(runs) <= policy.retainLast {
+			if errors.Is(err, beads.ErrNotFound) {
+				// Already removed by a concurrent deleter; see
+				// sweepClosedOrderTrackingRetention.
+				continue
+			}
+			deleteErr = errors.Join(deleteErr, fmt.Errorf("deleting closed order-tracking bead %q: %w", run.ID, err))
 			continue
 		}
-		for _, run := range runs[policy.retainLast:] {
-			if deleted >= limit {
-				break
-			}
-			if !orderTrackingClosedReferenceTime(run).Before(cutoff) {
-				continue
-			}
-			if expired != nil && expired() {
-				timedOut = true
-				break
-			}
-			if err := deleteWorkflowBead(store, run.ID); err != nil {
-				if errors.Is(err, errWorkflowDeleteLiveDescendants) {
-					retained = append(retained, run.ID)
-					continue
-				}
-				if errors.Is(err, beads.ErrNotFound) {
-					// Already removed by a concurrent deleter; see
-					// sweepClosedOrderTrackingRetention.
-					continue
-				}
-				deleteErr = errors.Join(deleteErr, fmt.Errorf("deleting closed order-tracking bead %q: %w", run.ID, err))
-				continue
-			}
-			deleted++
-		}
+		deleted++
 	}
 	logRetainedForLiveDescendants(retained)
 	return deleted, timedOut, deleteErr
@@ -4039,11 +4000,9 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 // order-tracking beads across stores that would be deleted by
 // sweepClosedOrderTrackingRetentionAcrossStores. It performs no deletions.
 //
-// It reads via orders.Store.ClosedRunsForRetention and buckets via
-// bucketClosedRetentionRuns — the exact read and bucketing the sweep itself
-// uses — so this preview count cannot drift from what the sweep would delete.
-// The remaining logic (recent-history floor, then the deleteAfterClose cutoff on
-// the closed reference time) mirrors the sweep's, counting instead of deleting.
+// It reads via orders.Store.ClosedRunsForRetentionBounded and decides via
+// closedRetentionDeletable — the exact read and decision the sweeps themselves
+// use — so this preview count cannot drift from what the sweep would delete.
 func countClosedOrderTrackingRetentionEligible(stores []beads.Store, now time.Time, policy orderTrackingRetentionPolicy, onlyOrders map[string]struct{}) (int, error) {
 	if policy.deleteAfterClose <= 0 {
 		return 0, nil
@@ -4063,33 +4022,54 @@ func countClosedOrderTrackingRetentionEligible(stores []beads.Store, now time.Ti
 		var runs []orders.OrderRun
 		err := beads.RelicRead(func() error {
 			var listErr error
-			runs, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetention()
+			runs, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetentionBounded(cutoff, policy.retainLast)
 			return listErr
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("listing closed order-tracking %s: %w", orderTrackingSweepStoreLabel(store, i), err))
 			continue
 		}
-		for _, group := range bucketClosedRetentionRuns(runs, onlyOrders) {
-			sort.Slice(group, func(a, b int) bool {
-				l := orderTrackingClosedReferenceTime(group[a])
-				r := orderTrackingClosedReferenceTime(group[b])
-				if l.Equal(r) {
-					return group[a].ID > group[b].ID
-				}
-				return l.After(r)
-			})
-			if len(group) <= policy.retainLast {
-				continue
-			}
-			for _, run := range group[policy.retainLast:] {
-				if orderTrackingClosedReferenceTime(run).Before(cutoff) {
-					total++
-				}
-			}
-		}
+		total += len(closedRetentionDeletable(runs, onlyOrders, policy.retainLast, cutoff))
 	}
 	return total, errors.Join(errs...)
+}
+
+// closedRetentionDeletable is the single decision of the closed order-tracking
+// retention prune: per order (bucketed by bucketClosedRetentionRuns), order the
+// closed runs newest-first by closed reference time, keep the newest retainLast,
+// and return the older runs whose reference time is before cutoff. It is a pure
+// function of its inputs so the unbounded sweep, the bounded sweep and the
+// pre-delete count cannot drift apart. Orders are visited in name order so the
+// result is deterministic.
+func closedRetentionDeletable(runs []orders.OrderRun, onlyOrders map[string]struct{}, retainLast int, cutoff time.Time) []orders.OrderRun {
+	byOrder := bucketClosedRetentionRuns(runs, onlyOrders)
+	names := make([]string, 0, len(byOrder))
+	for name := range byOrder {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []orders.OrderRun
+	for _, name := range names {
+		group := byOrder[name]
+		sort.Slice(group, func(i, j int) bool {
+			left := orderTrackingClosedReferenceTime(group[i])
+			right := orderTrackingClosedReferenceTime(group[j])
+			if left.Equal(right) {
+				return group[i].ID > group[j].ID
+			}
+			return left.After(right)
+		})
+		if len(group) <= retainLast {
+			continue
+		}
+		for _, run := range group[retainLast:] {
+			if !orderTrackingClosedReferenceTime(run).Before(cutoff) {
+				continue
+			}
+			out = append(out, run)
+		}
+	}
+	return out
 }
 
 func orderTrackingRetentionBucket(run orders.OrderRun, onlyOrders map[string]struct{}) (string, bool) {
