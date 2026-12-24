@@ -6,7 +6,8 @@ import { DOMAIN_SCHEMAS, MAIL_NOTIFY_ARGS, type DomainOp } from "./domain.js";
 import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, toGoDuration, untrusted, type ToolResult } from "./text.js";
-import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
+import { listPages } from "./sessions.js";
+import { target } from "./target.js";
 import { buildVoiceTools, MAX_WAIT_S, realClock, SEND_WAIT_MAX_S, waitForReply } from "./voice.js";
 import { MAX_TEMPLATE, MAX_TITLE, SPAWN_AGENTS_TIMEOUT_MS } from "./spawn.js";
 import { withAnythingBack } from "./anything-back.js";
@@ -142,15 +143,9 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       annotations: RO,
       handler: guard(async (a) => {
         const tail = a.tail ?? 3;
-        const res = await resolveSession(gc, a.session, d.defaultSession);
-        if (res.kind === "incomplete") return { text: "The session list is incomplete, so I cannot safely choose an agent.", structured: { found: false, reason: "incomplete_sessions" } };
-        if (res.kind === "nodefault") return { text: "Which session? No default session is set.", structured: { found: false, reason: "no_session" } };
-        if (res.kind === "bad") return { text: "That is not a valid session name.", structured: { found: false, reason: "bad_name" } };
-        if (res.kind === "none") return { text: `No session matches "${untrusted(res.query, 40)}".`, structured: { found: false } };
-        if (res.kind === "many") return { text: disambiguation(res.hits), structured: { found: false, ambiguous: true, candidates: res.hits.slice(0, 6).map((h) => labelOf(h)) } };
-        const hit = res.hit;
-        const v = readVerdict(d, who, hit);
-        if (!v.ok) return { text: v.text, structured: v.structured };
+        const found = await target(d, who, a.session);
+        if ("say" in found) return found.say;
+        const hit = found.hit;
         // The API's `tail` counts compaction SEGMENTS, not messages: ask for the last segment only and take the last N messages here.
         const t: any = await gc.get(`/session/${encodeURIComponent(hit.id)}/transcript`, { format: "conversation", tail: 1 }, undefined, TRANSCRIPT_MAX_BYTES);
         const spoken = ((t.turns ?? []) as any[]).filter((x) => !/^\s*\[[A-Za-z_ -]{1,24}\]\s*$/.test(String(x.text ?? "")) && String(x.text ?? "").trim() !== "");
