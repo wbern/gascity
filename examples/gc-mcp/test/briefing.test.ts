@@ -276,7 +276,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(err.text).not.toMatch(/is active|is idle|failed/);
     const unk = await city({ ...FIXTURE, sessions: FIXTURE.sessions!.map((s) => s.id === "gc2-wisp-s1" ? { ...s, active_bead: null } : s), detail: { "gc2-wisp-s1": { activity: null, turn: null, program_status: null, active_bead: null } } }).tool("what_is_working_on").handler({ session: "steve" });
     expect(unk.structured).toMatchObject({ state: "unknown" });
-    expect(unk.text).toBe("I can't see whether crm steve is active. The session shows no active task.");
+    expect(unk.text).toBe("I can't see whether crm steve is active. The session shows no active task. Same as: gc session peek steve");
   });
   it("resolves a spoken name or the default session and answers in 1-2 sentences with the bead TITLE", async () => {
     const c = city(FIXTURE);
@@ -284,7 +284,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(r.text).toMatch(/^crm steve is busy\. Its session shows Fix the login redirect in progress, but I can't confirm that's what it's working on\./);
     expect(r.text).not.toMatch(ID_LIKE);
     expect(r.text.length).toBeLessThanOrEqual(280);
-    expect(sentences(r.text).length).toBeLessThanOrEqual(2);
+    expect(sentences(r.text.replace(/ Same as: .*$/, "")).length).toBeLessThanOrEqual(2);
     expect(r.structured).toMatchObject({ found: true, state: "working" });
     const idle = await c.tool("what_is_working_on").handler({});                  // default session: claude-william, idle
     expect(idle.text).toMatch(/^claude william is idle/);
@@ -296,7 +296,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
   ])("separates assignment from %s activity", async (activity, expected) => {
     const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity, turn: null, program_status: null } } });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(got.text).toBe(expected);
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe(expected);
     expect(got.structured.working_on).toBe("Fix the login redirect");
   });
   it.each([
@@ -308,7 +308,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     );
     const c = city({ ...FIXTURE, sessions, detail: { "gc2-wisp-s1": { activity, active_bead: null } } });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(got.text).toBe(expected);
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe(expected);
     expect(got.structured.working_on).toBeUndefined();
   });
   it.each([
@@ -319,7 +319,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
   ])("reports the status from %j separately from the assignment", async (detail, status) => {
     const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": detail } });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(got.text).toBe(`${status} Its session shows Fix the login redirect in progress.`);
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe(`${status} Its session shows Fix the login redirect in progress.`);
     expect(got.structured.working_on).toBe("Fix the login redirect");
   });
   it("ignores a stale list assignment when the detail response omits it", async () => {
@@ -330,7 +330,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
       seen,
     });
     const got = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(got.text).toBe("crm steve is idle with no active task shown.");
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe("crm steve is idle with no active task shown.");
     expect(got.structured.working_on).toBeUndefined();
     expect(seen.map(({ path }) => path)).not.toContain("/bead/gcw-a111");
   });
@@ -345,7 +345,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
   it("does not claim there is no assignment when the detail request fails and the list has none", async () => {
     const c = city({ ...FIXTURE, fail: ["detail"] });
     const got = await c.tool("what_is_working_on").handler({});
-    expect(got.text).toBe("claude william is idle. I couldn't confirm its current task.");
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe("claude william is idle. I couldn't confirm its current task.");
     expect(got.structured).toMatchObject({ assignment_known: false });
     expect(got.structured.working_on).toBeUndefined();
     expect(got.structured.last_seen_working_on).toBeUndefined();

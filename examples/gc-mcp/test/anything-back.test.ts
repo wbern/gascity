@@ -109,7 +109,7 @@ describe("anything back: several agents at once", () => {
     expect(r).toMatchObject({ aggregate: true, news: false, waited_ms: 10_000 });
     expect(agentOf(r, "builder").status).toBe("working");
     expect(r.continue_wait).toEqual({ tool: "wait_for_reply", arguments: { cursor: r.next_cursor, max_seconds: 10 } });
-    expect(res.text).toBe("Builder is still working.");
+    expect(res.text).toBe("Builder is still working. Same as: gc session logs <session> --follow");
     expect(w.transcripts).toEqual({});
   });
 
