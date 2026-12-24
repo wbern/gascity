@@ -416,7 +416,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
         const stoppedAfterRead = trackingStatus(); if (stoppedAfterRead) return stoppedAfterRead;
         if (clock.now() >= deadline) break;
         // Process facts come from THIS poll's record, never the lookup-time list row. A session seen running that is now gone has stopped; one that was never seen running may be waking.
-        if (detail && detail.running === true && !processDown(detail)) sawRunning = true;
+        if (detail?.running === true && !processDown(detail)) sawRunning = true;
         const programState = detail?.program_status?.state;
         const blocker = programState === "blocked" || programState === "error" ? {
           state: programState === "blocked" ? "waiting for input" : "reporting an error", source: "program_status",
@@ -452,6 +452,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
             handle: a.handle, waited_ms: clock.now() - start, polls, fetches, ...(offerWait ? { continue_wait: continuation(boundary, a.after_reply_id) } : {}) } });
         const down = notRunningVerdict(detail, sawRunning, since);
         wakingState = processDown(detail) && !down ? String(detail?.state || "not running") : undefined;   // asleep, creating, start-pending...: it may still wake and answer
+        if (down) { if (!fetchedNow) { confirmNeeded = true; continue; } }   // a reply may have landed just before the session slept: confirm with a fresh read
         if (down) return stop("agent_not_running", notRunningText(speakName(label), down.state), { state: "not running", source: "state", lifecycle_state: down.state || undefined, terminal: down.terminal }, !down.terminal);
         const failingError = errorSeen && clock.now() >= errorSettledAt(errorSeen, turn === "running") ? errorSeen : undefined;
         const notLogged = !failingError && deliveredButNotLogged({ detail, lastEntryAt, inTurn: turn === "running", sinceMs: since, nowMs: clock.now() });

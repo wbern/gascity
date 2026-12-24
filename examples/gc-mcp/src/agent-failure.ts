@@ -32,17 +32,17 @@ export function trailingError(turns: readonly FailureTurn[], sinceMs: number): E
 /** When the error becomes reportable, in epoch ms; later while the turn is still running. */
 export const errorSettledAt = (e: ErrorObservation, turnRunning = false): number => e.atMs + (turnRunning ? ERROR_SETTLE_RUNNING_S : ERROR_SETTLE_S) * 1000;
 
-/** Lifecycle states in which no further answer will come (internal/session: closed, archived, failed-create, quarantined; plus the failed, orphaned, canceled and expired spellings). */
-const TERMINAL_STATE = /^(closed|archived|failed|failed-create|quarantined|orphaned|canceled|cancelled|expired|dead|crashed)$/i;
+/** Lifecycle states in which no further answer will come (internal/session: closed, archived, failed-create, quarantined; plus failed, orphaned, canceled and expired as the wait store spells them). */
+const TERMINAL_STATE = /^(closed|archived|failed|failed-create|quarantined|orphaned|canceled|cancelled|expired)$/i;
 /** Lifecycle states of a session that is not running yet or any more but may wake and answer: the controller wakes an asleep session that was sent a message. */
-const DORMANT_STATE = /^(asleep|creating|start-pending|draining|drained|suspended|stopped|stopping|desired-.*)$/i;
+const DORMANT_STATE = /^(asleep|creating|start-pending|draining|drained|suspended|stopped|stopping|closing|desired-.*)$/i;
 export const isTerminalState = (state: unknown): boolean => TERMINAL_STATE.test(String(state ?? ""));
 export const isDormantState = (state: unknown): boolean => DORMANT_STATE.test(String(state ?? ""));
 
-/** Whether the record shows no live process: running is false, or the lifecycle state is dormant or terminal. A missing record shows nothing. */
+/** Whether the record shows no live process: a terminal state always, otherwise only running === false. A dormant state (draining, creating, ...) with running true is a live agent finishing or waking. A missing record shows nothing. */
 export function processDown(detail: any): boolean {
   if (!detail || typeof detail !== "object") return false;
-  return detail.running === false || isTerminalState(detail.state) || isDormantState(detail.state);
+  return detail.running === false || isTerminalState(detail.state);
 }
 
 /** Why a session that is down will not answer, or undefined while it may still wake or start (observed per poll from the session record). */

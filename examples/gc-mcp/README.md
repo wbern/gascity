@@ -117,7 +117,7 @@ ticks on screen repaints, so this is never more than "possibly"), and the facts 
 read. A stale or possibly stale read also gets a one-sentence `freshness_hint`, appended to the text
 when it fits. `wait_for_reply` already reports an open prompt as "waiting for input".
 A reply that will not come is reported at once (gcw-d2qci), measured from the send: `agent_reported_error` when the transcript ends on a typed provider error
-(`system_event.kind` error) and has been still for 15 s; `agent_not_running` when the session record says the process is gone; `no_transcript_after_send` when
+(`system_event.kind` error) and has been still for 15 s (60 s while the turn still shows running); `agent_not_running` when the session record says the process is gone (`running` false after delivery or after it was seen running, or a terminal state; a draining, creating or asleep session that is still running, or has not yet run, keeps waiting; a restart mid-turn ends a Task as not running); `no_transcript_after_send` when
 the message was delivered (`last_nudge_delivered_at`) but the log has not moved for 60 s and the agent is not in a turn. A Task completes with that result;
 `session_state` shows the same as an `observation` without changing the state. A core older than `system_event` on conversation turns skips the error check only.
 

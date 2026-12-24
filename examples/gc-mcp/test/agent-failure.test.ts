@@ -156,6 +156,33 @@ describe("(b2) a session that is down is a blocker only when it will not answer"
     expect(r.structured.reason).toBeUndefined();
     expect(r.structured).toMatchObject({ page: "Ready." });
   });
+  it("draining with running true after delivery keeps waiting and delivers the reply", async () => {
+    const f = fixture({
+      turns: (t) => [OLD, ...(t >= T0 + 6_000 ? [asst(T0 + 6_000, "Finished while draining.")] : [])],
+      detail: () => ({ state: "draining", running: true, last_nudge_delivered_at: iso(T0 + 500) }),
+    });
+    const r = await wait(f);
+    expect(r.structured.reason).toBeUndefined();
+    expect(r.structured).toMatchObject({ reply_available: true, page: "Finished while draining." });
+  });
+  it("creating with a stamped nudge and running true gets no blocker", async () => {
+    const f = fixture({ turns: () => [OLD], detail: () => ({ state: "creating", running: true, last_nudge_delivered_at: iso(T0 + 500) }) });
+    const r = await wait(f, 5);
+    expect(r.structured.reason).toBeUndefined();
+    expect(r.structured.continue_wait).toBeDefined();
+  });
+  it("draining that turns running false after delivery, with no reply, is a blocker", async () => {
+    const f = fixture({ turns: () => [OLD], detail: (t) => ({ state: "draining", running: t < T0 + 3_000, last_nudge_delivered_at: iso(T0 + 500) }) });
+    const r = await wait(f);
+    expect(r.structured).toMatchObject({ reason: "agent_not_running" });
+    expect(r.structured.continue_wait).toBeDefined();
+  });
+  it("a reply that landed just before the session slept is delivered, not called unanswered", async () => {
+    const f = fixture({ turns: (t) => [OLD, ...(t >= T0 + 2_000 ? [asst(T0 + 2_000, "Done, going to sleep.")] : [])], detail: (t) => (t >= T0 + 2_000 ? { state: "asleep", running: false, last_nudge_delivered_at: iso(T0 + 500) } : {}) });
+    const r = await wait(f);
+    expect(r.structured.reason).toBeUndefined();
+    expect(r.structured).toMatchObject({ page: "Done, going to sleep." });
+  });
   it("running, then gone, is a blocker that offers continue_wait", async () => {
     const f = fixture({ turns: () => [OLD], detail: (t) => (t >= T0 + 4_000 ? { state: "asleep", running: false } : {}) });
     const r = await wait(f);
