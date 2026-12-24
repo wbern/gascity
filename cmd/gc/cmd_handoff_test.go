@@ -367,7 +367,7 @@ func TestCmdHandoffAutoHookFormatCodex(t *testing.T) {
 		t.Fatalf("open beads = %d, want handoff mail", len(all))
 	}
 	if want := "Auto handoff: saved mail " + all[0].ID + "; no restart requested."; *payload.SystemMessage != want {
-		t.Fatalf("systemMessage = %q, want handoff mail id %s", *payload.SystemMessage, all[0].ID)
+		t.Fatalf("systemMessage = %q, want %q", *payload.SystemMessage, want)
 	}
 	recorded, err := events.ReadFiltered(
 		filepath.Join(cityDir, ".gc", "events.jsonl"),
