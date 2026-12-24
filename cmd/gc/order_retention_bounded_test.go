@@ -282,3 +282,88 @@ func TestClosedRetentionBoundedReadNeverReturnsOpenBeads(t *testing.T) {
 		t.Fatalf("closed deletable = %d, want %d", got, 30-minClosedOrderTrackingRetained)
 	}
 }
+
+// TestClosedRetentionBoundedReadBucketsDualLabeledBeadByOwnName pins that an
+// anchor row is bucketed by its own order name, not the label it was queried
+// under: a newer bead labeled for orders A and B belongs to A, so it must not
+// raise B's rank and cause one of B's exactly-floor rows to be deleted.
+func TestClosedRetentionBoundedReadBucketsDualLabeledBeadByOwnName(t *testing.T) {
+	const floor = minClosedOrderTrackingRetained
+	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-72 * time.Hour)
+	var all []beads.Bead
+	add := func(id, own string, extra []string, age time.Duration) {
+		c := now.Add(-age)
+		all = append(all, beads.Bead{
+			ID: id, Title: "order:" + own, Status: "closed", Type: "task",
+			Labels:    append([]string{"order-run:" + own}, append(extra, "order-tracking")...),
+			CreatedAt: c, UpdatedAt: c.Add(time.Minute),
+		})
+	}
+	for k := 0; k < floor+2; k++ {
+		add(fmt.Sprintf("a-%02d", k), "A", nil, 100*time.Hour+time.Duration(k)*time.Hour)
+	}
+	for k := 0; k < floor; k++ {
+		add(fmt.Sprintf("b-%02d", k), "B", nil, 100*time.Hour+time.Duration(k)*time.Hour)
+	}
+	add("x-dual", "A", []string{"order-run:B"}, time.Hour)
+	st := orders.NewStore(beads.OrdersStore{Store: beads.NewMemStoreFrom(len(all), all, nil)})
+	full, err := st.ClosedRunsForRetention()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := deletableIDs(full, cutoff)
+	// The anchor loop visits orders in map order; repeat so both orders are
+	// exercised first.
+	for i := 0; i < 50; i++ {
+		bounded, err := st.ClosedRunsForRetentionBounded(cutoff, floor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, scoped := range deletableIDs(bounded, cutoff) {
+			if want[id] != scoped {
+				t.Fatalf("bounded read deletes %s (bucket %q) but the full read does not (bucket %q)", id, scoped, want[id])
+			}
+		}
+	}
+}
+
+// TestClosedRetentionBoundedReadPartiallyCrowdedFloorStaysExact pins that
+// non-tracking rows sharing the order-run label, newer than the tracking rows
+// but fewer than the over-fetch, do not displace the tracking anchors.
+func TestClosedRetentionBoundedReadPartiallyCrowdedFloorStaysExact(t *testing.T) {
+	const floor = minClosedOrderTrackingRetained
+	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-72 * time.Hour)
+	var all []beads.Bead
+	for k := 0; k < 25; k++ {
+		c := now.Add(-100*time.Hour - time.Duration(k)*time.Hour)
+		all = append(all, beads.Bead{
+			ID: fmt.Sprintf("t-%02d", k), Title: "order:weekly", Status: "closed", Type: "task",
+			Labels: []string{"order-run:weekly", "order-tracking"}, CreatedAt: c, UpdatedAt: c.Add(time.Minute),
+		})
+	}
+	for k := 0; k < 2*floor; k++ {
+		c := now.Add(-time.Duration(k) * time.Minute)
+		all = append(all, beads.Bead{
+			ID: fmt.Sprintf("m-%02d", k), Title: "mol-root", Status: "closed", Type: "task",
+			Labels: []string{"order-run:weekly"}, CreatedAt: c, UpdatedAt: c,
+		})
+	}
+	st := orders.NewStore(beads.OrdersStore{Store: beads.NewMemStoreFrom(len(all), all, nil)})
+	full, err := st.ClosedRunsForRetention()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := st.ClosedRunsForRetentionBounded(cutoff, floor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, got := deletableIDs(full, cutoff), deletableIDs(bounded, cutoff)
+	if fmt.Sprint(retentionSortedIDs(got)) != fmt.Sprint(retentionSortedIDs(want)) {
+		t.Fatalf("partially crowded floor: bounded deletes %v, full deletes %v", retentionSortedIDs(got), retentionSortedIDs(want))
+	}
+	if len(got) != 25-floor {
+		t.Fatalf("deletable = %d, want %d", len(got), 25-floor)
+	}
+}

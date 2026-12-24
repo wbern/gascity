@@ -273,6 +273,9 @@ func sweepTrackingBeads(live beads.LiveReader, statuses ...string) ([]beads.Bead
 }
 
 // ClosedRunsForRetention lists the CLOSED tracking beads across every order
+// (the unbounded read; production retention uses ClosedRunsForRetentionBounded,
+// and this stays as the part of the OrdersStore contract and the full-read
+// oracle the bounded read is tested against)
 // (newest-first, both tiers), decoded into OrderRun on the LIVE tier — the read
 // half of the closed-tracking retention prune. The caller buckets by order name
 // (using the legacy bucket for an unresolvable name), keeps the recent-history
@@ -298,6 +301,10 @@ func (s *Store) ClosedRunsForRetention() ([]OrderRun, error) {
 	}
 	return out, nil
 }
+
+// retentionAnchorOverfetch scales the per-order anchor read limit so non-tracking
+// rows sharing the order-run label do not crowd the tracking anchors out.
+const retentionAnchorOverfetch = 4
 
 // ClosedRunsForRetentionBounded is the bounded sibling of ClosedRunsForRetention
 // for the closed-tracking retention prune. The full read lists EVERY closed
@@ -361,30 +368,46 @@ func (s *Store) ClosedRunsForRetentionBounded(cutoff time.Time, floor int) ([]Or
 	}
 	for name := range names {
 		newest, err := live.List(beads.ListQuery{
-			Status:   "closed",
-			Label:    labelOrderRunPrefix + name,
-			Limit:    floor,
+			Status: "closed",
+			Label:  labelOrderRunPrefix + name,
+			// The label also rides non-tracking roots, which are dropped
+			// after the read, so over-fetch to keep them from crowding the
+			// tracking anchors out of the limit.
+			Limit:    floor * retentionAnchorOverfetch,
 			Sort:     beads.SortCreatedDesc,
 			TierMode: beads.TierBoth,
-			// Aggregate read: only the newest floor rows are needed and the
-			// backing tie-break at the boundary is irrelevant to the floor.
+			// The anchors only need the newest rows by created_at, and the
+			// backing's id-ASC tie-break at the limit boundary can only swap
+			// rows that share the boundary created_at. That is outside the
+			// documented contract of AllowBackingCreatedLimit (which names
+			// max(created_at) reducers): here a boundary tie can drop one
+			// anchor. A dropped anchor is safe (the prune deletes less, see
+			// SAFETY) and the alternative is listing the order's whole closed
+			// history, which is the read this method exists to avoid.
 			AllowBackingCreatedLimit: true,
 		})
 		if err != nil {
-			// An anchor read failing only means fewer anchors, which can only
-			// make the prune delete less (see SAFETY). Do not fail the sweep.
-			runtimeHelpersLogf("orders: retention floor read failed for %s: %v", name, err)
-			continue
+			// Return the error: a missing anchor would make the pre-delete
+			// count undercount against the fail-closed confirm gate.
+			return nil, fmt.Errorf("reading retention floor anchors for order %q: %w", name, err)
 		}
 		for _, b := range newest {
 			if !beadLabelsContain(b.Labels, labelOrderTracking) {
+				continue
+			}
+			// Bucket by the row's OWN order name, as the full read does. A
+			// bead carrying several order-run: labels is queried under each
+			// of them, and decoding it under the queried name would move it
+			// into another order's bucket and inflate that bucket's rank.
+			own, _ := NameFromTrackingBead(b)
+			if own != name {
 				continue
 			}
 			if _, dup := seen[b.ID]; dup {
 				continue
 			}
 			seen[b.ID] = struct{}{}
-			out = append(out, decodeRun(name, b))
+			out = append(out, decodeRun(own, b))
 		}
 	}
 	return out, nil

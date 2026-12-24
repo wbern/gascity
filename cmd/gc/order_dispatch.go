@@ -3954,8 +3954,6 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 	if policy.retainLast < minClosedOrderTrackingRetained {
 		policy.retainLast = minClosedOrderTrackingRetained
 	}
-	// A scope leg of the retention sweep reads pre-cutover tracking relics;
-	// see sweepStaleOrderTrackingWithOptionsLimitMode.
 	cutoff := now.Add(-policy.deleteAfterClose)
 	// A scope leg of the retention sweep reads pre-cutover tracking relics;
 	// see sweepStaleOrderTrackingWithOptionsLimitMode.
