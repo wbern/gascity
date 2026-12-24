@@ -65,7 +65,16 @@ if [ -n "$staged_go_files" ]; then
   go run ./cmd/genschema
   git add docs/reference/schema/city-schema.json docs/reference/schema/city-schema.txt docs/reference/config.md docs/reference/cli.md
 
-  make vet
+  # `make vet` is the full //... Bazel nogo build: tens of GB of RSS that
+  # exhausts small hosts (GC3 OOMs, gcw-trlfn), and it repeats what
+  # lint-changed above already ran for the staged packages. CI (bazel.yml)
+  # keeps the full gate, so skip it here, loudly, unless asked.
+  if [ "${GC_PRECOMMIT_FULL_VET:-}" = 1 ]; then
+    make vet
+  else
+    echo "notice: full-repo nogo (make vet) SKIPPED for this commit; staged packages were linted by make lint-changed." >&2
+    echo "        CI runs the full //... nogo gate. Run it locally with GC_PRECOMMIT_FULL_VET=1 or make vet." >&2
+  fi
   # Aggregate local tests are disabled in this fork because their fan-out can
   # exhaust a workstation. Format, lint, vet, and codegen stay in pre-commit;
   # CI retains the broad test coverage.
