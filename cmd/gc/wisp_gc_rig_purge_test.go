@@ -33,7 +33,7 @@ func captureLog(t *testing.T) *bytes.Buffer {
 func TestParseRigPurgeMode(t *testing.T) {
 	for in, want := range map[string]rigPurgeMode{
 		"": rigPurgeOff, "dry-run": rigPurgeDryRun, "garbage": rigPurgeOff,
-		"off": rigPurgeOff, "OFF": rigPurgeOff, "on": rigPurgeOn, " On ": rigPurgeOn,
+		"off": rigPurgeOff, "OFF": rigPurgeOff, "on": rigPurgeOn, "On": rigPurgeOn, "\ton\n": rigPurgeOn,
 	} {
 		if got := parseRigPurgeMode(in); got != want {
 			t.Errorf("parseRigPurgeMode(%q) = %q, want %q", in, got, want)
@@ -181,7 +181,7 @@ func TestPurgeClosedRigRoots_ZeroTTLAndCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if n, err := purgeClosedRigRoots(ctx, stores, time.Hour, now); n != 0 || err == nil {
-		t.Fatalf("cancelled: purged=%d err=%v, want abandoned error", n, err)
+		t.Fatalf("canceled: purged=%d err=%v, want abandoned error", n, err)
 	}
 }
 

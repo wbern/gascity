@@ -1719,6 +1719,7 @@ cmd/gc/wisp_gc.go	wispGCLegs	raw-result	1
 cmd/gc/wisp_gc_async.go	CityRuntime.launchWispGC	unwrap	1
 cmd/gc/wisp_gc_cooldown.go	CityRuntime.orphanGraphStore	mint	3
 cmd/gc/wisp_gc_cooldown.go	memoryWispGC.runOrphanArm	raw-param	1
+cmd/gc/wisp_gc_rig_purge.go	purgeClosedRigRoots	raw-param	1
 cmd/gc/wisp_gc_rig_steps.go	closeLeakedMoleculeSteps	raw-param	1
 cmd/gc/wisp_gc_rig_steps.go	sweepLeakedRigSteps	raw-param	1
 cmd/gc/wisp_gc_work_lane.go	workArmLeg	raw-field	1
