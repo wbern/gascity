@@ -1,7 +1,7 @@
 // Resolving what a person SAID ("steve", "the mayor", "crm slash steve") to one live session, and refusing to guess.
 // Exact match first, then a unique case-insensitive prefix, suffix or contains match against every identifier of every session.
 // More than one candidate at the deciding tier, or none: the caller gets a short speakable question and must NOT act.
-import type { GcClient } from "./gc-client.js";
+import { GcError, type GcClient } from "./gc-client.js";
 import { clip, speakName } from "./text.js";
 
 export interface SessionRef {
@@ -71,6 +71,20 @@ export async function resolveSession(gc: GcClient, query: string | undefined, de
   const r = await listPages<SessionRef>(gc, "/sessions", {}, 5, 200, readBudgetMs, readSignal);          // every page (up to 1000 sessions), not just the first 200
   if (r.partial || r.truncated) return { kind: "incomplete", query: q };
   return resolveIn(r.items, q);
+}
+
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;   // the shape of an id the API issues; an alias with spaces or slashes never matches
+/**
+ * A session the live list no longer shows, read by its exact ID. The supervisor drops closed sessions from the default list
+ * and resolves them by ID only, so this is the one place a closed session can be found again: never by alias or name, and
+ * only when the record that comes back carries the very ID asked for. A 404 is "no such session"; any other failure is thrown.
+ */
+export async function readSessionById(gc: GcClient, query: string, readBudgetMs?: () => number, readSignal?: AbortSignal): Promise<SessionRef | undefined> {
+  if (!SESSION_ID.test(query)) return undefined;
+  let r: any;
+  try { r = await gc.get(`/session/${encodeURIComponent(query)}`, {}, readBudgetMs?.(), undefined, readSignal); }
+  catch (e) { if (e instanceof GcError && e.status === 404) return undefined; throw e; }
+  return r && typeof r === "object" && r.id === query ? (r as SessionRef) : undefined;
 }
 
 /** The short question asked when more than one session fits: "I found crm slash steve and crm slash bob, which one?" */
