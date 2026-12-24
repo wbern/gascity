@@ -5,7 +5,8 @@ import {connectionIdentity,cityPolicy} from './city-policy.js';
 import {roleFor,publicRole,publicRoleCatalog} from './role-contracts.js';
 import {GUIDE_SOURCES} from './guide-sources.js';
 import {GcError} from './gc-client.js';
-import {resolveIn,resolveSession} from './sessions.js';
+import {resolveIn} from './sessions.js';
+import {locate} from './target.js';
 import {readVerdict} from './access.js';
 import {clip,untrusted} from './text.js';
 import {unlockState} from './stepup-tools.js';
@@ -83,7 +84,7 @@ function turnEvidence(r:any):Record<string,unknown>{
   task_completion:'not_proven'};
 }
 async function observeCapabilities(d:Deps,who:WriteCtx|undefined,query?:string):Promise<Record<string,unknown>>{
- const r=await resolveSession(d.gc,query,d.defaultSession);
+ const r=await locate(d,query);
  if(r.kind!=='one')return {checked:false,reason:r.kind,completion:'not_proven'};
  const verdict=readVerdict(d,who,r.hit);if(!verdict.ok)return {checked:false,reason:verdict.reason,completion:'not_proven'};
  const id=encodeURIComponent(r.hit.id),s=await d.gc.get<Record<string,unknown>>(`/session/${id}`);
