@@ -75,14 +75,15 @@ export async function resolveSession(gc: GcClient, query: string | undefined, de
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;   // the shape of an id the API issues; an alias with spaces or slashes never matches
 /**
- * A session the live list no longer shows, read by its exact ID. The supervisor drops closed sessions from the default list
- * and resolves them by ID only, so this is the one place a closed session can be found again: never by alias or name, and
- * only when the record that comes back carries the very ID asked for. A 404 is "no such session"; any other failure is thrown.
+ * A session the live list no longer shows, read by its exact ID. The supervisor drops closed sessions from the default list,
+ * and a plain GET /session/{x} would still find one by session_name or alias (and answer 409 listing the ids of several), so the
+ * read asks for exact_id=true: one point read of that id, 404 otherwise. The record must also carry the ID asked for (an older
+ * supervisor ignores the flag). A 404 is "no such session"; any other failure is thrown.
  */
 export async function readSessionById(gc: GcClient, query: string, readBudgetMs?: () => number, readSignal?: AbortSignal): Promise<SessionRef | undefined> {
   if (!SESSION_ID.test(query)) return undefined;
   let r: any;
-  try { r = await gc.get(`/session/${encodeURIComponent(query)}`, {}, readBudgetMs?.(), undefined, readSignal); }
+  try { r = await gc.get(`/session/${encodeURIComponent(query)}`, { exact_id: true }, readBudgetMs?.(), undefined, readSignal); }
   catch (e) { if (e instanceof GcError && e.status === 404) return undefined; throw e; }
   return r && typeof r === "object" && r.id === query ? (r as SessionRef) : undefined;
 }
