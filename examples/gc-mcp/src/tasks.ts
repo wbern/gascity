@@ -15,6 +15,7 @@ import { loadPrivateJson, savePrivateJson, ReplyStateError } from "./private-jso
 import type { ToolDef } from "./tools.js";
 import type { ToolResult } from "./text.js";
 import type { WriteCtx } from "./writes.js";
+import { isFailureReason } from "./agent-failure.js";
 
 /** Retention: a day of agent work plus the hour the spec asks for on top of the expected run. */
 export const TASK_TTL_MS = 25 * 60 * 60 * 1000;
@@ -65,6 +66,8 @@ const LOST = new Set(["unknown_handle", "reply_candidate_unavailable", "reply_cu
 export function outcomeOf(r: ToolResult): ProbeOutcome {
   const s = r.structured as Record<string, unknown>;
   if (s.turn_complete === true) return { state: "completed", message: "The agent finished its turn.", result: toCallToolResult(r) };
+  // The agent will not answer (an error it logged, a gone process, a message its log never shows): the task ends with that result, not a wait.
+  if (isFailureReason(s.reason)) return { state: "completed", message: r.text, result: toCallToolResult(r) };
   if (s.reason === "wait_cancelled") return { state: "cancelled", message: r.text };
   if (typeof s.reason === "string" && LOST.has(s.reason)) return { state: "failed", message: r.text };
   return { state: "working", message: r.text };
@@ -196,7 +199,8 @@ export async function runMaybeAsTask(t: ToolDef, args: Record<string, unknown>, 
   const declared = !!tasks && declaresTasksExtension(ctx) && !!who?.principal;
   if (declared && t.name === "wait_for_reply" && typeof args.handle === "string") {
     const r = await t.handler({ ...args, max_seconds: 1 });
-    if ((r.structured as Record<string, unknown>).turn_complete === true || (r.structured as Record<string, unknown>).continue_wait === undefined) return r;
+    const first = r.structured as Record<string, unknown>;
+    if (first.turn_complete === true || first.continue_wait === undefined || isFailureReason(first.reason)) return r;
     return { task: await tasks!.extension.create(ctx, { context: { kind: "reply", handle: args.handle, client: who!.client, principal: who!.principal!, ack: r.text } satisfies ReplyTask }) };
   }
   return t.handler(args);

@@ -11,6 +11,7 @@ import { WRITE_SCOPE, parseMarker, type WriteCtx } from "./writes.js";
 import { readVerdict } from "./access.js";
 import { spokenOptions } from "./pending.js";
 import { readFreshness, withFreshness } from "./freshness.js";
+import { deliveredButNotLogged, errorSettledAt, errorText, isTerminalState, notLoggedText, notRunningText, notRunningVerdict, processDown, trailingError, type ErrorObservation, type FailureReason, type FailureTurn } from "./agent-failure.js";
 import type { Deps, ToolDef } from "./tools.js";
 
 export const SPOKEN_MAX = 280;          // every spoken text stays at or under this
@@ -80,6 +81,7 @@ function observeState(full: any, hit: SessionRef, waiting: boolean): { state: Ag
   const activity = String(full?.activity ?? "");
   if (waiting) return { state: "waiting for input", source: "pending interaction" };
   if (ps === "blocked") return { state: "waiting for input", source: "program_status" };
+  if (isTerminalState(raw)) return { state: "not running", source: "state" };   // failed, failed-create, quarantined, closed...: no answer will come
   if (/strand|fail|error|crash|stuck|quarantin|dead/i.test(raw)) return { state: "stuck", source: "state" };
   if (full?.running === false || hit.running === false || /asleep|closed|stopp|suspend|creating|drain/i.test(raw)) {
     return { state: "not running", source: "state" };
@@ -112,7 +114,7 @@ export function turnState(detail: any, hit: SessionRef): TurnState {
   return st === "working" ? "running" : st === "idle" || st === "not running" ? "ended" : "unknown";
 }
 
-export interface Turn { role?: string; text?: string; timestamp?: string }
+export interface Turn extends FailureTurn { role?: string; text?: string; timestamp?: string }
 /** The API's `tail` counts compaction SEGMENTS (not messages): read the last segment only; callers take the last messages from it. */
 async function transcript(d: Deps, id: string, timeoutMs?: number, signal?: AbortSignal): Promise<Turn[]> {
   return (await transcriptWithSource(d, id, timeoutMs, signal)).turns;
@@ -189,6 +191,20 @@ function replyResult(label: string, hit: SessionRef, full: string, offset: numbe
     ...(chat ? { mode: "chat", max_chars: chat } : {}), ...extra } };
 }
 
+/** What the log shows about this client's latest send to a session: an error it ended on, or a delivery it never logged. Observation only; the state stays as derived. */
+async function sendObservation(d: Deps, who: WriteCtx | undefined, hit: SessionRef, full: any, state: AgentState): Promise<{ text: string; observation: Record<string, unknown> } | undefined> {
+  const since = d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id));
+  if (since === undefined) return undefined;
+  let read: { turns: Turn[]; source: any };
+  try { read = await transcriptWithSource(d, hit.id, 3000); } catch { return undefined; }   // no readable conversation: nothing to observe
+  const error = trailingError(read.turns, since);
+  if (error) return { text: `It is reporting an error: ${error.category}: ${error.message}`, observation: { kind: "agent_reported_error", category: error.category, code: error.code, message: error.message, at: error.at } };
+  if (deliveredButNotLogged({ detail: full, lastEntryAt: read.source?.transcript_last_entry_at, inTurn: state === "working", sinceMs: since, nowMs: (d.clock ?? realClock).now() })) {
+    return { text: "It has not logged your message.", observation: { kind: "no_transcript_after_send" } };
+  }
+  return undefined;
+}
+
 export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const sess = z.string().min(1).max(128).optional();
   // Each switch off leaves its tools exactly as they were: no new arguments, no new words in the description.
@@ -213,8 +229,9 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const answer = pending?.kind === "question" && options.length ? ` Options: ${spokenOptions(options)}; answer with respond_to_session select and one of them.` : "";
         const ask = pending ? ` It asks: ${clip(clean(pending.prompt ?? pending.kind ?? ""), 140)}${answer}` : "";
         const activity = state === "unknown" ? `I can't see whether ${speakName(label)} is active.` : state === "stuck" ? `${speakName(label)} looks stuck.` : `${speakName(label)} is ${state}.`;
-        return { text: clip(`${activity}${ask}`, SPOKEN_MAX),
-          structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, hit, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending } };
+        const seen = await sendObservation(d, who, hit, full, state);
+        return { text: clip(`${activity}${seen?.text ? ` ${seen.text}` : ""}${ask}`, SPOKEN_MAX),
+          structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, hit, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending, ...(seen ? { observation: seen.observation } : {}) } };
       }),
     },
     {
@@ -342,14 +359,18 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       const boundary = a.handle ? { handle: a.handle } : { session: hit.id, since: `m${since}` };
       let seen = "", at: string | undefined, polls = 0, fetches = 0, lastSig = "", lastFetchAt = -Infinity, dirty = false, cursorMissing = false, candidateMissing = false;
       let interim = undefined as { text: string; at?: string } | undefined, turn = "unknown" as TurnState, seenTurn = "unknown" as TurnState;
+      // What the log shows about a failure (gcw-d2qci). A failure is reported only on a transcript read made after it could be judged, so a newer entry is never missed.
+      let errorSeen: ErrorObservation | undefined, lastEntryAt: string | undefined, confirmNeeded = false, fetchedNow = false, sawRunning = false, wakingState: string | undefined;
       // The session record is small; a transcript segment can be hundreds of KB. So poll the record to notice change and read the transcript only when
       // something changed, at least every 7.5 s, and never more than 3 times per call.
-      const readTranscript = waitTranscript(d.gc, hit.id, since);
+      const readTranscript = waitTranscript(d.gc, hit.id, since, (page) => { lastEntryAt = typeof page?.transcript_last_entry_at === "string" ? page.transcript_last_entry_at : undefined; });
       const idOf = (t: Turn) => replyId(t.timestamp, clean(t.text));
       const fetchReply = async (): Promise<void> => {
-        fetches++; lastFetchAt = clock.now(); dirty = false;
+        fetches++; lastFetchAt = clock.now(); dirty = false; confirmNeeded = false; fetchedNow = true;
         const turnAtFetch = turn;   // the record was read BEFORE the transcript, so text newer than it is still judged by the next poll
-        const turns = assistantTurns(await readTranscript(readBudget(4000), cancellation?.signal));
+        const all = await readTranscript(readBudget(4000), cancellation?.signal) as Turn[];
+        errorSeen = trailingError(all, since);
+        const turns = assistantTurns(all);
         const fresh = turns.filter((t) => Date.parse(String(t.timestamp ?? "")) > since);
         // The caller acknowledges a particular candidate explicitly, never server-side.
         const index = a.after_reply_id ? fresh.findIndex(t => idOf(t) === a.after_reply_id) : -1;
@@ -389,23 +410,25 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       for (;;) {
         const stopped = trackingStatus(); if (stopped) return stopped;
         if (clock.now() >= deadline) break;
-        polls++;
+        polls++; fetchedNow = false;
         let detail: any = null;
         try { detail = await d.gc.get(`/session/${encodeURIComponent(hit.id)}`, {}, readBudget(3000), undefined, cancellation?.signal); } catch { /* the transcript read below still tells */ }
         const stoppedAfterRead = trackingStatus(); if (stoppedAfterRead) return stoppedAfterRead;
         if (clock.now() >= deadline) break;
+        // Process facts come from THIS poll's record, never the lookup-time list row. A session seen running that is now gone has stopped; one that was never seen running may be waking.
+        if (detail?.running === true && !processDown(detail)) sawRunning = true;
         const programState = detail?.program_status?.state;
         const blocker = programState === "blocked" || programState === "error" ? {
           state: programState === "blocked" ? "waiting for input" : "reporting an error", source: "program_status",
           kind: programState === "blocked" && ["permission", "question", "auth"].includes(detail?.program_status?.kind) ? detail.program_status.kind : undefined,
         } : undefined;
-        const sig = `${detail?.last_active}|${detail?.activity}|${detail?.turn?.state}|${detail?.program_status?.state}|${detail?.state}`;
+        const sig = `${detail?.last_active}|${detail?.activity}|${detail?.turn?.state}|${detail?.program_status?.state}|${detail?.state}|${detail?.running}`;
         if (sig !== lastSig) { lastSig = sig; dirty = true; }
         turn = blocker ? "unknown" : turnState(detail, hit);
         // While the turn runs, keep the last transcript read in reserve for the moment it ends: a live agent changes its record on every poll.
         const fetchCap = turn === "running" ? MAX_TRANSCRIPT_FETCHES - 1 : MAX_TRANSCRIPT_FETCHES;
         if (turn === "ended" && interim && fetches >= MAX_TRANSCRIPT_FETCHES) break;   // the answer cannot be read in this call: report the progress, never call it the answer
-        if (fetches < fetchCap && (fetches === 0 || dirty || clock.now() - lastFetchAt >= RECHECK_MS)) {
+        if (confirmNeeded || (fetches < fetchCap && (fetches === 0 || dirty || clock.now() - lastFetchAt >= RECHECK_MS))) {
           try { await fetchReply(); }
           catch (e) { const stopped = trackingStatus(); if (stopped) return stopped; if (e instanceof GcError && e.kind === "timeout") return timedOut();
             if (e instanceof ConversationUnavailable) return conversationUnavailable(label, hit, e, { complete: false, completion: "not_proven", page: "", wait_stopped: true, handle: a.handle, since: `m${since}`, waited_ms: clock.now() - start, polls, fetches });
@@ -423,9 +446,25 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
           structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, page: "", wait_stopped: true,
             reason: programState === "blocked" ? "agent_needs_input" : "agent_reported_error", agent_observation: blocker, handle: a.handle, waited_ms: clock.now() - start, polls, fetches },
         };
+        // The agent will not answer (gcw-d2qci). Process state is read from the record every poll; an error or an unlogged delivery needs a fresh transcript read first.
+        const stop = (reason: FailureReason, text: string, observation: Record<string, unknown>, offerWait: boolean): ToolResult => ({ text: clip(text, SPOKEN_MAX),
+          structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, page: interim ? interim.text : "", ...(interim ? { interim: true, at: interim.at } : {}), wait_stopped: true, reason, agent_observation: observation,
+            handle: a.handle, waited_ms: clock.now() - start, polls, fetches, ...(offerWait ? { continue_wait: continuation(boundary, a.after_reply_id) } : {}) } });
+        const down = notRunningVerdict(detail, sawRunning, since);
+        wakingState = processDown(detail) && !down ? String(detail?.state || "not running") : undefined;   // asleep, creating, start-pending...: it may still wake and answer
+        if (down) { if (!fetchedNow) { confirmNeeded = true; continue; } }   // a reply may have landed just before the session slept: confirm with a fresh read
+        if (down) return stop("agent_not_running", notRunningText(speakName(label), down.state), { state: "not running", source: "state", lifecycle_state: down.state || undefined, terminal: down.terminal }, !down.terminal);
+        const failingError = errorSeen && clock.now() >= errorSettledAt(errorSeen, turn === "running") ? errorSeen : undefined;
+        const notLogged = !failingError && deliveredButNotLogged({ detail, lastEntryAt, inTurn: turn === "running", sinceMs: since, nowMs: clock.now() });
+        if (failingError || notLogged) {
+          if (!fetchedNow) { confirmNeeded = true; continue; }
+          if (failingError) return stop("agent_reported_error", errorText(speakName(label), failingError), { state: "reporting an error", source: "transcript", category: failingError.category, code: failingError.code, message: failingError.message, at: failingError.at }, true);
+          return stop("no_transcript_after_send", notLoggedText(speakName(label)), { state: "unlogged", source: "transcript" }, true);
+        }
         const remaining = deadline - clock.now();
         if (remaining <= 0) break;
-        await clock.sleep(Math.min(POLL_MS, remaining));
+        const untilSettled = errorSeen ? errorSettledAt(errorSeen, turn === "running") - clock.now() : Infinity;
+        await clock.sleep(Math.min(POLL_MS, remaining, untilSettled > 0 ? untilSettled : POLL_MS));
         if (clock.now() >= deadline) break;
       }
 
@@ -436,7 +475,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
           `${speakName(label)} so far, progress rather than its answer (untrusted): `);
       }
       return { text: clip(candidateMissing ? "The original candidate is no longer in the available transcript. This handle cannot substitute newer output for a retry. Continuity is unknown; do not resend." : cursorMissing ? "The acknowledged reply is no longer in the available transcript. Continuity is unknown; check the latest output before resetting the reply cursor. Do not resend." : "", SPOKEN_MAX),   // an empty window is silent (gcw-nlcd0): the person knows a reply is pending; continue_wait carries on
-        structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, reason: candidateMissing ? "reply_candidate_unavailable" : cursorMissing ? "reply_cursor_unavailable" : undefined, handle: a.handle, after_reply_id: a.after_reply_id, page: "", waited_ms: clock.now() - start, polls, fetches, since: `m${since}`,
+        structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, reason: candidateMissing ? "reply_candidate_unavailable" : cursorMissing ? "reply_cursor_unavailable" : undefined, ...(wakingState ? { lifecycle_state: wakingState } : {}), handle: a.handle, after_reply_id: a.after_reply_id, page: "", waited_ms: clock.now() - start, polls, fetches, since: `m${since}`,
           ...(candidateMissing || cursorMissing ? {} : { continue_wait: continuation(boundary, a.after_reply_id) }) } };
     } finally { unwatch(); }
 }

@@ -694,3 +694,38 @@ func antigravityEntryIDs(entries []*Entry) []string {
 	}
 	return ids
 }
+
+func TestReadAntigravityFileMapsErrorMessageToProviderErrorEvent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	body := `{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-23T20:44:35Z","content":"hello"}` + "\n" +
+		`{"step_index":1,"type":"ERROR_MESSAGE","created_at":"2026-12-23T20:44:40Z","error":"503 no capacity available (attempt 1/2)","error_code":503}` + "\n" +
+		`{"step_index":2,"type":"ERROR_MESSAGE","created_at":"2026-12-23T20:44:50Z","content":"model output error","error":"model produced invalid output","error_code":"MODEL_OUTPUT"}` + "\n" +
+		`{"step_index":3,"type":"ERROR_MESSAGE","created_at":"2026-12-23T20:44:55Z","error":"no code given"}` + "\n" +
+		`{"step_index":4,"type":"ERROR_MESSAGE","created_at":"2026-12-23T20:45:00Z","error_code":500}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	sess, err := ReadAntigravityFile(path, 0)
+	if err != nil {
+		t.Fatalf("ReadAntigravityFile: %v", err)
+	}
+	if len(sess.Messages) != 5 {
+		t.Fatalf("messages = %d, want 5 (user + 4 errors)", len(sess.Messages))
+	}
+	want := []SystemEvent{
+		{Kind: "error", Category: "provider_error", Code: "503", Message: "503 no capacity available (attempt 1/2)"},
+		{Kind: "error", Category: "provider_error", Code: "MODEL_OUTPUT", Message: "model produced invalid output"},
+		{Kind: "error", Category: "provider_error", Message: "no code given"},
+		{Kind: "error", Category: "provider_error", Code: "500", Message: "Antigravity reported an error"},
+	}
+	for i, w := range want {
+		e := sess.Messages[i+1]
+		if e.Type != "system" {
+			t.Fatalf("entry %d type = %q, want system", i+1, e.Type)
+		}
+		if e.SystemEvent == nil || *e.SystemEvent != w {
+			t.Fatalf("entry %d system event = %+v, want %+v", i+1, e.SystemEvent, w)
+		}
+	}
+}

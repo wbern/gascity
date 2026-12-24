@@ -104,9 +104,9 @@ export function renderCli(template: string, args: Record<string, unknown>): stri
   return (fill(withoutOptionals, "keep") ?? "").replace(/\s+/g, " ").trim().replace(/\u0000(\d+)\u0000/g, (_, i: string) => values[Number(i)]);
 }
 
-/** A result that refused, failed or did nothing is not "the same as" a command, so it is left exactly as it is. */
+/** A result that refused, failed, did nothing or stopped waiting on an agent blocker is not "the same as" a command, so it is left exactly as it is. */
 function declined(s: Record<string, unknown>): boolean {
-  return s.error === true || s.sent === false || s.ran === false || s.found === false || s.allowed === false;
+  return s.error === true || s.sent === false || s.ran === false || s.found === false || s.allowed === false || s.wait_stopped === true;
 }
 
 /** Each tool in the manifest that has a gc command answers with it: one short clause on the text and cli_equivalent in the structured result. */

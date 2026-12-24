@@ -139,6 +139,12 @@ describe("answers carry the command", () => {
     expect(r).toEqual({ text: "Refused.", structured: { sent: false, reason: "not_unlocked" } });
   });
 
+  it("leaves a stopped wait (agent error, not running, unlogged) alone", async () => {
+    const structured = { found: true, complete: false, completion: "not_proven", reply_available: false, wait_stopped: true, reason: "agent_reported_error" };
+    const r = await withCliEquivalent([tool("wait_for_reply", "It is reporting an error.", structured)])[0].handler({ session: "s" });
+    expect(r).toEqual({ text: "It is reporting an error.", structured });
+  });
+
   it("does not repeat a command the answer already carries (spawn_session)", async () => {
     const r = await withCliEquivalent([tool("spawn_session", "Started. Same as: gc session new a --no-attach", { sent: true, cli_equivalent: "gc session new a --no-attach" })])[0].handler({ template: "a" });
     expect(r.text).toBe("Started. Same as: gc session new a --no-attach");
