@@ -2,7 +2,8 @@
 // GC_MCP_EXTERNAL_TMUX_SOCKETS (tmux -L <name>). Only a session that carries the session-level user option @gc-agent is ever seen,
 // under that option's value; an untagged session is never listed, read or typed into. Every tool needs an active step-up unlock
 // (only together with GC_MCP_STEPUP_TOTP=1), like run_command, and every call is one kind:"write" audit line.
-// tmux runs through execFile with an argument array (no shell), and a session is always targeted by its exact name (=name:).
+// tmux runs through execFile with an argument array (no shell), and a session is always targeted by its tmux session id ($N), never by name:
+// a session NAMED "$0" would otherwise be read by tmux as the id of a different session. The tag is read at session scope only.
 import { execFile } from "node:child_process";
 import { z } from "zod";
 import { clientTag, type AuditEvent } from "./audit.js";
@@ -18,6 +19,8 @@ export const SOCKET_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export const AGENT_NAME = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
 /** tmux session names never hold ':' or '.'; anything with a control character is not targeted either. */
 const SESSION_NAME = /^[^\u0000-\u001F\u007F:.]{1,128}$/;
+/** A tmux session id as printed by #{session_id}. */
+const SESSION_ID = /^\$\d{1,9}$/;
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const CONTROLS = new RegExp(CONTROL.source, "g");
 export const PEEK_DEFAULT_LINES = 30;
@@ -31,7 +34,8 @@ const MAX_LISTED = 50;
 /** Runs `tmux <args>` and resolves stdout; rejects on a non-zero exit, a timeout or a missing binary. */
 export type TmuxExec = (args: string[]) => Promise<string>;
 export interface ExternalSettings { sockets: string[]; exec?: TmuxExec; debounceMs?: number }
-export interface ExternalSession { name: string; socket: string; session: string }
+/** `session` is the tmux session name (display only); `id` is the tmux session id every command targets. */
+export interface ExternalSession { name: string; socket: string; session: string; id: string }
 export interface Rejected { socket: string; session: string; reason: "bad_name" | "duplicate" }
 export interface Discovery { sessions: ExternalSession[]; rejected: Rejected[]; unreachable: string[] }
 
@@ -66,15 +70,17 @@ export class ExternalTmux {
     const found: ExternalSession[] = [], rejected: Rejected[] = [], unreachable: string[] = [];
     for (const socket of this.o.sockets) {
       let out: string;
-      try { out = await this.exec(["-L", socket, "list-sessions", "-F", "#{session_name}\t#{@gc-agent}"]); }
+      try { out = await this.exec(["-L", socket, "list-sessions", "-F", "#{session_id}\t#{session_name}"]); }
       catch { unreachable.push(socket); continue; }
       for (const line of out.split("\n")) {
         const tab = line.indexOf("\t");
         if (tab < 0) continue;
-        const session = line.slice(0, tab), name = line.slice(tab + 1).trim();
+        const id = line.slice(0, tab), session = line.slice(tab + 1);
+        if (!SESSION_ID.test(id)) continue;
+        const name = await this.tag(socket, id);
         if (!name) continue;                                       // untagged: never exposed, never reported
         if (!AGENT_NAME.test(name) || !SESSION_NAME.test(session)) { rejected.push({ socket, session: clip(session, 64), reason: "bad_name" }); continue; }
-        found.push({ name, socket, session });
+        found.push({ name, socket, session, id });
       }
     }
     const count = new Map<string, number>();
@@ -83,16 +89,22 @@ export class ExternalTmux {
     return { sessions: found.filter((s) => count.get(s.name) === 1).sort((a, b) => a.name.localeCompare(b.name)), rejected, unreachable };
   }
 
+  /** The session-level @gc-agent value of one session ("" when untagged, or when the session vanished meanwhile). No -g/-A and no window or pane target, so a global, window or pane option never counts. */
+  private async tag(socket: string, id: string): Promise<string> {
+    try { return (await this.exec(["-L", socket, "show-options", "-qv", "-t", id, "@gc-agent"])).trim(); }
+    catch { return ""; }
+  }
+
   /** The last `lines` lines of the session's active pane (trailing blank lines dropped). */
   async capture(s: ExternalSession, lines: number): Promise<string> {
-    const out = await this.exec(["-L", s.socket, "capture-pane", "-p", "-J", "-t", `=${s.session}:`, "-S", `-${lines}`]);
+    const out = await this.exec(["-L", s.socket, "capture-pane", "-p", "-J", "-t", `${s.id}:`, "-S", `-${lines}`]);
     const rows = out.replace(/\s+$/, "").split("\n");
     return rows.slice(-lines).join("\n");
   }
 
   /** Types `text` literally into the session's active pane, waits for the paste to land, then presses Enter. */
   async send(s: ExternalSession, text: string): Promise<void> {
-    const target = `=${s.session}:`;
+    const target = `${s.id}:`;
     await this.exec(["-L", s.socket, "send-keys", "-t", target, "-l", ...literalArgs(text)]);
     const ms = this.o.debounceMs ?? SEND_DEBOUNCE_MS;
     if (ms > 0) await new Promise((r) => setTimeout(r, ms));

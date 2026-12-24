@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -4599,5 +4600,82 @@ func TestInstantiateWithoutRootMetadataStampsNothing(t *testing.T) {
 	}
 	if got, ok := root.Metadata[testRootMetaKey]; ok {
 		t.Fatalf("root carries %s=%q without RootMetadata", testRootMetaKey, got)
+	}
+}
+
+func TestInstantiateEntryBlockersBlockOnlyEntrySteps(t *testing.T) {
+	store := beads.NewMemStore()
+	prev := IsGraphApplyEnabled()
+	SetGraphApplyEnabled(false)
+	t.Cleanup(func() { SetGraphApplyEnabled(prev) })
+
+	blocker, err := store.Create(beads.Bead{Title: "Blocker", Type: "task"})
+	if err != nil {
+		t.Fatalf("create blocker: %v", err)
+	}
+	recipe := &formula.Recipe{
+		Name: "wf",
+		Steps: []formula.RecipeStep{
+			{ID: "wf", Title: "Workflow", Type: "task", IsRoot: true, Metadata: map[string]string{"gc.kind": "workflow"}},
+			{ID: "wf.a", Title: "Entry", Type: "task"},
+			{ID: "wf.b", Title: "Next", Type: "task"},
+		},
+		Deps: []formula.RecipeDep{
+			{StepID: "wf.a", DependsOnID: "wf", Type: "parent-child"},
+			{StepID: "wf.b", DependsOnID: "wf", Type: "parent-child"},
+			{StepID: "wf.b", DependsOnID: "wf.a", Type: "blocks"},
+		},
+	}
+
+	result, err := Instantiate(context.Background(), beadstest.GraphMolecule(store), recipe, Options{
+		EntryBlockers: []beads.Dep{{DependsOnID: blocker.ID, Type: "blocks"}, {DependsOnID: blocker.ID, Type: "blocks"}},
+	})
+	if err != nil {
+		t.Fatalf("Instantiate: %v", err)
+	}
+
+	assertStoreDep(t, store, result.IDMapping["wf.a"], blocker.ID, "blocks")
+	for _, id := range []string{result.RootID, result.IDMapping["wf.b"]} {
+		deps, err := store.DepList(id, "down")
+		if err != nil {
+			t.Fatalf("DepList(%s): %v", id, err)
+		}
+		for _, d := range deps {
+			if d.DependsOnID == blocker.ID {
+				t.Fatalf("%s must not depend on the source blocker; deps=%v", id, deps)
+			}
+		}
+	}
+}
+
+func TestEntryBlockerDepsSkipsStepsWithPrerequisites(t *testing.T) {
+	recipe := &formula.Recipe{
+		Steps: []formula.RecipeStep{
+			{ID: "wf", IsRoot: true},
+			{ID: "wf.a"},
+			{ID: "wf.b"},
+			{ID: "wf.c"},
+			{ID: "wf.d"},
+			{ID: "wf.e"},
+		},
+		Deps: []formula.RecipeDep{
+			{StepID: "wf.a", DependsOnID: "wf", Type: "parent-child"},
+			{StepID: "wf.b", DependsOnID: "wf.a", Type: "blocks"},
+			{StepID: "wf.c", DependsOnID: "wf.a", Type: "waits-for"},
+			{StepID: "wf.d", DependsOnID: "wf.a", Type: "conditional-blocks"},
+		},
+	}
+	got := entryBlockerDeps(recipe, []beads.Dep{{DependsOnID: " x-1 ", Type: "blocks"}, {Type: "blocks"}, {DependsOnID: "x-1", Type: "blocks"}, {DependsOnID: "x-2", Type: "blocks"}})
+	want := []ExternalDep{
+		{StepID: "wf.a", DependsOnID: "x-1", Type: "blocks"},
+		{StepID: "wf.a", DependsOnID: "x-2", Type: "blocks"},
+		{StepID: "wf.e", DependsOnID: "x-1", Type: "blocks"},
+		{StepID: "wf.e", DependsOnID: "x-2", Type: "blocks"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("entryBlockerDeps = %+v, want %+v", got, want)
+	}
+	if got := entryBlockerDeps(recipe, nil); got != nil {
+		t.Fatalf("no blockers should yield nil, got %+v", got)
 	}
 }

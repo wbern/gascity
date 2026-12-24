@@ -6,8 +6,10 @@ import { ExternalTmux, externalFromEnv, literalArgs, PEEK_MAX_CHARS, type TmuxEx
 import { LOCKED_TEXT, totp } from "../src/stepup.js";
 import { boot, CB, CLAUDE, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
-/** A fake tmux: one entry per -L server (absent = not running), recording every argument array it is given. */
-function fakeTmux(servers: Record<string, { list: string; pane?: Record<string, string> }>) {
+/** A fake tmux: one entry per -L server (absent = not running), recording every argument array it is given.
+ *  `list` is "#{session_id}\t#{session_name}" lines; `tags` holds the SESSION-level @gc-agent per session id (a global or window-level option
+ *  is deliberately not modelled: show-options at session scope never returns it); `pane` is keyed by session id. */
+function fakeTmux(servers: Record<string, { list: string; tags?: Record<string, string>; pane?: Record<string, string> }>) {
   const calls: string[][] = [];
   const exec: TmuxExec = async (args) => {
     calls.push(args);
@@ -16,9 +18,10 @@ function fakeTmux(servers: Record<string, { list: string; pane?: Record<string, 
     const srv = servers[socket];
     if (!srv) throw new Error(`no server running on /tmp/tmux-501/${socket}`);
     if (cmd === "list-sessions") return srv.list;
+    if (cmd === "show-options") return `${srv.tags?.[args[args.indexOf("-t") + 1]] ?? ""}\n`;
     if (cmd === "capture-pane") {
       const t = args[args.indexOf("-t") + 1];
-      const pane = srv.pane?.[t.slice(1, -1)];
+      const pane = srv.pane?.[t.slice(0, -1)];
       if (pane === undefined) throw new Error(`can't find session: ${t}`);
       return pane;
     }
@@ -27,7 +30,8 @@ function fakeTmux(servers: Record<string, { list: string; pane?: Record<string, 
   };
   return { exec, calls, sends: () => calls.filter((c) => c[2] === "send-keys"), servers };
 }
-const KEN = "agy_protocol-handwriting-scanner\tchess-protocol\ncodex_Locksafe\tsecurity-mcp\nzsh_scratch\t\nclaude_private\t\n";
+const KEN = "$0\tagy_protocol-handwriting-scanner\n$1\tcodex_Locksafe\n$2\tzsh_scratch\n$3\tclaude_private\n";
+const KEN_TAGS = { $0: "chess-protocol", $1: "security-mcp" };
 
 describe("configuration from the environment", () => {
   it("unset or empty means off; on needs step-up; names are tmux -L server names", () => {
@@ -42,20 +46,23 @@ describe("configuration from the environment", () => {
 
 describe("ExternalTmux", () => {
   it("lists only sessions with a non-empty @gc-agent, by that name, with an argument array and no shell", async () => {
-    const f = fakeTmux({ ken: { list: KEN } });
+    const f = fakeTmux({ ken: { list: KEN, tags: KEN_TAGS } });
     const d = await new ExternalTmux({ sockets: ["ken"], exec: f.exec }).discover();
-    expect(f.calls).toEqual([["-L", "ken", "list-sessions", "-F", "#{session_name}\t#{@gc-agent}"]]);
+    expect(f.calls).toEqual([
+      ["-L", "ken", "list-sessions", "-F", "#{session_id}\t#{session_name}"],
+      ...["$0", "$1", "$2", "$3"].map((id) => ["-L", "ken", "show-options", "-qv", "-t", id, "@gc-agent"]),
+    ]);
     expect(d.sessions).toEqual([
-      { name: "chess-protocol", socket: "ken", session: "agy_protocol-handwriting-scanner" },
-      { name: "security-mcp", socket: "ken", session: "codex_Locksafe" },
+      { name: "chess-protocol", socket: "ken", session: "agy_protocol-handwriting-scanner", id: "$0" },
+      { name: "security-mcp", socket: "ken", session: "codex_Locksafe", id: "$1" },
     ]);
     expect(JSON.stringify(d)).not.toMatch(/zsh_scratch|claude_private/);
     expect(d).toMatchObject({ rejected: [], unreachable: [] });
   });
   it("rejects a tag that is not a simple slug and every session sharing a duplicated tag, across servers", async () => {
     const f = fakeTmux({
-      ken: { list: "a\tdup\nb\tBad Name\nc\tok-one\nd\t../x\ne\t-lead\n" },
-      other: { list: "f\tdup\n" },
+      ken: { list: "$0\ta\n$1\tb\n$2\tc\n$3\td\n$4\te\n", tags: { $0: "dup", $1: "Bad Name", $2: "ok-one", $3: "../x", $4: "-lead" } },
+      other: { list: "$0\tf\n", tags: { $0: "dup" } },
     });
     const d = await new ExternalTmux({ sockets: ["ken", "other"], exec: f.exec }).discover();
     expect(d.sessions.map((s) => s.name)).toEqual(["ok-one"]);
@@ -64,22 +71,47 @@ describe("ExternalTmux", () => {
       { socket: "ken", session: "a", reason: "duplicate" }, { socket: "other", session: "f", reason: "duplicate" },
     ]));
   });
+  it("a session NAMED like another session's id ($0) is targeted by its own id, never by the name", async () => {
+    const f = fakeTmux({ ken: { list: "$0\tvictim\n$1\t$0\n", tags: { $1: "decoy" }, pane: { $0: "victim pane\n", $1: "decoy pane\n" } } });
+    const t = new ExternalTmux({ sockets: ["ken"], exec: f.exec, debounceMs: 0 });
+    const d = await t.discover();
+    expect(d.sessions).toEqual([{ name: "decoy", socket: "ken", session: "$0", id: "$1" }]);
+    expect(await t.capture(d.sessions[0], 5)).toBe("decoy pane");
+    await t.send(d.sessions[0], "hi");
+    expect(f.calls.filter((c) => c[2] === "capture-pane" || c[2] === "send-keys").every((c) => c[c.indexOf("-t") + 1] === "$1:")).toBe(true);
+  });
+  it("reads the tag at session scope only: no -g/-A/-w/-p, and a global- or window-only @gc-agent is not discovered", async () => {
+    // the fake models real tmux: only a session-level value is ever returned to `show-options -qv -t <id>`
+    const f = fakeTmux({ ken: { list: "$0\tglobal-only\n$1\twindow-only\n$2\ttagged\n", tags: { $2: "mine" } } });
+    const d = await new ExternalTmux({ sockets: ["ken"], exec: f.exec }).discover();
+    expect(d.sessions.map((x) => x.name)).toEqual(["mine"]);
+    expect(d.rejected).toEqual([]);
+    for (const c of f.calls.filter((x) => x[2] === "show-options")) expect(c).toEqual(["-L", "ken", "show-options", "-qv", "-t", c[5], "@gc-agent"]);
+    expect(f.calls.some((c) => c.some((a) => /@gc-agent/.test(a) && c[2] === "list-sessions"))).toBe(false);
+  });
+  it("a session that vanishes between list and show-options is skipped, not fatal", async () => {
+    const f = fakeTmux({ ken: { list: "$0\tgone\n$1\tkept\n", tags: { $1: "kept-one" } } });
+    const orig = f.exec;
+    const exec: TmuxExec = async (a) => { if (a[2] === "show-options" && a[5] === "$0") throw new Error("can't find session: $0"); return orig(a); };
+    const d = await new ExternalTmux({ sockets: ["ken"], exec }).discover();
+    expect(d.sessions.map((x) => x.name)).toEqual(["kept-one"]);
+  });
   it("a tmux server that is not running is reported, not fatal", async () => {
-    const f = fakeTmux({ ken: { list: KEN } });
+    const f = fakeTmux({ ken: { list: KEN, tags: KEN_TAGS } });
     const d = await new ExternalTmux({ sockets: ["gone", "ken"], exec: f.exec }).discover();
     expect(d.unreachable).toEqual(["gone"]);
     expect(d.sessions).toHaveLength(2);
   });
-  it("captures and types into the exact session (=name:), literal text then a separate Enter", async () => {
-    const f = fakeTmux({ ken: { list: KEN, pane: { codex_Locksafe: "a\nb\nc\n\n\n" } } });
+  it("captures and types into the exact session by its tmux id ($N:), literal text then a separate Enter", async () => {
+    const f = fakeTmux({ ken: { list: KEN, tags: KEN_TAGS, pane: { "$1": "a\nb\nc\n\n\n" } } });
     const t = new ExternalTmux({ sockets: ["ken"], exec: f.exec, debounceMs: 0 });
-    const s = { name: "security-mcp", socket: "ken", session: "codex_Locksafe" };
+    const s = { name: "security-mcp", socket: "ken", session: "codex_Locksafe", id: "$1" };
     expect(await t.capture(s, 2)).toBe("b\nc");
     await t.send(s, "-n run it;");
     expect(f.calls).toEqual([
-      ["-L", "ken", "capture-pane", "-p", "-J", "-t", "=codex_Locksafe:", "-S", "-2"],
-      ["-L", "ken", "send-keys", "-t", "=codex_Locksafe:", "-l", "--", "-n run it\\;"],
-      ["-L", "ken", "send-keys", "-t", "=codex_Locksafe:", "Enter"],
+      ["-L", "ken", "capture-pane", "-p", "-J", "-t", "$1:", "-S", "-2"],
+      ["-L", "ken", "send-keys", "-t", "$1:", "-l", "--", "-n run it\\;"],
+      ["-L", "ken", "send-keys", "-t", "$1:", "Enter"],
     ]);
   });
   it("literalArgs leaves ordinary text alone", () => {
@@ -94,7 +126,7 @@ const SECRET = Buffer.from("0123456789abcdefghij");
 const T0 = 1_800_000_000_000;
 let s: Booted | undefined;
 afterEach(() => { s?.close(); s = undefined; });
-async function start(f = fakeTmux({ ken: { list: KEN, pane: { codex_Locksafe: "$ make test\nok 12 tests\n", "agy_protocol-handwriting-scanner": "board ready\n" } } })) {
+async function start(f = fakeTmux({ ken: { list: KEN, tags: KEN_TAGS, pane: { "$1": "$ make test\nok 12 tests\n", "$0": "board ready\n" } } })) {
   const t = T0;
   s = await boot({ writes: { enabled: true }, stepup: { secret: SECRET }, external: { sockets: ["ken"], exec: f.exec, debounceMs: 0 }, now: () => t, callsPerMinute: 1000 });
   return { s, f, code: () => totp(SECRET, Math.floor(t / 1000)) };
@@ -132,7 +164,7 @@ describe("external sessions end to end", () => {
     expect(s.audit().filter((e) => e.note === "stepup write_refused_not_unlocked").map((e) => e.intent)).toEqual(["external_list", "external_peek", "external_send"]);
   });
   it("unlocked: lists the tagged sessions, peeks a bounded redacted pane, and types literal text plus Enter into the exact session", async () => {
-    const f = fakeTmux({ ken: { list: KEN, pane: { codex_Locksafe: `token ghp_${"A1b2C3d4E5f6G7h8I9j0K1l2M3n4"}\n${"x".repeat(9000)}\ntail line\n` } } });
+    const f = fakeTmux({ ken: { list: KEN, tags: KEN_TAGS, pane: { "$1": `token ghp_${"A1b2C3d4E5f6G7h8I9j0K1l2M3n4"}\n${"x".repeat(9000)}\ntail line\n` } } });
     const { s, code } = await start(f);
     const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     await s.call(tok, "unlock", { code: code() });
@@ -150,8 +182,8 @@ describe("external sessions end to end", () => {
     const sent = await s.call(tok, "send_to_external_session", { name: "security-mcp", text: "run the tests\nthen report" });
     expect(sent.structuredContent).toMatchObject({ ok: true, sent: true, name: "security-mcp" });
     expect(f.sends()).toEqual([
-      ["-L", "ken", "send-keys", "-t", "=codex_Locksafe:", "-l", "run the tests then report"],
-      ["-L", "ken", "send-keys", "-t", "=codex_Locksafe:", "Enter"],
+      ["-L", "ken", "send-keys", "-t", "$1:", "-l", "run the tests then report"],
+      ["-L", "ken", "send-keys", "-t", "$1:", "Enter"],
     ]);
     expect(extLines().map((e) => [e.intent, e.result, e.target])).toEqual([
       ["external_list", "listed:2", "external"], ["external_peek", "read", "security-mcp"], ["external_send", "sent", "security-mcp"]]);
@@ -174,12 +206,12 @@ describe("external sessions end to end", () => {
     expect(f.calls.filter((c) => c[2] === "capture-pane")).toEqual([]);
   });
   it("removing the tag revokes access at once (every call discovers afresh)", async () => {
-    const f = fakeTmux({ ken: { list: KEN, pane: { codex_Locksafe: "x\n" } } });
+    const f = fakeTmux({ ken: { list: KEN, tags: KEN_TAGS, pane: { "$1": "x\n" } } });
     const { s, code } = await start(f);
     const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     await s.call(tok, "unlock", { code: code() });
     expect((await s.call(tok, "peek_external_session", { name: "security-mcp" })).structuredContent.ok).toBe(true);
-    f.servers.ken.list = "codex_Locksafe\t\n";
+    f.servers.ken.tags = {};
     const r = await s.call(tok, "send_to_external_session", { name: "security-mcp", text: "hi" });
     expect(r.structuredContent).toMatchObject({ sent: false, reason: "not_found" });
     expect(f.sends()).toEqual([]);

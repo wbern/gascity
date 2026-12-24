@@ -44,8 +44,8 @@ export const TOOL_MANIFEST: Readonly<Record<string, ToolManifestEntry>> = {
   lock_now: { cli: null, reason: "step-up lock of this server's own write access, not a gc object", api: [] },
   mail_inbox: { cli: "gc mail inbox", api: [g("mail"), g("mail-count")] },
   mail_mark_read: { cli: "gc mail mark-read {id}", api: [p("mail-by-id-read")] },
-  mail_reply: { cli: "gc mail reply {id} -m <body>", api: ["reply-mail", g("mail-by-id")] },
-  mail_send: { cli: "gc mail send {to} -s <subject>", api: ["send-mail"] },
+  mail_reply: { cli: "gc mail reply {id} -m <body> [--notify {?notify}]", api: ["reply-mail", g("mail-by-id")] },
+  mail_send: { cli: "gc mail send {to} -s <subject> [--notify {?notify}] [--dedup <key> {?dedup}]", api: ["send-mail"] },
   peek_external_session: { cli: null, reason: "reads a tmux session outside Gas City, which gc does not manage", api: [] },
   peek_session: { cli: "gc session peek {session}", api: [SESSIONS, TRANSCRIPT] },
   read_more: { cli: LOGS, api: [SESSIONS, SESSION, PENDING, TRANSCRIPT], spoken: true },
@@ -80,19 +80,28 @@ function valueOf(v: unknown): string | undefined {
   return s;
 }
 
-/** A template with the tool's arguments filled in: shell-quoted and redacted values, `<name>` for a required argument not given, optional groups dropped. */
+/** A template with the tool's arguments filled in: shell-quoted and redacted values, `<name>` for a required argument not given, optional groups dropped.
+ *  `{?name}` prints nothing and counts as given only when the argument is true or non-empty text, so a group can carry a flag (`[--notify {?notify}]`).
+ *  Only the template's own separators are collapsed to one space: a value is put in after that, so it keeps its spacing inside its quotes. */
 export function renderCli(template: string, args: Record<string, unknown>): string {
+  const values: string[] = [];
+  const hold = (v: string): string => `\u0000${values.push(v) - 1}\u0000`;
   const fill = (part: string, onMissing: "keep" | "drop"): string | undefined => {
     let missing = false;
-    const out = part.replace(/\{([a-z_]+)\}/g, (_, name: string) => {
+    const out = part.replace(/\{(\??)([a-z_]+)\}/g, (_, test: string, name: string) => {
+      if (test) {
+        const a = args[name];
+        if (a === true || (typeof a === "string" && a !== "")) return "";
+        missing = true; return "";
+      }
       const v = valueOf(args[name]);
       if (v === undefined) { missing = true; return `<${name}>`; }
-      return shellQuote(redactText(v));
+      return hold(shellQuote(redactText(v)));
     });
     return missing && onMissing === "drop" ? undefined : out;
   };
   const withoutOptionals = template.replace(/\[([^\]]*)\]/g, (_, group: string) => fill(group, "drop") ?? "");
-  return (fill(withoutOptionals, "keep") ?? "").replace(/\s+/g, " ").trim();
+  return (fill(withoutOptionals, "keep") ?? "").replace(/\s+/g, " ").trim().replace(/\u0000(\d+)\u0000/g, (_, i: string) => values[Number(i)]);
 }
 
 /** A result that refused, failed or did nothing is not "the same as" a command, so it is left exactly as it is. */

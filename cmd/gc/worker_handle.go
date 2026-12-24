@@ -72,6 +72,7 @@ func workerFactoryWithAttribution(
 		resolveTransport = func(template, provider string) string {
 			agentCfg, ok := resolveAgentIdentity(cfg, template, rigContext)
 			if ok {
+				agentCfg = agentCfg.BindPoolSessionProvider(provider)
 				resolved, err := config.ResolveProvider(
 					&agentCfg,
 					&cfg.Workspace,
@@ -1053,6 +1054,7 @@ func resolveWorkerRuntimeProviderWithConfigAndMetadata(cfg *config.City, info se
 	found, foundAgent := resolveAgentIdentity(cfg, info.Template, "")
 	if session.UseAgentTemplateForProviderResolution(sessionKind, metadata, info.Provider, found.Provider, foundAgent) {
 		if foundAgent {
+			found = found.BindPoolSessionProvider(info.Provider)
 			if resolved, err := config.ResolveProvider(&found, &cfg.Workspace, cfg.Providers, exec.LookPath); err == nil {
 				return resolved, config.ResolveSessionCreateTransport(found.Session, resolved)
 			}

@@ -42,6 +42,7 @@ func configuredSessionTransportResolution(cfg *config.City, template, provider s
 		return "", false
 	}
 	if agentCfg, ok := resolveSessionTemplateAgent(cfg, template); ok {
+		agentCfg = agentCfg.BindPoolSessionProvider(provider)
 		resolved, err := config.ResolveProvider(
 			&agentCfg,
 			&cfg.Workspace,

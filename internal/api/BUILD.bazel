@@ -544,6 +544,7 @@ go_test(
         "session_pending_check_test.go",
         "session_program_status_test.go",
         "session_provider_kind_test.go",
+        "session_provider_pool_test.go",
         "session_reassign_split_test.go",
         "session_resolution_live_query_test.go",
         "session_resolution_path_alias_test.go",

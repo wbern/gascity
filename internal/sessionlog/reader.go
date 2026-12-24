@@ -1652,6 +1652,14 @@ func DerivesActivityFromHistory(provider string) bool {
 	return ProviderFamily(provider) == "zcode"
 }
 
+// DerivesActivityFromTurns reports whether a family's tail activity is its
+// transcript's turn state (ExtractAntigravityTailMetaFromSearchPaths), a claim
+// about one conversation that only that conversation's own transcript may
+// make, never a file discovered by work directory.
+func DerivesActivityFromTurns(provider string) bool {
+	return ProviderFamily(provider) == "antigravity"
+}
+
 // ProviderFamily returns the canonical transcript provider family for provider.
 func ProviderFamily(provider string) string {
 	p := strings.ToLower(strings.TrimSpace(provider))

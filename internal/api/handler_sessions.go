@@ -17,6 +17,7 @@ import (
 	"github.com/gastownhall/gascity/internal/reconcilekey"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
+	"github.com/gastownhall/gascity/internal/sessionlog"
 	"github.com/gastownhall/gascity/internal/worker"
 )
 
@@ -789,6 +790,15 @@ func (s *Server) applySessionModelContext(resp *sessionResponse, info session.In
 		resp.ContextWindow = &meta.ContextUsage.ContextWindow
 	}
 	resp.Activity = meta.Activity
+	if resp.Activity != "" && allowWorkdirTranscriptDiscovery && sessionlog.DerivesActivityFromTurns(transcriptProvider) {
+		// A turn-derived activity speaks for one conversation: drop it when
+		// work-dir discovery, not the session's key, found the file.
+		lookupInfo := info
+		lookupInfo.WorkDir = workDir
+		if session.ResolveKeyedTranscriptPath(lookupInfo, s.sessionLogPaths()) != sessionFile {
+			resp.Activity = ""
+		}
+	}
 }
 
 // resolveSessionTranscriptFile picks the exact transcript file for one session.
@@ -934,6 +944,7 @@ func resolveProviderForSessionOptions(info session.Info, metadata map[string]str
 		if !agentFound {
 			return nil, fmt.Errorf("agent template %q not found", info.Template)
 		}
+		agent = agent.BindPoolSessionProvider(info.Provider)
 		return config.ResolveProvider(&agent, &cfg.Workspace, cfg.Providers, exec.LookPath)
 	}
 	var lastErr error

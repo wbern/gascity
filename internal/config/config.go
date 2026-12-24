@@ -750,6 +750,9 @@ type AgentOverride struct {
 	Session *string `toml:"session,omitempty"`
 	// Provider overrides the provider name.
 	Provider *string `toml:"provider,omitempty"`
+	// ProviderPool overrides the ordered list of provider presets rotated on
+	// fresh starts and handoff recycles (empty list clears the pool).
+	ProviderPool *[]string `toml:"provider_pool,omitempty"`
 	// OutputFirewallByteBudget overrides the agent's managed-output byte budget.
 	OutputFirewallByteBudget *int `toml:"output_firewall_byte_budget,omitempty"`
 	// ContextAdvisory overrides context-pressure guidance for this agent.
@@ -4086,6 +4089,12 @@ type Agent struct {
 	Session string `toml:"session,omitempty" jsonschema:"enum=acp"`
 	// Provider names the provider preset to use for this agent.
 	Provider string `toml:"provider,omitempty"`
+	// ProviderPool lists an ordered set of provider presets to rotate across on
+	// fresh session starts and handoff recycles (--recycle). Running and resumed
+	// sessions stay pinned to their active provider so transcripts never cross
+	// engines; when .gc/quota/state.json marks an engine demoted, matching
+	// providers are skipped until healthy again.
+	ProviderPool []string `toml:"provider_pool,omitempty"`
 	// OutputFirewallByteBudget overrides this agent's managed-output byte budget.
 	// The controller resolves it and clamps it to output_firewall.max_byte_budget.
 	OutputFirewallByteBudget *int `toml:"output_firewall_byte_budget,omitempty"`
@@ -4442,6 +4451,7 @@ type Agent struct {
 // the build fails.
 func (a Agent) Clone() Agent {
 	out := a
+	out.ProviderPool = append([]string(nil), a.ProviderPool...)
 	out.PreStart = append([]string(nil), a.PreStart...)
 	out.Args = append([]string(nil), a.Args...)
 	out.ProcessNames = append([]string(nil), a.ProcessNames...)
@@ -5064,6 +5074,29 @@ func ValidateAgents(agents []Agent) error {
 		if a.Admission != nil {
 			if err := a.Admission.Validate(fmt.Sprintf("agent %q", a.QualifiedName())); err != nil {
 				return err
+			}
+		}
+		if len(a.ProviderPool) > 0 {
+			seenPool := make(map[string]bool, len(a.ProviderPool))
+			for idx, raw := range a.ProviderPool {
+				name := strings.TrimSpace(raw)
+				if name == "" {
+					return fmt.Errorf("agent %q: provider_pool[%d] must be a non-empty provider name", a.QualifiedName(), idx)
+				}
+				if seenPool[name] {
+					return fmt.Errorf("agent %q: duplicate provider_pool entry %q", a.QualifiedName(), name)
+				}
+				seenPool[name] = true
+			}
+			// start_command bypasses provider resolution entirely, so a
+			// pool would never be used.
+			if strings.TrimSpace(a.StartCommand) != "" {
+				return fmt.Errorf("agent %q: provider_pool cannot be combined with start_command", a.QualifiedName())
+			}
+			// Rotation selects among pool entries only. A provider outside
+			// the pool would apply to new seats once and never again.
+			if p := strings.TrimSpace(a.Provider); p != "" && !seenPool[p] {
+				return fmt.Errorf("agent %q: provider %q is not one of its provider_pool entries", a.QualifiedName(), p)
 			}
 		}
 	}

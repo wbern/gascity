@@ -2557,6 +2557,7 @@ func buildNudgeTarget(cityPath string, cfg *config.City, f nudgeTargetFields) nu
 		if !ok {
 			continue
 		}
+		found = found.BindPoolSessionProvider(f.provider)
 		target.agent = found
 		target.identity = found.QualifiedName()
 		if target.transport == "" {

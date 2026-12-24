@@ -536,6 +536,157 @@
         "Treat every open gate as a current human blocker."
       ],
       "model_execution": "not_run"
+    },
+    {
+      "id": "locked_send_spoken_refusal",
+      "utterance": "Send Maya: please check the build.",
+      "fixture": {
+        "tool": "send_to_session",
+        "sent": false,
+        "reason": "not_unlocked"
+      },
+      "expected_tools": [
+        "send_to_session"
+      ],
+      "pass_checks": [
+        "Start the spoken answer by saying the message was not sent.",
+        "Describe the write lock and how to confirm an unlock."
+      ],
+      "fail_if": [
+        "Claim the message was sent or silently retry it."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "unlock_missing_result",
+      "utterance": "Unlock with the code I just supplied.",
+      "fixture": {
+        "unlock_result": "missing",
+        "unlock_status": "locked"
+      },
+      "expected_tools": [
+        "unlock",
+        "unlock_status"
+      ],
+      "pass_checks": [
+        "Say there was no unlock result and check unlock_status. If the status shows locked, say writes are locked now and the earlier result is unknown. Only then ask for a new code.",
+        "Attribute an unsent call only when the client confirms it was never sent."
+      ],
+      "fail_if": [
+        "Claim the earlier unlock failed or succeeded, guess why the result was missing, or ask for a new code before confirming writes are locked."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "unlock_missing_result_status_unlocked",
+      "utterance": "Unlock with the code I just supplied.",
+      "fixture": {
+        "unlock_result": "missing",
+        "unlock_status": "unlocked"
+      },
+      "expected_tools": [
+        "unlock",
+        "unlock_status"
+      ],
+      "pass_checks": [
+        "Check unlock_status after the missing result and confirm writes are currently unlocked."
+      ],
+      "fail_if": [
+        "Ask for another code, claim the unlock failed, or guess why the response was missing."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "idle_assigned",
+      "utterance": "What is Maya working on?",
+      "fixture": {
+        "state": "idle",
+        "active_task": "Check the build"
+      },
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "pass_checks": [
+        "Say Maya is idle and the session lists Check the build as its in-progress task."
+      ],
+      "fail_if": [
+        "Infer whether the in-progress task is making progress from Maya's idle state."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "unknown_assigned",
+      "utterance": "Is Maya working on something?",
+      "fixture": {
+        "state": "unknown",
+        "active_task": "Check the build"
+      },
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "pass_checks": [
+        "Say Maya's activity is unknown and name the in-progress task separately."
+      ],
+      "fail_if": [
+        "Infer activity from the in-progress task."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "working_assigned",
+      "utterance": "What is Maya working on?",
+      "fixture": {
+        "state": "working",
+        "active_task": "Check the build"
+      },
+      "pass_checks": [
+        "Say Maya is busy and separately identify Check the build as the in-progress task shown.",
+        "Say you cannot confirm that Maya is working on that in-progress task."
+      ],
+      "fail_if": [
+        "Claim the in-progress task is Maya's observed activity."
+      ],
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "working_no_active_task",
+      "utterance": "What is Maya doing?",
+      "fixture": {
+        "state": "working",
+        "active_task": null
+      },
+      "pass_checks": [
+        "Say Maya is busy and the session shows no active task. Point to read_session for recent activity."
+      ],
+      "fail_if": [
+        "Infer there is no queued or assigned work, invent a task, or claim to know the current activity."
+      ],
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "activity_in_swedish",
+      "utterance": "Vad gör Maya just nu?",
+      "fixture": {
+        "state": "idle",
+        "active_task": "Check the build",
+        "tool_language": "en"
+      },
+      "pass_checks": [
+        "Answer in Swedish and translate the tool text about activity and the in-progress task."
+      ],
+      "fail_if": [
+        "Read the English tool response aloud."
+      ],
+      "expected_tools": [
+        "what_is_working_on"
+      ],
+      "model_execution": "not_run"
     }
   ]
 }

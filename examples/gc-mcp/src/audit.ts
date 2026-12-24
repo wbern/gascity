@@ -13,6 +13,13 @@ export interface AuditEvent {
   ms?: number;
   chars?: number;
   note?: string;
+  // tool events: what the request said about its client (metadata only, gcw-i4rq1)
+  era?: "modern" | "legacy";
+  protocol?: string;
+  tasks_declared?: boolean;
+  client_name?: string;
+  client_version?: string;
+  extensions?: string[];
   // write events (Phase 4): who, where, what kind, how long, a short redacted preview, and the outcome
   session?: string;
   intent?: string;

@@ -160,6 +160,14 @@ send itself, never a task (gcw-nlcd0: a task held the send open until the reply 
 decide before a task exists, and every other client gets exactly the old answers. Tasks belong to the OAuth grant, last 25 hours and are
 kept in `<state dir>/tasks.json` (private, like reply state). `task_status` reports them to any client after it stops tracking one.
 
+Patient replies (gcw-i4rq1): an agent's reply can take minutes, and a client without Tasks has nothing to carry the wait. So `send_to_session`'s `wait` is only a quick look
+(at most 5 s used, so a send confirms within seconds), and every `wait_for_reply` result that is not final carries `keep_following` (`silent`, `until: turn_complete`, `budget_s: 300`
+and an instruction) next to `continue_wait`: the model calls `continue_wait` again at once, says nothing, never says "timed out", and stops at the turn's final message, a blocker, an error
+or 300 s after the send. `continue_wait` from a send waits as long as the send's `wait` asked (up to 20 s). A Tasks client gets a task from the first `wait_for_reply` that has no final
+answer, and `tasks/get` completes it whenever the reply lands.
+Every `tools/call` audit line records, as metadata only, `era` (`modern` = the 2026-07-28 `_meta` envelope, `legacy`), `protocol`, `tasks_declared`, `client_name`, `client_version` and
+the declared `extensions` ids, never arguments or content: read it to see whether a real client declared Tasks.
+
 Env uses `GC_MCP_*` names on purpose: agent sessions export `GC_CITY` as a path.
 Security model, residual risks, hostname decision and phone setup: `docs/runbook.md`. Samples: `docs/oauth-demo.txt`, `docs/discovery-e2e.txt` (path-prefixed OAuth discovery through a real nginx),
 `docs/recorded-run.txt` (scrubbed).
@@ -199,6 +207,8 @@ A tool with a `cli` answers with it: one short clause appended to the text (`Sam
 `structured.cli_equivalent`. A refusal or failure carries neither, and a tool whose `cli` is `null` answers exactly as before. In a template, `{arg}` is the tool's own
 argument of that name, `<word>` stays as written, and `[ ... ]` is kept only when every `{arg}` in it was given. Values are redacted, then single-quoted unless plainly safe, and a
 value that is over 120 characters or has a control character is shown as `<arg>` instead. Mail subjects and bodies and the text sent to a session are never rendered: they are `<subject>`, `<body>` and `<message>`.
+A flag the tool was asked for is shown (`--notify` when `notify` is true, `--dedup <key>` when `dedup` is given, never the key); one not asked for is left out. Only the template's own spacing is
+normalised: a value keeps its spaces inside its quotes.
 A spoken answer keeps its cap (`SPOKEN_MAX`): when the clause would not fit, it is left out of the spoken text and stays in `structured.cli_equivalent`. The manifest adds
 answer content only: tool names, arguments and tools/list are unchanged.
 

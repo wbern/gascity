@@ -299,6 +299,7 @@ var soleMatchProbes = map[string]string{
 	".gc/storage-window.json":          ".gc/storage-window.json",
 	".gc/snapshots/**":                 ".gc/snapshots/20261104T000000Z/manifest.json",
 	".gc/mcp-adopted/**":               ".gc/mcp-adopted/claude/settings.json",
+	".gc/quota/**":                     ".gc/quota/state.json",
 	".gc/emergency/**":                 ".gc/emergency/spool/1.json",
 	".gc/jsonl-archive/**":             ".gc/jsonl-archive/2026-01.jsonl",
 	".gc/jsonl-export-state.json":      ".gc/jsonl-export-state.json",

@@ -103,6 +103,10 @@ func stampSessionCurrentClaimVia(front sessionFrontGetter, sessionID, beadID str
 // through the same routed front door the claim back-channel writes through, so a
 // [beads.classes.sessions] relocation reaches the fence too.
 //
+// An open drain admission against the session's current incarnation counts as
+// draining too (session.Store.DrainAdmissionOpen): the row's state does not move
+// until the stop lands, but the execution fence already refuses new work.
+//
 // Any state OTHER than draining — including a closed row, whose runtime state
 // GetState reports as empty — is not this fence's business. A closed or
 // superseded incarnation is the runtime-identity fence's stale-session lane, and
@@ -127,7 +131,13 @@ func sessionDrainPendingVia(front sessionFrontGetter, sessionID string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	return state == session.StateDraining, nil
+	if state == session.StateDraining {
+		return true, nil
+	}
+	// A controller drain writes only an admission into the seat's work_started
+	// cell; the row stays undrained until the stop lands. RecordStartedClaim
+	// refuses from that moment, so the fences must too, before a claim is minted.
+	return sessFront.DrainAdmissionOpen(sessionID)
 }
 
 // hookResolveSessionWorkDir returns the checkout the session identified by

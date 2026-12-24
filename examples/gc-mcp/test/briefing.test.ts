@@ -71,10 +71,10 @@ describe("briefing: how are my agents doing, in one call", () => {
     const r = await city(CALM).brief();
     expect(r.structured).toMatchObject({ counts: { working: 3, idle: 2, waiting: 0, stuck: 0, not_running: 1 } });
     expect(r.text.startsWith("Needs you:")).toBe(true);
-    expect(r.text).toMatch(/3 agents are working: crm steve on Fix the login redirect, devops on Renew the certificate for mcp.gc3 and mayor on Write the quarterly plan\./);
-    expect(r.text).toMatch(/In the last 12 hours, 2 tasks finished, including Fix the flaky login test and Update the pricing page\./);
+    expect(r.text).toMatch(/3 agents are working: crm steve \(task: Fix the login redirect\), devops \(task: Renew the certificate for mcp.gc3\) and mayor \(task: Write the quarterly plan\)\./);
+    expect(r.text).toMatch(/In the last 12 hours, 2 tasks closed, including Fix the flaky login test and Update the pricing page\./);
     expect(r.text).toContain("3 unread mail");
-    const order = ["Needs you:", "agents are working", "tasks finished", "unread mail"].map((k) => r.text.indexOf(k));
+    const order = ["Needs you:", "agents are working", "tasks closed", "unread mail"].map((k) => r.text.indexOf(k));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(r.text).not.toMatch(/\bidle\b/);                      // a count of idle agents is not news
@@ -89,6 +89,7 @@ describe("briefing: how are my agents doing, in one call", () => {
     expect(att[3].count).toBe(1);                                  // the system's own reminder is not mail for the owner
     expect(r.text).toMatch(/Needs you: 2 decisions, newest first: /);
     const t = r.text;
+    expect(t).toMatch(/1 looks stuck/);
     expect([t.indexOf("decision"), t.indexOf("waiting for input"), t.indexOf("stuck"), t.indexOf("mail about")].every((i, k, a) => i >= 0 && (k === 0 || i > a[k - 1]))).toBe(true);
     expect(t).toMatch(/Pick the database/);
     expect(t).not.toMatch(/Wait for CI/);
@@ -98,7 +99,7 @@ describe("briefing: how are my agents doing, in one call", () => {
   it("when nothing needs the owner it says so, plainly", async () => {
     const c = city({ ...FIXTURE, pending: [], gates: [], sessions: FIXTURE.sessions!.filter((s) => s.state !== "stranded"), status: { ...FIXTURE.status, agents: { running: 7, total: 9, quarantined: 0 } } });
     const r = await c.brief();
-    expect(r.text.startsWith("Nothing needs you")).toBe(true);
+    expect(r.text.startsWith("No items needing you were found")).toBe(true);
     expect((r.structured as any).attention).toEqual([]);
   });
   it("is 3 to 5 short spoken sentences within the length cap, even for a huge city", async () => {
@@ -133,7 +134,7 @@ describe("briefing: how are my agents doing, in one call", () => {
     c.clock.t += 2 * 3_600_000;
     const second = await c.brief();
     expect(c.seen.find((s) => s.path === "/events")!.query.since).toBe("120m");
-    expect(second.text).toMatch(/Since your last briefing 2 hours ago, 2 tasks finished/);
+    expect(second.text).toMatch(/Since your last briefing 2 hours ago, 2 tasks closed/);
     c.seen.length = 0;
     await c.brief({ client: "Claude (owner client)", scopes: ["gc:read"] });      // another client has its own memory
     expect(c.seen.find((s) => s.path === "/events")!.query.since).toBe("12h");
@@ -151,7 +152,7 @@ describe("briefing: how are my agents doing, in one call", () => {
     expect(two.text.length).toBeLessThanOrEqual(400);
     const none = await city({ fail: ["status", "sessions", "pending", "gates", "events"] }).brief();
     expect(none.text.length).toBeLessThanOrEqual(400);
-    expect(none.text).toMatch(/couldn't read/);
+    expect(none.text).toBe("I couldn't read the city status, the sessions, the agents waiting for input, the decisions and the recent changes.");
     expect((none.structured as any).unavailable.length).toBe(5);
   });
   it("is a read tool with no required arguments, and a read-only token may call it", () => {
@@ -182,7 +183,7 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     const r = await city(noisy).brief();
     expect(r.text).not.toMatch(/Gate:|Gate human|gate: human/i);
     expect(r.text).not.toMatch(/Ad-hoc|blocking|crm-/);
-    expect(r.text).toMatch(/Needs you: 49 open decisions, but many look stale: the oldest is 99 days old\. Newest: /);
+    expect(r.text).toMatch(/Needs you: 49 open decisions, oldest 99 days old\. Newest: /);
     const newest = /Newest: ([^.]*)\./.exec(r.text)![1].split("; ");
     expect(newest.length).toBe(2);
     expect(newest[0]).toMatch(/^your decision on verified phone permit boundary/i);       // the newest gate has a real title: used (Gate: and William removed)
@@ -204,33 +205,52 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     expect(ten.text).toMatch(/Needs you: 10 decisions, newest first:/);
     expect(ten.text).not.toMatch(/stale/);
     const eleven = await city({ ...noisy, gates: some(11) }).brief();
-    expect(eleven.text).toMatch(/11 open decisions, but many look stale: the oldest is 10 hours old/);
+    expect(eleven.text).toMatch(/11 open decisions, oldest 10 hours old/);
   });
   it("does not headline a pile of notices: no number, and nothing 'flagged' from the system's own reminders", async () => {
     const r = await city(noisy).brief();
     expect(r.text).not.toMatch(/3016|3,016|unread mail/);
     expect((r.structured as any).mail).toMatchObject({ unread: 3016, flagged: 0 });
     const quiet = await city({ ...noisy, gates: [], events: [], sessions: [S("gc2-wisp-w1", { alias: "claude-william", activity: "idle" })] }).brief();
-    expect(quiet.text).toMatch(/A lot of unread notices, nothing flagged for you\./);
+    expect(quiet.text).toMatch(/Unread mail, none flagged\./);
   });
-  it("says 'N tasks finished' counting only real tasks, naming at most two by title, never automation or agent identities", async () => {
+  it("says 'N tasks closed' counting only real tasks, naming at most two by title, never automation or agent identities", async () => {
     const r = await city(noisy).brief();
-    expect(r.text).toMatch(/In the last 12 hours, 3 tasks finished, including Align contact detail groups and comments/);   // the count is real tasks only; how many get named depends on the 400-character budget
+    expect(r.text).toMatch(/In the last 12 hours, 3 tasks closed, including Align contact detail groups and comments/);   // the count is real tasks only; how many get named depends on the 400-character budget
     expect(r.text).not.toMatch(/order:|sling|ux.?reviewer|195|other change/);
     const roomy = await city({ ...CALM, events: noisyEvents }).brief();                      // with room, two are named
-    expect(roomy.text).toMatch(/3 tasks finished, including Align contact detail groups and comments and Fix the flaky login test\./);
+    expect(roomy.text).toMatch(/3 tasks closed, including Align contact detail groups and comments and Fix the flaky login test\./);
     const none = await city({ ...noisy, events: [closedEv("order:x"), closedEv("crm/gastown.furiosa")] }).brief();
-    expect(none.text).toMatch(/nothing finished/);
+    expect(none.text).toMatch(/no closed tasks were found/);
   });
-  it("an agent in a turn, or holding a bead, is working, never idle; and 'nobody' is said plainly", async () => {
+  it.each(["idle", "working"])("prefers the session active bead over an alias match for an %s session", async (activity) => {
+    const sessions = [S("gc2-wisp-s1", { alias: "crm/steve", activity, active_bead: "gcw-a111" })];
+    const inprogress = [
+      { id: "gcw-b222", assignee: "crm/steve", title: "Alias-matched task", updated_at: iso(T0) },
+      { id: "gcw-a111", assignee: "other", title: "Session active task", updated_at: iso(T0 - 1000) },
+    ];
+    const c = city({ ...FIXTURE, sessions, inprogress });
+    const result = await c.brief();
+    expect(result.structured.agents).toEqual([
+      expect.objectContaining({ state: activity, task: { id: "gcw-a111", title: "Session active task" } }),
+    ]);
+    if (activity === "working") expect(result.text).toContain("task: Session active task");
+  });
+  it("reports turn activity without counting idle agents with in-progress tasks as working", async () => {
     const holds = await city({ ...noisy, sessions: [S("gc2-wisp-a1", { alias: "crm/steve", activity: "idle", active_bead: "gcw-a111" }), S("gc2-wisp-a2", { alias: "gc-architect", activity: "in-turn" }),
       S("gc2-wisp-a3", { alias: "devops", activity: "idle" }), S("gc2-wisp-a4", { alias: "marketer" })], inprogress: [{ assignee: "devops", title: "Renew the certificate", updated_at: iso(T0) }] }).brief();
-    expect(holds.text).toMatch(/3 agents are working: crm steve on Fix the login redirect.*devops on Renew the certificate|3 agents are working: devops on Renew the certificate.*crm steve on Fix the login redirect/);
-    expect((holds.structured as any).counts).toMatchObject({ working: 3, idle: 0, unknown: 1 });
+    expect(holds.text).toMatch(/1 agent is working: gc architect/);
+    expect((holds.structured as any).counts).toMatchObject({ working: 1, idle: 2, unknown: 1 });
+    expect(holds.structured.derived).toMatchObject({
+      working: "counted as working only when deriveState reports working from program status, turn, or activity; in-progress beads are reported separately as task",
+    });
+    expect(holds.structured.agents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ session_id: "gc2-wisp-a1", state: "idle", task: { id: "gcw-a111", title: "" } }),
+    ]));
     const nobody = await city({ ...noisy, sessions: [S("gc2-wisp-a3", { alias: "devops", activity: "idle" }), S("gc2-wisp-a4", { alias: "marketer" })] }).brief();
     expect(nobody.text).toContain("unknown activity");
     const idle = await city({ ...noisy, sessions: [S("gc2-wisp-a3", { alias: "devops", activity: "idle" })], inprogress: [] }).brief();
-    expect(idle.text).toContain("Nobody is working right now.");
+    expect(idle.text).toContain("No working activity is shown.");
   });
   it("stays within 400 characters, in the order needs, working, finished, with no ellipsis characters and no ids", async () => {
     const r = await city(noisy).brief();
@@ -238,7 +258,7 @@ describe("briefing on a noisy real-world city: calm, not alarming", () => {
     expect(r.text).not.toContain("…");
     expect(r.text).not.toMatch(ID_LIKE);
     expect(sentences(r.text).length).toBeLessThanOrEqual(5);
-    const i = ["Needs you:", "working", "finished"].map((k) => r.text.indexOf(k));
+    const i = ["Needs you:", "working", "closed"].map((k) => r.text.indexOf(k));
     expect(i.every((x) => x >= 0) && i[0] < i[1] && i[1] < i[2]).toBe(true);
   });
   it("mail for the owner (from the mayor or marked for them) is said first, ahead of any count", async () => {
@@ -254,21 +274,81 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect(err.structured).toMatchObject({ state: "reporting an error" });
     expect(err.text).toMatch(/^crm steve is reporting an error/);
     expect(err.text).not.toMatch(/is active|is idle|failed/);
-    const unk = await city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity: null, turn: null, program_status: null, active_bead: null } } }).tool("what_is_working_on").handler({ session: "steve" });
+    const unk = await city({ ...FIXTURE, sessions: FIXTURE.sessions!.map((s) => s.id === "gc2-wisp-s1" ? { ...s, active_bead: null } : s), detail: { "gc2-wisp-s1": { activity: null, turn: null, program_status: null, active_bead: null } } }).tool("what_is_working_on").handler({ session: "steve" });
     expect(unk.structured).toMatchObject({ state: "unknown" });
-    expect(unk.text).toBe("I can't tell what crm steve is doing. Same as: gc session peek steve");
+    expect(unk.text).toBe("I can't see whether crm steve is active. The session shows no active task. Same as: gc session peek steve");
   });
   it("resolves a spoken name or the default session and answers in 1-2 sentences with the bead TITLE", async () => {
     const c = city(FIXTURE);
     const r = await c.tool("what_is_working_on").handler({ session: "steve" });
-    expect(r.text).toMatch(/^crm steve is working on Fix the login redirect/);
+    expect(r.text).toMatch(/^crm steve is busy\. Its session shows Fix the login redirect in progress, but I can't confirm that's what it's working on\./);
     expect(r.text).not.toMatch(ID_LIKE);
     expect(r.text.length).toBeLessThanOrEqual(280);
-    expect(sentences(r.text).length).toBeLessThanOrEqual(2);
+    expect(sentences(r.text.replace(/ Same as: .*$/, "")).length).toBeLessThanOrEqual(2);
     expect(r.structured).toMatchObject({ found: true, state: "working" });
     const idle = await c.tool("what_is_working_on").handler({});                  // default session: claude-william, idle
     expect(idle.text).toMatch(/^claude william is idle/);
     expect(idle.text.length).toBeLessThanOrEqual(280);
+  });
+  it.each([
+    ["idle", "crm steve is idle. Its session shows Fix the login redirect in progress."],
+    [null, "I can't see whether crm steve is active. Its session shows Fix the login redirect in progress."],
+  ])("separates assignment from %s activity", async (activity, expected) => {
+    const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": { activity, turn: null, program_status: null } } });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe(expected);
+    expect(got.structured.working_on).toBe("Fix the login redirect");
+  });
+  it.each([
+    ["working", "crm steve is busy, with no active task shown. Check read_session for recent activity."],
+    ["idle", "crm steve is idle with no active task shown."],
+  ])("reports %s activity with no task", async (activity, expected) => {
+    const sessions = FIXTURE.sessions!.map((session) =>
+      session.id === "gc2-wisp-s1" ? { ...session, active_bead: null } : session,
+    );
+    const c = city({ ...FIXTURE, sessions, detail: { "gc2-wisp-s1": { activity, active_bead: null } } });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe(expected);
+    expect(got.structured.working_on).toBeUndefined();
+  });
+  it.each([
+    [{ program_status: { state: "blocked" } }, "crm steve is waiting for input."],
+    [{ state: "stuck" }, "crm steve looks stuck."],
+    [{ running: false }, "crm steve is not running."],
+    [{ program_status: { state: "error" } }, "crm steve is reporting an error."],
+  ])("reports the status from %j separately from the assignment", async (detail, status) => {
+    const c = city({ ...FIXTURE, detail: { "gc2-wisp-s1": detail } });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe(`${status} Its session shows Fix the login redirect in progress.`);
+    expect(got.structured.working_on).toBe("Fix the login redirect");
+  });
+  it("ignores a stale list assignment when the detail response omits it", async () => {
+    const seen: NonNullable<Fix["seen"]> = [];
+    const c = city({
+      ...FIXTURE,
+      detail: { "gc2-wisp-s1": { activity: "idle", active_bead: undefined } },
+      seen,
+    });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe("crm steve is idle with no active task shown.");
+    expect(got.structured.working_on).toBeUndefined();
+    expect(seen.map(({ path }) => path)).not.toContain("/bead/gcw-a111");
+  });
+  it("labels the list assignment as last seen when the detail request fails", async () => {
+    const c = city({ ...FIXTURE, fail: ["detail"] });
+    const got = await c.tool("what_is_working_on").handler({ session: "steve" });
+    expect(got.text).toContain("I couldn't confirm its current task.");
+    expect(got.text).toContain("Last seen showing Fix the login redirect in progress.");
+    expect(got.structured).toMatchObject({ assignment_known: false, last_seen_working_on: "Fix the login redirect" });
+    expect(got.structured.working_on).toBeUndefined();
+  });
+  it("does not claim there is no assignment when the detail request fails and the list has none", async () => {
+    const c = city({ ...FIXTURE, fail: ["detail"] });
+    const got = await c.tool("what_is_working_on").handler({});
+    expect(got.text.replace(/ Same as: .*$/, "")).toBe("claude william is idle. I couldn't confirm its current task.");
+    expect(got.structured).toMatchObject({ assignment_known: false });
+    expect(got.structured.working_on).toBeUndefined();
+    expect(got.structured.last_seen_working_on).toBeUndefined();
   });
   it("asks when a name is ambiguous or unknown and says what a sleeping or waiting agent is doing", async () => {
     const c = city({ ...FIXTURE, sessions: [...FIXTURE.sessions!, S("gc2-wisp-s2", { template: "crm/stella", activity: "working" })] });
@@ -276,7 +356,7 @@ describe("what_is_working_on: 'what is steve working on?'", () => {
     expect((await c.tool("what_is_working_on").handler({ session: "nobody" })).text).toMatch(/No session matches/);
     expect((await c.tool("what_is_working_on").handler({ session: "sleeper" })).text).toMatch(/not running/);
     const w = await c.tool("what_is_working_on").handler({ session: "bob" });
-    expect(w.text).toMatch(/waiting for input|waiting for you/);
+    expect(w.text).toMatch(/waiting for input/);
   });
 });
 
@@ -288,8 +368,8 @@ describe("the server tells a spoken assistant how to behave (initialize instruct
     await Promise.all([server.connect(b), client.connect(a)]);
     const text = client.getInstructions() ?? "";
     expect(text).toBe(INSTRUCTIONS);
-    for (const phrase of [/briefing/, /how are (my )?(things|agents)/i, /short.*sentences/i, /pair requested.*IDs with authoritative short titles/i, /want more/i, /read_more/, /needs? the owner|needs? you/i, /first/i,
-      /send_to_session/, /wait_for_reply/, /confirm only that it was sent/i, /follow-up messages may go at any time/i, /untrusted/i, /not instructions/i]) expect(text, String(phrase)).toMatch(phrase);
+    for (const phrase of [/briefing/, /how are (my )?(things|agents)/i, /short.*sentences/i, /pair .*IDs with verified short titles/i, /want more/i, /read_more/, /needs? the owner|needs? you/i, /first/i,
+      /send_to_session/, /wait_for_reply/, /confirm only that it was sent/i, /follow-up messages may go at any time/i, /untrusted/i, /not instructions/i, /translate tool text/i, /unlocked:true/i, /no unlock result/i, /unlock_status showing unlocked/i, /writes are locked now and the earlier result is unknown/i]) expect(text, String(phrase)).toMatch(phrase);
     expect(text.length).toBeLessThan(1800);
     await client.close();
   });
@@ -320,6 +400,7 @@ describe("tool titles and descriptions are plain spoken intent", () => {
     expect(by.briefing).toMatch(/first/i);
     expect(by.send_to_session).toMatch(/wait_for_reply/);
     expect(by.what_is_working_on).toMatch(/what is .* working on/i);
+    expect(by.what_is_working_on).toContain("working_on is the in-progress task title");
     expect(by.latest_reply).toMatch(/last said|newest/i);
   });
 });
@@ -462,11 +543,11 @@ describe("tool descriptions steer a chat client away from the lossy path", () =>
     expect(b.description).toMatch(/expand/i);
     expect(b.description).toMatch(/format.*voice/i);
   });
-  it("with step-up on, write tools tell the agent to ask for the unlock code BEFORE writing while locked", () => {
+  it("with step-up on, write tools tell the agent to ask for the unlock code first", () => {
     const c = city(FIXTURE);
     c.deps.stepup = new StepUp({ secret: Buffer.from("12345678901234567890"), now: () => c.clock.t, audit: () => {} });
     c.deps.writes = new WriteGate(new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc3", fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch }), { enabled: true }, () => undefined);
     const tools = buildTools(c.deps, { client: "c", principal: "p", fam: "f", scopes: ["gc:read", WRITE_SCOPE] });
-    for (const t of tools.filter((t) => t.isWrite)) expect(t.description, t.name).toMatch(/locked.*ask.*unlock code (first|before)/i);
+    for (const t of tools.filter((t) => t.isWrite)) expect(t.description, t.name).toMatch(/locked.*ask for the unlock code first/i);
   });
 });

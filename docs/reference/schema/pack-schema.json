@@ -94,6 +94,13 @@
           "type": "string",
           "description": "Provider names the provider preset to use for this agent."
         },
+        "provider_pool": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "ProviderPool lists an ordered set of provider presets to rotate across on\nfresh session starts and handoff recycles (--recycle). Running and resumed\nsessions stay pinned to their active provider so transcripts never cross\nengines; when .gc/quota/state.json marks an engine demoted, matching\nproviders are skipped until healthy again."
+        },
         "output_firewall_byte_budget": {
           "type": "integer",
           "description": "OutputFirewallByteBudget overrides this agent's managed-output byte budget.\nThe controller resolves it and clamps it to output_firewall.max_byte_budget."
@@ -506,6 +513,13 @@
         "provider": {
           "type": "string",
           "description": "Provider overrides the provider name."
+        },
+        "provider_pool": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "ProviderPool overrides the agent's provider_pool list (nil keeps base,\nempty clears, non-empty replaces)."
         },
         "output_firewall_byte_budget": {
           "type": "integer",

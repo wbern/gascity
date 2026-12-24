@@ -7,7 +7,7 @@ import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, toGoDuration, untrusted, type ToolResult } from "./text.js";
 import { disambiguation, listPages, resolveSession, labelOf } from "./sessions.js";
-import { buildVoiceTools, MAX_WAIT_S, realClock, waitForReply } from "./voice.js";
+import { buildVoiceTools, MAX_WAIT_S, realClock, SEND_WAIT_MAX_S, waitForReply } from "./voice.js";
 import { MAX_TEMPLATE, MAX_TITLE, SPAWN_AGENTS_TIMEOUT_MS } from "./spawn.js";
 import { withAnythingBack } from "./anything-back.js";
 import { buildBriefingTools } from "./briefing.js";
@@ -127,9 +127,10 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         for (const i of items) by[i.state] = (by[i.state] ?? 0) + 1;
         const recent = [...items].sort((x, y) => String(y.last_active).localeCompare(String(x.last_active))).slice(0, limit);
         const names = recent.map((i) => i.alias || i.template || i.id);
+        const lock = unlockState(d.stepup, who);
         const counts = Object.entries(by).map(([k, v]) => `${v} ${k}`).join(", ");
         return {
-          text: `${r.truncated ? `${plural(r.total, "session")}, counted ${items.length} of them` : plural(r.total, "session")}: ${counts}. Most recent: ${names.join(", ")}.${r.partial ? " Some of the data was incomplete." : ""}`,
+          text: `${r.truncated ? `${plural(r.total, "session")}, counted ${items.length} of them` : plural(r.total, "session")}: ${counts}. Most recent: ${names.join(", ")}.${r.partial ? " Some of the data was incomplete." : ""}${lock ? ` ${lock.line}` : ""}`,
           structured: { total: r.total, counted: items.length, truncated: r.truncated, partial: r.partial, partial_errors: r.partial_errors, next_cursor: r.next_cursor, by_state: by, recent: recent.map((i) => ({ id: i.id, name: i.alias || i.template, state: i.state, last_active: i.last_active, provider: i.provider })) },
         };
       }),
@@ -263,9 +264,12 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const sent = await gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default", n, { repeat: a.repeat === true });
         if (wait === undefined || sent.structured.sent !== true || typeof sent.structured.handle !== "string") return sent;
         // The same wait as wait_for_reply on the new handle: its result, with the send's own result under send.
-        const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: wait });
+        const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: Math.min(wait, SEND_WAIT_MAX_S) });
         // Speak what the wait found only when it is an answer, a prompt or a problem; otherwise the send is confirmed only as sent (gcw-nlcd0).
         const ws = waited.structured as Record<string, unknown>;
+        // The look was capped to confirm the send quickly; the chain it hands on waits as long as was asked for.
+        const next = ws.continue_wait as { arguments?: Record<string, unknown> } | undefined;
+        if (next?.arguments && wait > SEND_WAIT_MAX_S) next.arguments.max_seconds = wait;
         const answered = ws.reply_available === true || ws.turn_complete === true;
         const problem = ws.reason !== "wait_deadline" && (ws.error === true || ws.wait_stopped === true || ws.found === false || ws.reason !== undefined);
         return { text: answered || problem ? waited.text : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };

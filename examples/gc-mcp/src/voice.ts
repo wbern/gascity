@@ -17,6 +17,12 @@ export const SPOKEN_MAX = 280;          // every spoken text stays at or under t
 export const MAX_WAIT_S = 20;
 export const WAIT_DEFAULT_S = 10;         // an omitted max_seconds (GC_MCP_WAIT_DEFAULT_10S, on by default)
 export const LEGACY_WAIT_DEFAULT_S = 15;  // ... and with that switch off
+// A client without Tasks has nothing to carry a long wait, so the model chains wait_for_reply calls itself (gcw-i4rq1): silently, until the
+// turn ends or this much total time has passed since the send. Each single wait stays under MAX_WAIT_S; the budget is the sum of the chain.
+export const FOLLOW_BUDGET_S = 300;
+export const FOLLOW_INSTRUCTION = `Not final. Call continue_wait again at once and speak nothing meanwhile: no status line, never "timed out". Stop only at turn_complete, a blocker or an error, or after ${FOLLOW_BUDGET_S} seconds in all since the send; only then tell the person the agent has not finished.`;
+// send_to_session's own wait is only a quick look: a send must confirm within seconds, and the chain carries on from its continue_wait.
+export const SEND_WAIT_MAX_S = 5;
 // Chat-sized pages (GC_MCP_CHAT_READS, on by default): the MODEL says mode chat when the reply is read as text, not spoken. Voice, or no mode and no
 // max_chars, keeps today's spoken page exactly. 3000 characters is about a screenful in a chat client; the bounds keep one page from swamping the context.
 export const READ_MODES = ["voice", "chat"] as const;
@@ -66,26 +72,36 @@ export async function target(d: Deps, who: WriteCtx | undefined, session?: strin
   return { hit };
 }
 
-/** Which field the state came from, so a derived value says where it came from. */
-export function stateSource(full: any, waiting: boolean): string {
-  if (waiting) return "pending interaction";
-  if (full?.program_status?.state) return "program_status";
-  if (full?.turn?.state) return "turn";
-  if (full?.activity) return "activity";
-  return "state";
-}
 export type AgentState = "waiting for input" | "stuck" | "not running" | "working" | "idle" | "reporting an error" | "unknown";
-/** One place that decides working / idle / waiting / stuck / not running from what the supervisor reports about a session. */
-export function deriveState(full: any, hit: SessionRef, waiting: boolean): AgentState {
-  const ps = full?.program_status?.state as string | undefined;
+
+function observeState(full: any, hit: SessionRef, waiting: boolean): { state: AgentState; source: string } {
+  const ps = full?.program_status?.state;
   const raw = String(full?.state ?? hit.state ?? "");
-  if (waiting || ps === "blocked") return "waiting for input";
-  if (/strand|fail|error|crash|stuck|quarantin|dead/i.test(raw)) return "stuck";
-  if (full?.running === false || hit.running === false || /asleep|closed|stopp|suspend|creating|drain/i.test(raw)) return "not running";
-  if (ps === "error") return "reporting an error";
-  if (ps === "working" || full?.turn?.state === "running" || /work|busy|think|tool|turn/i.test(String(full?.activity ?? ""))) return "working";
-  if (ps === "idle" || ps === "done" || full?.turn?.state === "ended" || /idle|wait|ready/i.test(String(full?.activity ?? ""))) return "idle";
-  return "unknown";
+  const activity = String(full?.activity ?? "");
+  if (waiting) return { state: "waiting for input", source: "pending interaction" };
+  if (ps === "blocked") return { state: "waiting for input", source: "program_status" };
+  if (/strand|fail|error|crash|stuck|quarantin|dead/i.test(raw)) return { state: "stuck", source: "state" };
+  if (full?.running === false || hit.running === false || /asleep|closed|stopp|suspend|creating|drain/i.test(raw)) {
+    return { state: "not running", source: "state" };
+  }
+  if (ps === "error") return { state: "reporting an error", source: "program_status" };
+  if (ps === "working") return { state: "working", source: "program_status" };
+  if (full?.turn?.state === "running") return { state: "working", source: "turn" };
+  if (/work|busy|think|tool|turn/i.test(activity)) return { state: "working", source: "activity" };
+  if (ps === "idle" || ps === "done") return { state: "idle", source: "program_status" };
+  if (full?.turn?.state === "ended") return { state: "idle", source: "turn" };
+  if (/idle|wait|ready/i.test(activity)) return { state: "idle", source: "activity" };
+  return { state: "unknown", source: "state" };
+}
+
+/** Which observation determined the derived state. */
+export function stateSource(full: any, hit: SessionRef, waiting: boolean): string {
+  return observeState(full, hit, waiting).source;
+}
+
+/** Derive activity from what the supervisor reports about a session. */
+export function deriveState(full: any, hit: SessionRef, waiting: boolean): AgentState {
+  return observeState(full, hit, waiting).state;
 }
 
 export type TurnState = "running" | "ended" | "unknown";
@@ -196,8 +212,9 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const options: string[] = Array.isArray(pending?.options) ? pending.options.filter((o: unknown) => typeof o === "string").map((o: string) => clean(o)) : [];
         const answer = pending?.kind === "question" && options.length ? ` Options: ${spokenOptions(options)}; answer with respond_to_session select and one of them.` : "";
         const ask = pending ? ` It asks: ${clip(clean(pending.prompt ?? pending.kind ?? ""), 140)}${answer}` : "";
-        return { text: clip(`${speakName(label)} is ${state}.${ask}`, SPOKEN_MAX),
-          structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending } };
+        const activity = state === "unknown" ? `I can't see whether ${speakName(label)} is active.` : state === "stuck" ? `${speakName(label)} looks stuck.` : `${speakName(label)} is ${state}.`;
+        return { text: clip(`${activity}${ask}`, SPOKEN_MAX),
+          structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, hit, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending } };
       }),
     },
     {
@@ -254,6 +271,21 @@ export interface WaitArgs { session?: string; max_seconds?: number; since?: stri
 /** wait_for_reply: waits up to max_seconds for the reply to a send (its handle) or to a session since a marker. send_to_session's wait runs the same
  *  wait on its new handle (gcw-ijh0a S2). A handle sent with reply_words gets its final reply whole when it fits the voice budget (voiceBudget). */
 export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {
+  const r = await waitForReplyOnce(d, who, a);
+  const s = r.structured as Record<string, unknown>;
+  if (s.continue_wait === undefined || s.turn_complete === true) return r;
+  // Only an empty window is silent: a reply already in hand, or a problem to say (read_timeout, an unavailable cursor), is spoken as its text says.
+  if (s.reply_available === true || (s.reason !== undefined && s.reason !== "wait_deadline")) return r;
+  // The budget is enforced here, not only advised: elapsed_s counts from the send, and past the budget the chain ends.
+  const sentAt = a.handle ? d.markers?.resolve(who?.principal ?? who?.client ?? "", a.handle)?.since : undefined;
+  const elapsedS = sentAt === undefined ? undefined : Math.max(0, Math.floor(((d.clock ?? realClock).now() - sentAt) / 1000));
+  const withElapsed = elapsedS === undefined ? s : { ...s, elapsed_s: elapsedS };
+  if (elapsedS !== undefined && elapsedS >= FOLLOW_BUDGET_S) return { ...r, structured: withElapsed };
+  // Not final: say how to keep following, and that the person hears nothing until the answer, a blocker or the budget's end.
+  return { ...r, structured: { ...withElapsed, keep_following: { silent: true, until: "turn_complete", budget_s: FOLLOW_BUDGET_S, instruction: FOLLOW_INSTRUCTION } } };
+}
+
+async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {
   const clock = d.clock ?? realClock;
   const waitDefault = d.waitDefault10s === false ? LEGACY_WAIT_DEFAULT_S : WAIT_DEFAULT_S;
     const start = clock.now();

@@ -1019,7 +1019,11 @@ func buildDesiredStateWithSessionBeadsAtOpts(
 			continue
 		}
 		fpExtra := buildFingerprintExtra(spec.Agent)
-		tp, err := resolveTemplatePrepared(bp, spec.Agent, identity, fpExtra)
+		// Bind a provider_pool agent to its canonical row's provider (or the
+		// first healthy entry for a new seat). Without the row, desired state
+		// would carry provider_pool[0], and syncSessionBeads would revert a
+		// rotation on the next tick.
+		tp, err := resolveTemplatePrepared(bp, poolBoundAgent(bp, spec.Agent, canonicalInfo), identity, fpExtra)
 		if err != nil {
 			fmt.Fprintf(stderr, "buildDesiredState: named session %q: %v (skipping)\n", identity, err) //nolint:errcheck
 			continue
@@ -5157,7 +5161,7 @@ func resolveTemplateForSessionBeadInfo(
 ) (TemplateParams, error) {
 	local := *bp
 	local.beadNames = map[string]string{qualifiedName: info.SessionNameMetadata}
-	tp, err := resolveTemplatePrepared(&local, cfgAgent, qualifiedName, fpExtra)
+	tp, err := resolveTemplatePrepared(&local, poolBoundAgent(bp, cfgAgent, info), qualifiedName, fpExtra)
 	if err != nil {
 		return tp, err
 	}

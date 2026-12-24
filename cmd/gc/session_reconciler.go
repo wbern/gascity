@@ -1141,8 +1141,15 @@ func (r drainAckFinalizeResult) applyTo(info sessionpkg.Info) sessionpkg.Info {
 	return info
 }
 
+// finalizeDrainAckStoppedSession finalizes a drain-acked stopped session.
+// cityPath is where the provider_pool rotation reads quota health from. Like
+// v2's stopChoice, a kept seat whose drain completes a restart request or
+// a fresh-wake cycle rotates to the next healthy pool provider. Without the
+// rotation, legacy fresh-wake drains would never rotate. An empty cityPath
+// rotates with no engine demoted.
 func finalizeDrainAckStoppedSession(
 	cfg *config.City,
+	cityPath string,
 	store beads.Store,
 	sw *SeatWork,
 	info sessionpkg.Info,
@@ -1205,6 +1212,15 @@ func finalizeDrainAckStoppedSession(
 		FreshWake:    info.WakeMode == "fresh", RestartRequested: info.RestartRequested == "true",
 	}
 	choice := finalizePatch(facts)
+	if !choice.CloseSeat && choice.Patch != nil && (facts.RestartRequested || facts.FreshWake) {
+		if agent := configuredAgentForSessionInfo(cfg, info); agent != nil && len(agent.ProviderPool) > 0 {
+			var demoted map[string]bool
+			if cityPath != "" {
+				demoted = loadDemotedQuotaEnginesBestEffort(cityPath, stderr)
+			}
+			applyProviderPoolRotationPatch(choice.Patch, demoted, cfg, agent, info)
+		}
+	}
 	if choice.CloseSeat {
 		if closeSeat(store, sw, info, closeWhy{reason: "drained", gate: closeGated, keep: notOwnDrainStep}, clk.Now().UTC(), stderr) {
 			closePatch := sessionpkg.ClosePatch(clk.Now().UTC(), "drained")
@@ -1339,7 +1355,7 @@ func reconcileDrainAckStopPending(
 		return true, drainAckFinalizeResult{}
 	}
 	return true, finalizeDrainAckStoppedSession(
-		cfg, store, sw, info, tp.TemplateName,
+		cfg, cityPath, store, sw, info, tp.TemplateName,
 		!desired || isPoolManagedSessionInfo(info),
 		dops, dt, clk, rec, stderr,
 	)
@@ -1492,7 +1508,7 @@ func finalizeDrainAckStopPendingSessions(
 		// state=drained: open pool session beads occupy slots in the next demand
 		// calculation, while closed beads remain only as lifecycle history.
 		finalizeDrainAckStoppedSession(
-			cfg, store, sw, info,
+			cfg, cityPath, store, sw, info,
 			normalizedSessionTemplateInfo(info, cfg),
 			isPoolManagedSessionInfo(info),
 			dops, dt, clk, rec, stderr,
@@ -3007,7 +3023,7 @@ func reconcileSessionBeadsTracedWithNamedDemand(
 							continue
 						}
 						result := finalizeDrainAckStoppedSession(
-							cfg, store, sw, infoByID[id], template,
+							cfg, cityPath, store, sw, infoByID[id], template,
 							!configuredNames[name], dops, dt, clk, rec, stderr,
 						)
 						// finalizeDrainAckStoppedSession may close the bead in memory; fold
@@ -3763,7 +3779,7 @@ func reconcileSessionBeadsTracedWithNamedDemand(
 						finalizeDT = nil
 					}
 					result := finalizeDrainAckStoppedSession(
-						cfg, store, sw, infoByID[id], tp.TemplateName,
+						cfg, cityPath, store, sw, infoByID[id], tp.TemplateName,
 						isPoolManagedSessionInfo(infoByID[id]),
 						dops, finalizeDT,
 						clk, rec, stderr,
@@ -4075,6 +4091,9 @@ func reconcileSessionBeadsTracedWithNamedDemand(
 				batch := sessionpkg.RestartRequestPatch(newSessionKey, clk.Now())
 				if hasCapability && newSessionKey == "" {
 					batch["session_key"] = ""
+				}
+				if agent := configuredAgentForSessionInfo(cfg, infoByID[id]); agent != nil && len(agent.ProviderPool) > 0 {
+					applyProviderPoolRotationPatch(batch, loadDemotedQuotaEnginesBestEffort(cityPath, stderr), cfg, agent, infoByID[id])
 				}
 				if runtimeRunning {
 					// Only when this branch actually killed something: the

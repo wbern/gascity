@@ -143,6 +143,7 @@ export type AgentPatch = {
     PreStartAppend: Array<string> | null;
     PromptTemplate: string | null;
     Provider: string | null;
+    ProviderPool: Array<string> | null;
     ResumeCommand: string | null;
     Rig: string;
     ScaleCheck: string | null;

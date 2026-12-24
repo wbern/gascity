@@ -391,6 +391,10 @@ func deepCopyAgent(src *config.Agent, name, dir string) config.Agent {
 		BindingName:             src.BindingName,
 		PackName:                src.PackName,
 	}
+	if len(src.ProviderPool) > 0 {
+		dst.ProviderPool = make([]string, len(src.ProviderPool))
+		copy(dst.ProviderPool, src.ProviderPool)
+	}
 	if len(src.DependsOn) > 0 {
 		dst.DependsOn = make([]string, len(src.DependsOn))
 		copy(dst.DependsOn, src.DependsOn)

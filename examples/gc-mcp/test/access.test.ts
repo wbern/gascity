@@ -70,7 +70,7 @@ describe("by default NOTHING is protected: gc3 is the owner's machine and gc:rea
   });
   it("the briefing does not hide or blur any agent or task title by default", async () => {
     const r = await briefingWith({});
-    expect(r.text).toMatch(/zachris gemini 2 on Secret roadmap/);
+    expect(r.text).toMatch(/zachris gemini 2 \(task: Secret roadmap/);
     expect((r.structured as any).busiest.find((b: any) => /zachris/.test(b.name)).title).toBe("Secret roadmap for the quarter");
   });
 });
@@ -120,7 +120,7 @@ describe("the briefing hides a task title only when the OPERATOR protected that 
     const r = await briefingWith({ writesCfg: { deny: ["zachris-*"] } });
     expect(r.text).not.toMatch(/Secret roadmap/);
     expect(JSON.stringify(r.structured)).not.toMatch(/Secret roadmap/);
-    expect(r.text).toMatch(/crm steve on Fix the login page/);
+    expect(r.text).toMatch(/crm steve \(task: Fix the login page\)/);
     expect((r.structured as any).busiest.find((b: any) => /zachris/.test(b.name)).title).toBe("");
   });
   it("the text shape names the protected agent as busy, keeps its task out of the text and the agent list, and shows the others in full", async () => {

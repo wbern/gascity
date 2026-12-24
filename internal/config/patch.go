@@ -65,6 +65,9 @@ type AgentPatch struct {
 	Session *string `toml:"session,omitempty"`
 	// Provider overrides the provider name.
 	Provider *string `toml:"provider,omitempty"`
+	// ProviderPool overrides the agent's provider_pool list (nil keeps base,
+	// empty clears, non-empty replaces).
+	ProviderPool *[]string `toml:"provider_pool,omitempty"`
 	// OutputFirewallByteBudget overrides the agent's managed-output byte budget.
 	OutputFirewallByteBudget *int `toml:"output_firewall_byte_budget,omitempty"`
 	// ContextAdvisory overrides context-pressure guidance for this agent.
@@ -591,6 +594,9 @@ func applyAgentMutation(a *Agent, p *AgentPatch, sleepSource string) {
 	}
 	if p.Provider != nil {
 		a.Provider = *p.Provider
+	}
+	if p.ProviderPool != nil {
+		a.ProviderPool = append([]string(nil), (*p.ProviderPool)...)
 	}
 	if p.OutputFirewallByteBudget != nil {
 		a.OutputFirewallByteBudget = copyIntPtr(p.OutputFirewallByteBudget)

@@ -94,6 +94,22 @@ describe("answers carry the command", () => {
     expect(r.structured.cli_equivalent).toBe("gc mail send gas-city-wbern/architect -s <subject>");
   });
 
+  it("adds --notify (and --dedup) to mail_send only when asked for, never the values", async () => {
+    const run = (a: Record<string, unknown>) => withCliEquivalent([tool("mail_send")])[0].handler({ to: "w", subject: "S", ...a });
+    expect((await run({ notify: true })).structured.cli_equivalent).toBe("gc mail send w -s <subject> --notify");
+    expect((await run({ notify: true, dedup: "disk-warn:hq" })).structured.cli_equivalent).toBe("gc mail send w -s <subject> --notify --dedup <key>");
+    for (const a of [{}, { notify: false }]) expect((await run(a)).structured.cli_equivalent).toBe("gc mail send w -s <subject>");
+    const reply = (a: Record<string, unknown>) => withCliEquivalent([tool("mail_reply")])[0].handler({ id: "gc-1", body: "b", ...a });
+    expect((await reply({ notify: true })).structured.cli_equivalent).toBe("gc mail reply gc-1 -m <body> --notify");
+    expect((await reply({})).structured.cli_equivalent).toBe("gc mail reply gc-1 -m <body>");
+  });
+
+  it("keeps consecutive spaces inside a quoted value and single-spaces the template", async () => {
+    const r = await withCliEquivalent([tool("bead_create")])[0].handler({ title: "Draft  plan", rig: "r" });
+    expect(r.structured.cli_equivalent).toBe("gc bd create 'Draft  plan' --rig r");
+    expect(renderCli("gc  a   {x}   [--f  {y}]   z", { x: "p  q" })).toBe("gc a 'p  q' z");
+  });
+
   it("quotes a hostile alias and never renders the subject or body", async () => {
     const r = await withCliEquivalent([tool("mail_send")])[0].handler({ to: "a; rm -rf /", subject: "secret subject", body: "secret body" });
     expect(r.structured.cli_equivalent).toBe("gc mail send 'a; rm -rf /' -s <subject>");

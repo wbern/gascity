@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`step-up OFF (GC_MCP_STEPUP_TOTP unset): byte-for-byte what 41e57253e8 serves > writes on: the consent page is unchanged 1`] = `
+exports[`step-up OFF (GC_MCP_STEPUP_TOTP unset): recorded tool lists > writes on: the consent page is unchanged 1`] = `
 "<!doctype html><meta name=viewport content="width=device-width"><title>Approve Gas City access</title>
 <body style="font:16px system-ui;max-width:28em;margin:2em auto;padding:0 1em">
 <h2>Approve Gas City access?</h2>

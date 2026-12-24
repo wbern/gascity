@@ -242,7 +242,9 @@ func (x *createEffects) resolveNamed(cfg *config.City, spec namedSessionSpec, pl
 	tp, err := func() (TemplateParams, error) {
 		templateResolveMu.Lock()
 		defer templateResolveMu.Unlock()
-		return resolveTemplate(bp, spec.Agent, plan.Identity, buildFingerprintExtra(spec.Agent))
+		// A new named row has no provider yet: a provider_pool agent takes
+		// its first healthy entry, the same choice desired state makes.
+		return resolveTemplate(bp, poolBoundAgent(bp, spec.Agent, session.Info{}), plan.Identity, buildFingerprintExtra(spec.Agent))
 	}()
 	if err != nil {
 		return TemplateParams{}, err
