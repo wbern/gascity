@@ -1997,7 +1997,7 @@ golangci-lint; staticcheck findings are suppressed by check name
 | Target | What it runs |
 | --- | --- |
 | `make lint` (= `make vet`) | `bazel build --keep_going --output_groups=nogo_fix //...`: every package's nogo analysis, no linking. |
-| `make lint-changed` | The same for the Bazel packages of changed Go files (`LINT_CHANGED_SCOPE=staged\|tracked\|worktree`); pre-commit uses `staged`. |
+| `make lint-changed` | The same for the Bazel packages of changed Go files (`LINT_CHANGED_SCOPE=staged\|tracked\|worktree`); pre-commit uses `staged`. The hook no longer runs the full `make vet` (it exhausts small hosts); it prints a skip notice and CI keeps the full gate. `GC_PRECOMMIT_FULL_VET=1` restores it. |
 | `make lint-golangci`, `make vet-go` | golangci-lint and `go vet` outside Bazel, for the macOS quality job (darwin-only files the Linux nogo build does not compile). |
 
 `tools/nogo/config.json` scopes the analyzers the way golangci-lint saw the
