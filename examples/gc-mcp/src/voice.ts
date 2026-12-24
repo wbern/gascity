@@ -5,7 +5,7 @@ import { z } from "zod";
 import { ConversationUnavailable, conversationTurns, waitTranscript } from "./wait-transcript.js";
 import crypto from "node:crypto";
 import { GcError, TRANSCRIPT_MAX_BYTES } from "./gc-client.js";
-import { disambiguation, labelOf, resolveSession, type SessionRef } from "./sessions.js";
+import { disambiguation, labelOf, readSessionById, resolveSession, type SessionRef } from "./sessions.js";
 import { clean, clip, guard, speakName, type ToolResult } from "./text.js";
 import { WRITE_SCOPE, parseMarker, type WriteCtx } from "./writes.js";
 import { readVerdict } from "./access.js";
@@ -64,9 +64,15 @@ export async function target(d: Deps, who: WriteCtx | undefined, session?: strin
   if (res.kind === "incomplete") return { say: { text: "The session list is incomplete, so I cannot safely choose an agent.", structured: { found: false, reason: "incomplete_sessions" } } };
   if (res.kind === "nodefault") return { say: { text: "Which session? No default session is set.", structured: { found: false, reason: "no_session" } } };
   if (res.kind === "bad") return { say: { text: "That is not a valid session name.", structured: { found: false, reason: "bad_name" } } };
-  if (res.kind === "none") return { say: { text: clip(`No session matches "${clean(res.query).slice(0, 40)}".`, SPOKEN_MAX), structured: { found: false } } };
   if (res.kind === "many") return { say: { text: clip(disambiguation(res.hits), SPOKEN_MAX), structured: { found: false, ambiguous: true, candidates: res.hits.slice(0, 6).map(labelOf) } } };
-  const hit = res.hit;
+  // A closed session is not in the list but is still readable by its ID: its reply, or the fact that it is gone, must not read as "no such session".
+  let hit: SessionRef;
+  if (res.kind === "one") hit = res.hit;
+  else {
+    const closed = await readSessionById(d.gc, res.query, readBudgetMs, readSignal);
+    if (!closed) return { say: { text: clip(`No session matches "${clean(res.query).slice(0, 40)}".`, SPOKEN_MAX), structured: { found: false } } };
+    hit = closed;
+  }
   // Who may read what is decided in access.ts, which also says WHY when the answer is no (protected list, read list, scope, writes off).
   const v = readVerdict(d, who, hit);
   if (!v.ok) return { say: { text: v.text, structured: v.structured } };

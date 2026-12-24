@@ -36,6 +36,7 @@ function supervisor(detail: Detail = {}) {
     if (p.endsWith("/sessions")) return Response.json(detail.vanishAfterPost && posts.length ? { total: 0, items: [] } : SESSIONS);
     if (p.endsWith("/transcript")) return detail.transcriptFails ? Response.json({ status: 500, detail: "transcript store down" }, { status: 500 }) : Response.json({ format: "conversation", turns: [] });
     if (/\/session\/gc2-wisp-[a-z]+$/.test(p)) {
+      if (detail.vanishAfterPost && posts.length) return Response.json({ status: 404, detail: "session not found" }, { status: 404 });   // gone entirely, not merely closed: a closed one stays readable by id
       if (detail.unreadable) return Response.json({ status: 500, detail: "boom" }, { status: 500 });
       return Response.json({ id: p.split("/").at(-1), state: "active", running: true, ...(detail.turn ? { turn: { state: detail.turn } } : {}),
         ...(detail.followUp === undefined ? {} : { submission_capabilities: { supports_default: true, supports_follow_up: detail.followUp, supports_interrupt_now: true } }) });
