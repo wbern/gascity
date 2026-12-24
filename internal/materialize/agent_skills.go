@@ -62,9 +62,10 @@ func AgentRigScope(agent *config.Agent, rigs []config.Rig) string {
 
 // effectiveAgentProvider returns the vendor/provider name used for
 // skill materialization, falling back from the per-agent `provider`
-// field to `workspace.provider` when the agent didn't override.
-// Matches how Gas City resolves the effective provider throughout
-// the binary (config.ResolveProvider's input chain). Returns ""
+// field, then the first `provider_pool` entry, to `workspace.provider`
+// when the agent didn't override. Matches how Gas City resolves the
+// effective provider throughout the binary (config.ResolveProvider's
+// input chain), so a pooled agent's skills and MCP agree. Returns ""
 // when both are empty.
 //
 // Empty string from this helper means "no provider configured" —
@@ -77,6 +78,11 @@ func effectiveAgentProvider(agent *config.Agent, workspaceProvider string) strin
 	}
 	if strings.TrimSpace(agent.Provider) != "" {
 		return agent.Provider
+	}
+	if len(agent.ProviderPool) > 0 {
+		if first := strings.TrimSpace(agent.ProviderPool[0]); first != "" {
+			return first
+		}
 	}
 	return workspaceProvider
 }

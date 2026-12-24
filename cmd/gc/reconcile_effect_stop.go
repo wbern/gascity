@@ -413,6 +413,9 @@ func stopChoice(v txView, work finalizeWork, probeErr error) finalizeChoice {
 		} else {
 			agent = configuredAgentForSessionInfo(launchCityConfig(v.World), v.Row)
 		}
+		// A builder may hand back a shared map (stopFinalizeStep clones it
+		// for the same reason); rotate a private copy.
+		choice.Patch = maps.Clone(choice.Patch)
 		applyProviderPoolRotationPatch(choice.Patch, v.World.DemotedQuotaEngines, launchCityConfig(v.World), agent, v.Row)
 	}
 	return choice

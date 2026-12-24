@@ -75,7 +75,7 @@ describe('mail notify and dedup (gcw-5vp0x)',()=>{
  it('reports a notified send with its op ids',async()=>{
   const s=setup({},{id:'gc-9',notified:true,notify_op_ids:['gc-op-1']});
   const r=await tool(s,'mail_send').handler({to:'crm/steve',subject:'Hi',notify:true});
-  expect(r.text).toBe('Gas City sent the mail and asked the recipient for a turn about it.');
+  expect(r.text).toBe('Gas City sent the mail and asked the recipient for a turn about it. Same as: gc mail send crm/steve -s <subject> --notify');
   expect(r.structured.response).toEqual({id:'gc-9',notified:true,notify_op_ids:['gc-op-1']});
  });
  it('reports a dedup suppression: nothing was sent',async()=>{

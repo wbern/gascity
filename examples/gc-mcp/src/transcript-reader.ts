@@ -7,6 +7,7 @@ import {redactText,redactDeep,redactDocument,type RedactedDocument} from './reda
 import {clean,clip,guard,type ToolResult} from './text.js';
 import {target,replyId,chatPageChars,pageShape,CHAT_READ_HINT} from './voice.js';
 import {readFreshness,type Freshness} from './freshness.js';
+import {renderCli,TOOL_MANIFEST} from './tool-manifest.js';
 import type {Deps,ToolDef} from './tools.js';
 import type {WriteCtx} from './writes.js';
 const TTL=300_000,MAX_SNAPSHOTS=16,MAX_CACHE_BYTES=16_000_000;
@@ -27,6 +28,7 @@ function render(d:Deps,id:string,s:Snapshot,start:Position):ToolResult{
  const first=s.entries[0];
  const base={found:true,untrusted:true,completion:'not_proven',projection:'conversation',transformation:'secret_redaction_only',snapshot_id:id,observed_at:s.observed,
   session:{id:s.session,name:s.name},connection:connectionIdentity(d.guideProfile),
+  cli_equivalent:renderCli(TOOL_MANIFEST.read_session.cli!,{session:s.session}),
   terminal:{run_on:'connector_host',argv:['gc','session','logs',s.session,'--tail','0']},
   history:{scope:'one_compaction_segment',omitted_in_segment:s.omitted,older_omitted_in_segment:s.olderOmitted,newer_omitted_in_segment:s.newerOmitted,older_history:s.older},
   older_read:first?.native&&s.older!=='none_reported'?{tool:'read_session',arguments:{before:first.ref}}:undefined,

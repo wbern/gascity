@@ -38,3 +38,16 @@ export function guard(fn: (a: any) => Promise<ToolResult>): (a: any) => Promise<
     }
   };
 }
+
+/** A value as one shell word: left bare when plainly safe, else in single quotes with embedded quotes escaped. */
+export function shellQuote(v: string): string {
+  return /^[A-Za-z0-9._/:@-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`;
+}
+
+/** "30m", "2h", "1d" as a Go duration for the API's since parameter ("1d" is "24h"). */
+export function toGoDuration(s: string): string {
+  const m = /^(\d+)\s*([smhd])$/.exec(s.trim());
+  if (!m) throw new Error("since must look like 30m, 2h or 1d");
+  const n = Number(m[1]);
+  return m[2] === "d" ? `${n * 24}h` : `${n}${m[2]}`;
+}

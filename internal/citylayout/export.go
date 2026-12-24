@@ -65,6 +65,7 @@ var defaultWorkDirExportExcludes = []string{
 	".gc/worktrees/**",
 	".gc/agents/**",
 	".gc/emergency/**",
+	".gc/logs/**", // per-host work-record violation audit log; never part of a session work dir
 	".gc/storage-served-binding.json",
 	".gc/storage-infra-cleared.json",
 	// S5-A: storage attestations, the reconciler's v2 fallback record, and a
