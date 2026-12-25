@@ -68,9 +68,9 @@ describe("NoticeStore", () => {
     s.upsert(item({ handle: H1 }), T0 + DAY);
     s.upsert(item({ handle: H2, session: "s2" }), T0 + DAY);
     s.announce(answeredId(H2));
-    s.supersedeOlder("s1", H3);
+    s.supersedeOlder("s1", H3, () => true);
     expect(s.get(answeredId(H1))).toBeUndefined();
-    s.supersedeOlder("s2", H3);
+    s.supersedeOlder("s2", H3, () => true);
     expect(s.get(answeredId(H2))).toBeDefined();
   });
 
@@ -165,8 +165,8 @@ describe("NoticeStore", () => {
     const s = new NoticeStore({ file, now: () => T0 });
     expect(s.cursor(H1)).toBeUndefined();
     s.advanceCursor(H1, "aaaaaaaaaaaa", T0 + 5, T0 + DAY);
-    expect(s.cursor(H1)).toEqual({ replyId: "aaaaaaaaaaaa", at: T0 + 5 });
-    expect(new NoticeStore({ file, now: () => T0 }).cursor(H1)).toEqual({ replyId: "aaaaaaaaaaaa", at: T0 + 5 });
+    expect(s.cursor(H1)).toEqual({ replyId: "aaaaaaaaaaaa", at: T0 + 5, closed: true });
+    expect(new NoticeStore({ file, now: () => T0 }).cursor(H1)).toEqual({ replyId: "aaaaaaaaaaaa", at: T0 + 5, closed: true });
   });
 
   it("never writes a file its own loader would refuse: at the schema's largest, the oldest entries are evicted to stay under the load limit", () => {
@@ -189,5 +189,25 @@ describe("NoticeStore", () => {
     expect(() => s.upsert(item({ handle: H1, summary: "x".repeat(MAX_SUMMARY_CHARS + 1) }), T0 + DAY)).toThrow();
     expect(() => s.upsert(item({ handle: H1, options: Array.from({ length: MAX_OPTIONS + 1 }, () => "o") }), T0 + DAY)).toThrow();
     expect(() => s.upsert(item({ handle: H1, options: ["o".repeat(MAX_OPTION_CHARS + 1)] }), T0 + DAY)).toThrow();
+  });
+});
+
+describe("scoped supersede and cursor closing (merge gate B1, B2)", () => {
+  it("supersedeOlder leaves items the caller does not own", () => {
+    const s = new NoticeStore({ file: tmp(), now: () => T0 });
+    s.upsert(item({ handle: H1 }), T0 + DAY);
+    s.upsert(item({ handle: H2 }), T0 + DAY);
+    expect(s.supersedeOlder("s1", H3, (i) => i.handle === H1)).toBe(1);
+    expect(s.get(answeredId(H1))).toBeUndefined();
+    expect(s.get(answeredId(H2))).toBeDefined();
+  });
+  it("an open cursor can be closed once and a closed one stays closed", () => {
+    const s = new NoticeStore({ file: tmp(), now: () => T0 });
+    s.advanceCursor(H1, "aaaaaaaaaaaa", T0 + 5, T0 + DAY, false);
+    expect(s.cursor(H1)).toMatchObject({ closed: false });
+    expect(s.closeCursor(H1)).toBe(true);
+    expect(s.closeCursor(H1)).toBe(false);
+    s.advanceCursor(H1, "bbbbbbbbbbbb", T0 + 6, T0 + DAY, false);
+    expect(s.cursor(H1)).toMatchObject({ replyId: "bbbbbbbbbbbb", closed: true });
   });
 });
