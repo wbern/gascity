@@ -281,9 +281,12 @@ transparency mechanism.** We will:
 3. Keep secrets (class S) in `$GC_SERVICE_SECRETS_DIR` files referenced by
    path. They never enter `city.toml`, the pack file or the effective-config
    view.
-4. Have gc-mcp expose a read-only, secret-free effective-config document
-   (every knob above, its value, and whether it came from file, env or
-   default), reachable through the service mount. The view includes the
+4. Have gc-mcp expose a read-only, secret-free effective-config document.
+   It is built from an explicit allowlist of non-secret settings (classes N,
+   A, W, R, U, T and the derivable part of B), each with its value and whether
+   it came from file, env or default; a setting is shown only if it is on the
+   allowlist, so class S entries (including the path-valued references) and any
+   new knob are excluded by default. It is reachable through the service mount. The view includes the
    file-based kill switches that override env at run time (`WRITES_DISABLED`
    and `STEPUP_LOCK` in the state dir, `main.ts`, `stepup.ts`), shown as
    present or absent. Reading it from `gc` is initially `curl` against
@@ -311,7 +314,8 @@ add a one-line "not to be confused with" note pointing each at the other.
 ### Migration sketch
 
 1. **Doc and parity**: add the effective-config view to gc-mcp, reading the
-   current env only. No behavior change; closes the visibility gap even before
+   current env only and limited to the same non-secret allowlist (class S
+   variables are never read into it). No behavior change; closes the visibility gap even before
    any move. Add the knob inventory command to CI so a new `GC_MCP_*` name
    without a documented row fails.
 2. **File config**: add `gc-mcp.toml` loading beneath env (env wins), strict
