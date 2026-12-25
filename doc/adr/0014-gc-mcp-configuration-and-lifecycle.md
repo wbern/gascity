@@ -77,7 +77,7 @@ Derived, not copied from the README:
 grep -rhoE 'GC_MCP_[A-Z0-9_]+' examples/gc-mcp/src | sort -u
 ```
 
-This yields 49 names. A 50th, `GC_MCP_ENV_FILE`, is read only by
+This yields 50 names. A 51st, `GC_MCP_ENV_FILE`, is read only by
 `deploy/gc-mcp-run.sh` (found by the same grep over `examples/gc-mcp/deploy`).
 Defaults and meaning come from the reading code (`main.ts`, `netconfig.ts`,
 `stepup.ts`, `shell.ts`, `writes.ts`, `oauth.ts`, `dcr.ts`, `city.ts`).
@@ -127,6 +127,7 @@ default on), **S** secret or secret reference.
 | `GC_MCP_TOTP_SECRET_FILE` | S | required when step-up is on; 0600 base32 file path (a reference, not the secret) |
 | `GC_MCP_STEPUP_IDLE_SECONDS` | U | 1800; must not exceed max |
 | `GC_MCP_STEPUP_MAX_SECONDS` | U | 14400 |
+| `GC_MCP_EXTERNAL_TMUX_SOCKETS` | U | unset (off); CSV of `tmux -L` server names, letters/digits/`_`/`-` only; needs step-up; only sessions tagged `@gc-agent` are visible |
 | `GC_MCP_SHELL` | U | off; `1` adds `run_command`, needs step-up |
 | `GC_MCP_SHELL_CWD` | U | home directory; absolute existing directory |
 | `GC_MCP_DEFAULT_SESSION` | B | unset; plain session name (a string, not a 0/1 toggle) |
