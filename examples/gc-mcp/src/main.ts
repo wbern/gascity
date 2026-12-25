@@ -151,12 +151,18 @@ console.error(`gc-mcp: chat reads ${chatReads ? "ON" : "off"}, wait default ${wa
 let anythingBack: boolean;
 try { anythingBack = flag("GC_MCP_ANYTHING_BACK", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: anything back ${anythingBack ? "ON" : "off"}`);
-// Attention notices, OFF unless set to 1 (needs GC_MCP_ANYTHING_BACK): agents' answers and questions surface in later tool results. This slice lays the state
-// (notice-state.json) and the seen-marking; nothing a client sees changes yet.
+// Attention notices, OFF unless set to 1 (needs GC_MCP_ANYTHING_BACK): agents' answers and questions surface in later tool results. The state lives in notice-state.json; a notice rides the next
+// tool result once (src/notices.ts).
 let attentionNotices: boolean;
 try { attentionNotices = flag("GC_MCP_ATTENTION_NOTICES", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 if (attentionNotices && !anythingBack) console.error("gc-mcp: GC_MCP_ATTENTION_NOTICES=1 has no effect while GC_MCP_ANYTHING_BACK=0");
 console.error(`gc-mcp: attention notices ${attentionNotices && anythingBack ? "ON" : "off"}`);
+// Mid-wait delivery, OFF unless set to 1 (needs GC_MCP_ATTENTION_NOTICES): a notice may ride a wait_for_reply result that keeps following, and the wait goes on.
+// Enable it only once a phone test shows the chain continues after the spoken notice; off, news rides the chain's final result.
+let noticesMidWait: boolean;
+try { noticesMidWait = flag("GC_MCP_NOTICES_MID_WAIT", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+if (noticesMidWait && !(attentionNotices && anythingBack)) console.error("gc-mcp: GC_MCP_NOTICES_MID_WAIT=1 has no effect while attention notices are off");
+console.error(`gc-mcp: notices mid-wait ${noticesMidWait && attentionNotices && anythingBack ? "ON" : "off"}`);
 // gcw-5vp0x, ON unless set to 0 (0 = mail_send and mail_reply exactly as before): mail_send takes notify and dedup, mail_reply takes notify.
 let mailNotify: boolean;
 try { mailNotify = flag("GC_MCP_MAIL_NOTIFY", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -194,6 +200,7 @@ const { app } = createApp({
     replyWords,
     anythingBack,
     attentionNotices,
+    noticesMidWait,
     mailNotify,
     voiceReplyBudget,
     sendWait,

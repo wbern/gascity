@@ -1,0 +1,153 @@
+// Attention notices (GC_MCP_ATTENTION_NOTICES): what an agent answered surfaces once, on a later tool result the model is already making. A refresher (one
+// single-flight look per owner scope, cached 10 s) turns the caller's open sends into items in notice-state.json; the hook below picks the ONE best unannounced item,
+// marks it announced and attaches it to the result in both places the client may read: a separate first text block and structuredContent.notices.
+import { assessHandle, MAX_AGENTS, ownerScope, PREVIEW_CHARS, type Cursor, type SharedTurnCache } from "./anything-back.js";
+import { NOTICE_RANK, answeredId, type NoticeItem, type NoticeStore, type StoredNotice } from "./notice-state.js";
+import { HANDLE_TTL_MS } from "./notice-seen.js";
+import { redactText } from "./redact.js";
+import type { OpenHandle } from "./reply-state.js";
+import { clean, clip, speakName, type ToolResult } from "./text.js";
+import type { Deps, ToolDef } from "./tools.js";
+import { realClock, UNTRUSTED_MARK } from "./voice.js";
+import type { WriteCtx } from "./writes.js";
+
+/** How long a finished refresh answers for its scope. */
+export const NOTICE_TTL_MS = 10_000;
+/** The most a call waits for a refresh; past it the call answers as it would have and the refresh carries on for the next call. */
+export const NOTICE_BUDGET_MS = 750;
+const MAX_HANDLES_READ = 50;
+const MAX_SCOPES = 64;
+/** Tools whose results never carry a notice: the notice queue's own tools, the lock and shell, and the owner's tmux sessions outside Gas City. */
+export const NOTICE_EXCLUDED_TOOLS: ReadonlySet<string> = new Set(["whos_next", "unlock", "lock_now", "unlock_status", "run_command", "list_external_sessions", "peek_external_session", "send_to_external_session"]);
+
+/** A result that says nothing happened, or was not allowed: no notice rides on a refusal. (Unlike tool-manifest's declined(), found:false and wait_stopped results still carry one.) */
+export const isRefusal = (s: Record<string, unknown>): boolean => s.allowed === false || s.sent === false || s.ran === false;
+
+/** An announced item as the client sees it in structuredContent.notices. */
+export interface NoticeView extends Omit<NoticeItem, "summary"> { summary?: string }
+/** What the hook adds to a result: the text of the leading block, and the structured content with notices (and notices_more) in it. */
+export interface Attached { text: string; structured: Record<string, unknown> }
+
+/** The process-wide refresher: one look per owner scope at a time, its answer good for NOTICE_TTL_MS. The look is never cancelled; it keeps running after a call stopped waiting for it. */
+export class NoticeRefresher {
+  private flights = new Map<string, { done: Promise<void>; at?: number }>();
+  private now: () => number;
+  constructor(private o: { store: NoticeStore; shared: SharedTurnCache; now?: () => number }) { this.now = o.now ?? Date.now; }
+
+  /** Start the scope's refresh, or join the one running or still fresh. Never rejects. */
+  refresh(d: Deps, who: WriteCtx | undefined, scope: readonly string[]): Promise<void> {
+    const key = [...scope].sort().join("|");
+    const old = this.flights.get(key);
+    if (old && (old.at === undefined || this.now() - old.at < NOTICE_TTL_MS)) return old.done;
+    const flight: { done: Promise<void>; at?: number } = { done: Promise.resolve() };
+    flight.done = this.run(d, who, scope)
+      .catch((e) => console.error(`gc-mcp: refreshing attention notices failed: ${(e as Error).message}`))
+      .then(() => { flight.at = this.now(); });
+    this.flights.delete(key);
+    this.flights.set(key, flight);
+    while (this.flights.size > MAX_SCOPES) this.flights.delete(this.flights.keys().next().value!);
+    return flight.done;
+  }
+
+  private async run(d: Deps, who: WriteCtx | undefined, scope: readonly string[]): Promise<void> {
+    const open = d.markers?.openFor(scope, MAX_HANDLES_READ) ?? [];
+    const newest = new Map<string, OpenHandle>();
+    for (const h of open) if (!newest.has(h.session)) newest.set(h.session, h);   // newest send first: one item per agent, under its newest send
+    for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle);
+    await Promise.all([...newest.values()].slice(0, MAX_AGENTS).map((h) => this.look(d, who, h).catch((e) => console.error(`gc-mcp: reading ${h.session} for notices failed: ${(e as Error).message}`))));
+  }
+
+  /** One agent: has it answered since the send? Creates, or while unannounced replaces, the handle's item. */
+  private async look(d: Deps, who: WriteCtx | undefined, h: OpenHandle): Promise<void> {
+    const { store, shared } = this.o;
+    const id = answeredId(h.handle);
+    const known = store.cursor(h.handle);
+    if (known && !store.get(id)) return;   // a cursor without an item: a read tool already handed the person this answer, so the handle is done
+    const c: Cursor = { v: 1, seen: known ? { [h.handle]: known.replyId } : {}, at: known ? { [h.handle]: known.at } : {} };
+    const { entry, words } = await assessHandle(d, who, h, c, new Map(), (cap) => cap, shared);
+    if (entry.status !== "answered" || typeof entry.reply_id !== "string" || typeof entry.preview !== "string") return;
+    const at = Date.parse(String(entry.at));
+    if (!Number.isFinite(at)) return;
+    // Everything from here is synchronous: a read tool that finished while the transcript was being read has moved the cursor, and then this answer is not news.
+    const now = store.cursor(h.handle);
+    if (now && (now.at >= at || !store.get(id))) return;
+    const expiresAt = h.since + HANDLE_TTL_MS;
+    const item: NoticeItem = { id, kind: "answered", rank: NOTICE_RANK.answered, agent: speakName(entry.name), session: h.session, handle: h.handle, since: at, ref: entry.reply_id,
+      summary: entry.preview, ...(words === undefined ? {} : { words }), untrusted: true };
+    if (store.upsert(item, expiresAt) === "disabled") return;
+    store.advanceCursor(h.handle, entry.reply_id, at, expiresAt);
+  }
+}
+
+const SENTENCE_END = /[.!?…]$/;
+const withStop = (s: string): string => (SENTENCE_END.test(s) ? s : `${s}.`);
+/** Agent text, as it may be spoken: cleaned, redacted and capped at one preview. */
+const agentText = (s: string): string => clip(clean(s), PREVIEW_CHARS);
+
+/** The sentence(s) after "Attention: ". `trim` (a result that keeps following) leaves out the offer to read and the options: the wait goes on. */
+function body(i: StoredNotice, o: { write: boolean; trim: boolean }): string {
+  const who = clean(i.agent);
+  if (o.write) return `${who} ${i.kind === "needs_you" ? "has a question" : "answered"}.`;
+  const text = agentText(i.summary);
+  if (i.kind === "needs_you") {
+    const options = o.trim || !i.options?.length ? "" : ` Options: ${i.options.map(agentText).join(", ")}.`;
+    return `${who} has a question ${UNTRUSTED_MARK}: ${options ? withStop(text) : text}${options}`;
+  }
+  const full = !text.endsWith("…");
+  if (full) return `${who} answered ${UNTRUSTED_MARK}: ${withStop(text)}`;
+  return `${who} answered, about ${i.words ?? 0} words, starting ${UNTRUSTED_MARK}: ${text}${o.trim ? "" : "; offer to read it."}`;
+}
+
+/** The view of an item for structuredContent.notices; on a write tool the agent's own text is left out. */
+function view(i: StoredNotice, write: boolean): NoticeView {
+  const { announced: _a, seen: _s, expiresAt: _e, summary, options, ...rest } = i;
+  return write ? rest : { ...rest, summary: agentText(summary), ...(options ? { options: options.map(agentText) } : {}) };
+}
+
+/** Should this result carry a notice at all? */
+function excluded(d: Deps, tool: Pick<ToolDef, "name">, r: ToolResult): boolean {
+  if (NOTICE_EXCLUDED_TOOLS.has(tool.name)) return true;
+  const s = r.structured;
+  if (s.error === true || isRefusal(s)) return true;
+  // A handle-bound silent wait chain stays silent (it ends in a final result without keep_following), unless the mid-wait sub-flag lets the notice through.
+  return s.keep_following !== undefined && s.elapsed_s !== undefined && d.noticesMidWait !== true;
+}
+
+/** The session this call is about: the result's own id, else the session of the handle it names. Its own item is never news to it. */
+function targetOf(d: Deps, scope: readonly string[], args: unknown, r: ToolResult): string | undefined {
+  const s = r.structured;
+  if (typeof s.id === "string") return s.id;
+  const named = typeof s.handle === "string" ? s.handle : (args as { handle?: unknown } | null)?.handle;
+  if (typeof named !== "string") return undefined;
+  for (const c of scope) { const hit = d.markers?.resolve(c, named); if (hit) return hit.session; }
+  return undefined;
+}
+
+/** The notice for this result, or nothing. Never throws and never delays a call by more than NOTICE_BUDGET_MS: any problem means no notice and an unchanged answer. */
+export async function attachNotice(d: Deps, who: WriteCtx | undefined, tool: Pick<ToolDef, "name" | "isWrite">, args: unknown, r: ToolResult): Promise<Attached | undefined> {
+  const store = d.noticeStore, refresher = d.noticeRefresher;
+  if (!store?.enabled || !refresher || !d.markers || excluded(d, tool, r)) return undefined;
+  try {
+    const scope = (d.scopeOf ?? ownerScope([]))(who?.principal ?? who?.client ?? "");
+    if (!scope.length) return undefined;
+    await Promise.race([refresher.refresh(d, who, scope), (d.clock ?? realClock).sleep(NOTICE_BUDGET_MS)]);
+    // One synchronous block, so overlapping calls in this process announce an item once: pick, mark, save.
+    const newest = new Map<string, string>();
+    for (const h of d.markers.openFor(scope, MAX_HANDLES_READ)) if (!newest.has(h.session)) newest.set(h.session, h.handle);
+    const waiting = store.unannounced().filter((i) => newest.get(i.session) === i.handle);   // this scope's, under each agent's newest send
+    const target = targetOf(d, scope, args, r);
+    const pick = waiting.find((i) => i.session !== target);
+    if (!pick || !store.announce(pick.id)) return undefined;
+    const more = waiting.length - 1;
+    const write = tool.isWrite === true;
+    const trim = d.noticesMidWait === true && r.structured.keep_following !== undefined;
+    const rest = more ? ` ${more} more ${more === 1 ? "item is" : "items are"} waiting.` : "";
+    return {
+      text: redactText(`Attention: ${body(pick, { write, trim })}${rest}`),
+      structured: { ...r.structured, notices: [view(pick, write)], ...(more ? { notices_more: more } : {}) },
+    };
+  } catch (e) {
+    console.error(`gc-mcp: attaching an attention notice failed: ${(e as Error).message}`);
+    return undefined;
+  }
+}

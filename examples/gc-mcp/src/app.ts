@@ -24,6 +24,7 @@ import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
 import { ownerScope, SharedTurnCache } from "./anything-back.js";
 import { NoticeStore } from "./notice-state.js";
+import { NoticeRefresher } from "./notices.js";
 
 // requireBearerAuth sets req.auth; SDK v1 declared that on Express's Request, server-legacy does not.
 declare module "express-serve-static-core" {
@@ -79,7 +80,10 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const briefings = o.deps.briefings ?? new Map<string, number>();
   // Attention notices need anything-back (their answers come from its reads); with either off nothing is constructed and the state file is never touched.
   const noticesOn = o.deps.attentionNotices === true && o.deps.anythingBack !== false && !!o.noticeStateFile;
-  const notices = noticesOn ? { noticeStore: new NoticeStore({ file: o.noticeStateFile!, now }), sharedTurns: new SharedTurnCache() } : {};
+  const notices = noticesOn ? (() => {
+    const noticeStore = new NoticeStore({ file: o.noticeStateFile!, now }), sharedTurns = new SharedTurnCache();
+    return { noticeStore, sharedTurns, noticeRefresher: new NoticeRefresher({ store: noticeStore, shared: sharedTurns, now }), noticesMidWait: o.deps.noticesMidWait === true };
+  })() : {};
   // "You" for anything-back: the owner's own static apps (Claude, ChatGPT) see each other's sends; a dynamically registered client sees only its own.
   const scopeOf = ownerScope([o.staticClientId, o.chatgpt?.clientId]);
   if (o.stepup && !writesOn) throw new Error("step-up needs writes enabled: it guards the write tools");

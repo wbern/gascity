@@ -1,8 +1,14 @@
 // Attention notices: an item is SEEN once the person has read it. A read tool that returns an agent's reply for a session (at or after the item's reply time,
 // or exactly the item's reply), or names the item's handle, marks that session's items seen. Applied in buildTools on both return paths, not in server.ts,
 // so it also runs when the Tasks probe calls wait_for_reply's handler directly. It only observes: the tool's own result is returned untouched.
+import { ownerScope } from "./anything-back.js";
 import type { NoticeStore } from "./notice-state.js";
-import type { ToolDef, ToolResult } from "./tools.js";
+import type { Deps, ToolDef, ToolResult } from "./tools.js";
+import type { WriteCtx } from "./writes.js";
+
+/** A handle's notice entries live as long as the handle does (reply-state.ts: 24 h from the send). */
+export const HANDLE_TTL_MS = 86_400_000;
+const MAX_HANDLES_READ = 50;
 
 /** The tools whose result can hand the person an agent's reply. */
 export const REPLY_READ_TOOLS: ReadonlySet<string> = new Set(["latest_reply", "read_more", "read_session", "wait_for_reply", "task_status"]);
@@ -26,19 +32,29 @@ export function repliesDelivered(structured: unknown, depth = 0): Delivered[] {
   return out;
 }
 
-/** Mark the items these replies cover as seen. Never throws: the answer the person asked for matters more than the bookkeeping. */
-export function markSeenFrom(store: NoticeStore, result: ToolResult): void {
+/** Mark the items these replies cover as seen, and move the cursor of the caller's open handles on those sessions past them: a reply read before the refresher
+ *  ever turned it into an item must never become one, and neither may a later turn of that agent (the handle is answered). Never throws: the answer the person
+ *  asked for matters more than the bookkeeping. */
+export function markSeenFrom(store: NoticeStore, result: ToolResult, d?: Deps, who?: WriteCtx): void {
   try {
     const got = repliesDelivered(result.structured);
     if (!got.length) return;
     store.markSeenWhere((i) => got.some((r) => i.session === r.session && (i.handle === r.handle || i.ref === r.replyId || (r.at !== undefined && i.since <= r.at))));
+    if (!d?.markers) return;
+    const scope = (d.scopeOf ?? ownerScope([]))(who?.principal ?? who?.client ?? "");
+    for (const h of d.markers.openFor(scope, MAX_HANDLES_READ)) {
+      for (const r of got) {
+        if (r.session !== h.session || r.at === undefined || r.replyId === undefined || r.at < h.since) continue;
+        if ((store.cursor(h.handle)?.at ?? -1) < r.at) store.advanceCursor(h.handle, r.replyId, r.at, h.since + HANDLE_TTL_MS);
+      }
+    }
   } catch (e) { console.error(`gc-mcp: marking notices seen failed: ${(e as Error).message}`); }
 }
 
 /** Wrap the reply-reading tools so a returned reply marks its item seen. Without a store (flag off) the tools come back untouched. */
-export function withSeenMarking(tools: ToolDef[], store: NoticeStore | undefined): ToolDef[] {
+export function withSeenMarking(tools: ToolDef[], store: NoticeStore | undefined, d?: Deps, who?: WriteCtx): ToolDef[] {
   if (!store) return tools;
   return tools.map((t) => (REPLY_READ_TOOLS.has(t.name)
-    ? { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markSeenFrom(store, r); return r; } }
+    ? { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markSeenFrom(store, r, d, who); return r; } }
     : t));
 }

@@ -2,7 +2,8 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { buildTools, type Deps } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
-import { INSTRUCTIONS } from "./instructions.js";
+import { instructionsFor } from "./instructions.js";
+import { attachNotice } from "./notices.js";
 import { contentBlocks, runMaybeAsTask, type TaskRuntime } from "./tasks.js";
 import { callShape, type CallShape } from "./call-shape.js";
 
@@ -16,7 +17,7 @@ export function toContent(r: { text: string; structured: Record<string, unknown>
 
 /** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
 export function createMcpServer(deps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
-  const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: INSTRUCTIONS, ...(tasks ? { extensions: [tasks.extension] } : {}) });
+  const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor(deps.noticeStore?.enabled === true), ...(tasks ? { extensions: [tasks.extension] } : {}) });
   for (const t of buildTools(deps, who)) {
     server.registerTool(
       t.name,
@@ -29,6 +30,9 @@ export function createMcpServer(deps: Deps, onCall?: (c: CallInfo) => void, who?
           // write tools audit themselves (redacted preview, outcome); their arguments never go through the generic line
           onCall?.({ tool: t.name, args: t.isWrite || t.secretArgs ? undefined : args, ok: true, ms: Date.now() - t0, chars: "task" in r ? 0 : r.text.length, shape });
           if ("task" in r) return r.task;
+          // An attention notice rides as its own first text block AND in structuredContent.notices; the audit line above counted only the tool's own text.
+          const notice = await attachNotice(deps, who, t, args, r);
+          if (notice) return { content: [{ type: "text" as const, text: notice.text }, ...toContent({ text: r.text, structured: notice.structured })], structuredContent: notice.structured };
           return { content: toContent(r), structuredContent: r.structured };
         } catch (e) {
           onCall?.({ tool: t.name, args: t.isWrite || t.secretArgs ? undefined : args, ok: false, ms: Date.now() - t0, chars: 0, shape });
