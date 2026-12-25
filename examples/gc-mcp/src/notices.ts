@@ -3,6 +3,7 @@
 // marks it announced and attaches it to the result in both places the client may read: a separate first text block and structuredContent.notices.
 import { assessHandle, MAX_AGENTS, ownerScope, PREVIEW_CHARS, type Cursor, type SharedTurnCache } from "./anything-back.js";
 import { NOTICE_RANK, answeredId, type NoticeItem, type NoticeStore, type StoredNotice } from "./notice-state.js";
+import { refreshNeedsYou } from "./notice-pending.js";
 import { HANDLE_TTL_MS } from "./notice-seen.js";
 import { redactText } from "./redact.js";
 import type { OpenHandle } from "./reply-state.js";
@@ -58,7 +59,12 @@ export class NoticeRefresher {
     for (const h of open) if (!newest.has(h.session)) newest.set(h.session, h);   // newest send first: one item per agent, under its newest send
     const owns = (i: StoredNotice) => scope.some((c) => d.markers?.resolve(c, i.handle) !== undefined);
     for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle, owns);
-    await Promise.all([...newest.values()].slice(0, MAX_AGENTS).map((h) => this.look(d, who, h).catch((e) => console.error(`gc-mcp: reading ${h.session} for notices failed: ${(e as Error).message}`))));
+    const looked = [...newest.values()].slice(0, MAX_AGENTS);
+    await Promise.all([
+      ...looked.map((h) => this.look(d, who, h).catch((e) => console.error(`gc-mcp: reading ${h.session} for notices failed: ${(e as Error).message}`))),
+      refreshNeedsYou({ store: this.o.store, gc: d.gc, now: this.now, handles: looked, expiresAt: (h) => h.since + HANDLE_TTL_MS })
+        .catch((e) => console.error(`gc-mcp: reading ${looked.length} agents for needs_you notices failed: ${(e as Error).message}`)),
+    ]);
   }
 
   /** One agent: has it answered since the send? Creates, or while unannounced replaces, the handle's item. */
