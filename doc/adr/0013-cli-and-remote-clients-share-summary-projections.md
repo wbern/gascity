@@ -9,12 +9,7 @@ applies_to:
   - "cmd/gc/cmd_citystatus.go"
   - "cmd/gc/cmd_ready.go"
   - "internal/readywork/**"
-pre_filter:
-  - "what_is_working_on"
-  - "session_state"
-  - "briefing"
-  - "whats_new"
-  - "city_status"
+  - "internal/summary/**"
 ---
 
 # 13. The CLI and remote clients project one shared summary from a domain package
