@@ -17,6 +17,7 @@ for why this exists and how it is enforced.
 | [0009](0009-agents-work-from-evidence.md) | accepted | Agents work from evidence: observe before concluding; reproduce, fix, re-observe; name the evidence and its limits; proportion, not ceremony; confirm the target before destructive or outward-facing actions | `AGENTS.md`, `CLAUDE.md`, `TESTING.md`, `engdocs/contributors/**`, `internal/bootstrap/packs/**` (md/toml), `examples/**/*.md` |
 | [0010](0010-reaper-releases-only-provably-disposable-ignored-content.md) | accepted | Closed-bead reaper releases only provably disposable ignored content (symlinks, gc-written files, configured patterns; nested `.git` vetoes); refines 0003 | `cmd/gc/bead_worktree_reaper*.go`, `internal/git/**` |
 | [0011](0011-qualified-task-artifacts-are-archived-before-retirement.md) | accepted | Preserve qualified task artifacts in a verified private archive before guarded checkout retirement | `cmd/gc/worktree_archive*.go`, scoped reaper guards, `internal/worktree/archive*.go` |
+| [0012](0012-deterministic-adr-checks-run-in-ci.md) | accepted | Deterministic ADR checks (index, numbering, frontmatter, resolver tests) run in the required `verify` job; model-backed `adr-lint` stays local (refines 0001) | `doc/adr/**`, `scripts/adr-for-files*.mjs`, `scripts/check-adr-index*.mjs`, `.github/workflows/fork-verify.yml` |
 
 ## Writing one
 
