@@ -130,6 +130,12 @@ export class NoticeStore {
     if (i.seen) return true;
     return this.commit(() => { this.items.set(id, { ...i, announced: true, seen: true }); });
   }
+  /** Remove an item that is no longer true (a pending that cleared before it was announced). */
+  drop(id: string): boolean {
+    this.expire();
+    if (this.off || !this.items.has(id)) return false;
+    return this.commit(() => { this.items.delete(id); });
+  }
   /** Mark every item matching the predicate seen, in one save. */
   markSeenWhere(match: (i: StoredNotice) => boolean): number {
     this.expire();

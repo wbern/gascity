@@ -3,6 +3,7 @@
 // marks it announced and attaches it to the result in both places the client may read: a separate first text block and structuredContent.notices.
 import { assessHandle, MAX_AGENTS, ownerScope, PREVIEW_CHARS, type Cursor, type SharedTurnCache } from "./anything-back.js";
 import { NOTICE_RANK, answeredId, type NoticeItem, type NoticeStore, type StoredNotice } from "./notice-state.js";
+import { refreshNeedsYou } from "./notice-pending.js";
 import { HANDLE_TTL_MS } from "./notice-seen.js";
 import { redactText } from "./redact.js";
 import type { OpenHandle } from "./reply-state.js";
@@ -28,9 +29,13 @@ export interface NoticeView extends Omit<NoticeItem, "summary"> { summary?: stri
 /** What the hook adds to a result: the text of the leading block, and the structured content with notices (and notices_more) in it. */
 export interface Attached { text: string; structured: Record<string, unknown> }
 
-/** The process-wide refresher: one look per owner scope at a time, its answer good for NOTICE_TTL_MS. The look is never cancelled; it keeps running after a call stopped waiting for it. */
+/** One look of a scope: its promise, when it finished, and whether a read since has made its answer out of date. */
+interface Flight { done: Promise<void>; at?: number; stale?: boolean }
+
+/** The process-wide refresher: one look per owner scope at a time, its answer good for NOTICE_TTL_MS. The look is never cancelled; it keeps running after a call stopped waiting for it.
+ *  After `invalidate` the next look starts when the running one ends, so two looks of a scope never overlap. */
 export class NoticeRefresher {
-  private flights = new Map<string, { done: Promise<void>; at?: number }>();
+  private flights = new Map<string, Flight>();
   private now: () => number;
   constructor(private o: { store: NoticeStore; shared: SharedTurnCache; now?: () => number }) { this.now = o.now ?? Date.now; }
 
@@ -38,9 +43,11 @@ export class NoticeRefresher {
   refresh(d: Deps, who: WriteCtx | undefined, scope: readonly string[]): Promise<void> {
     const key = [...scope].sort().join("|");
     const old = this.flights.get(key);
-    if (old && (old.at === undefined || this.now() - old.at < NOTICE_TTL_MS)) return old.done;
-    const flight: { done: Promise<void>; at?: number } = { done: Promise.resolve() };
-    flight.done = this.run(d, who, scope)
+    if (old && !old.stale && (old.at === undefined || this.now() - old.at < NOTICE_TTL_MS)) return old.done;
+    const after = old && old.at === undefined ? old.done : Promise.resolve();   // a look still running: the fresh one follows it
+    const flight: Flight = { done: Promise.resolve() };
+    flight.done = after
+      .then(() => this.run(d, who, scope))
       .catch((e) => console.error(`gc-mcp: refreshing attention notices failed: ${(e as Error).message}`))
       .then(() => { flight.at = this.now(); });
     this.flights.delete(key);
@@ -49,8 +56,11 @@ export class NoticeRefresher {
     return flight.done;
   }
 
-  /** Forget the scope's cached look, so the next refresh looks again. A look still running is not stopped. */
-  invalidate(scope: readonly string[]): void { this.flights.delete([...scope].sort().join("|")); }
+  /** The scope's look is out of date: the next refresh looks again, after the one running now. */
+  invalidate(scope: readonly string[]): void {
+    const flight = this.flights.get([...scope].sort().join("|"));
+    if (flight) flight.stale = true;
+  }
 
   private async run(d: Deps, who: WriteCtx | undefined, scope: readonly string[]): Promise<void> {
     const open = d.markers?.openFor(scope, MAX_HANDLES_READ) ?? [];
@@ -58,7 +68,12 @@ export class NoticeRefresher {
     for (const h of open) if (!newest.has(h.session)) newest.set(h.session, h);   // newest send first: one item per agent, under its newest send
     const owns = (i: StoredNotice) => scope.some((c) => d.markers?.resolve(c, i.handle) !== undefined);
     for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle, owns);
-    await Promise.all([...newest.values()].slice(0, MAX_AGENTS).map((h) => this.look(d, who, h).catch((e) => console.error(`gc-mcp: reading ${h.session} for notices failed: ${(e as Error).message}`))));
+    const looked = [...newest.values()].slice(0, MAX_AGENTS);
+    await Promise.all([
+      ...looked.map((h) => this.look(d, who, h).catch((e) => console.error(`gc-mcp: reading ${h.session} for notices failed: ${(e as Error).message}`))),
+      refreshNeedsYou({ store: this.o.store, gc: d.gc, now: this.now, handles: looked, owns, expiresAt: (h) => h.since + HANDLE_TTL_MS })
+        .catch((e) => console.error(`gc-mcp: reading ${looked.length} agents for needs_you notices failed: ${(e as Error).message}`)),
+    ]);
   }
 
   /** One agent: has it answered since the send? Creates, or while unannounced replaces, the handle's item. */

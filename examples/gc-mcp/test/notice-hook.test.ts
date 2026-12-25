@@ -1,6 +1,6 @@
 // Attention notices, slice 1: the post-processing hook. It drives attachNotice the way server.ts does (real tools from buildTools, then the hook on their result)
 // against a fake city whose sessions answer on demand, a fake clock and a real notice-state.json.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -545,7 +545,9 @@ describe("attention notices: reading a reply closes its handle at once (merge ga
     expect((await w.call()).att).toBeUndefined();   // a refresh that finds nothing: its answer is cached for 10 s
     w.reply("s1", "Everything is green.", w.now() + 500);
     w.advance(1_000);
+    const started = vi.spyOn(w.refresher, "refresh");
     await w.real("latest_reply", { session: "s1" });
+    expect(started).toHaveBeenCalledTimes(1);   // the read itself starts the look
     await w.refresher.refresh(w.d, who(), scopeOf(w));   // joins the look the read started
     expect(w.store.cursor(h)).toMatchObject({ closed: true });
     w.reply("s1", "And one more thing.", w.now() + 1_000);
@@ -572,10 +574,11 @@ describe("attention notices: whos_next answers only for the caller's own scope (
     const h1 = w.send("s1");
     w.reply("s1", "Everything is green.");
     await w.call({ structured: { id: "s1" } });   // the owner's item exists, unannounced
-    w.send("s2", OTHER);
+    const h2 = w.send("s2", OTHER);
     w.reply("s2", "Merged it.");
     w.advance(11_000);
     await w.call({ principal: OTHER, structured: { id: "s2" } });   // the other client's item exists too
+    expect(w.store.get(answeredId(h2))).toMatchObject({ session: "s2", seen: false });
     const stranger = await w.real("whos_next", {}, "dcr-stranger");
     expect(stranger.text).toBe("Nothing is waiting.");
     expect(stranger.structured.notices).toEqual([]);
