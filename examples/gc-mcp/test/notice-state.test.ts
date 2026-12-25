@@ -4,8 +4,9 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { NoticeStore, compareItems, answeredId, needsYouId, NOTICE_RANK, type NoticeItem } from "../src/notice-state.js";
+import { NoticeStore, compareItems, answeredId, needsYouId, NOTICE_RANK, MAX_SUMMARY_CHARS, MAX_OPTIONS, MAX_OPTION_CHARS, type NoticeItem } from "../src/notice-state.js";
 import { SendMarkers } from "../src/reply-state.js";
+import { PRIVATE_JSON_MAX_BYTES } from "../src/private-json.js";
 
 const T0 = 1_800_000_000_000;
 const H1 = `h${"1".repeat(8)}-1111-1111-1111-${"1".repeat(12)}`, H2 = `h${"2".repeat(8)}-2222-2222-2222-${"2".repeat(12)}`, H3 = `h${"3".repeat(8)}-3333-3333-3333-${"3".repeat(12)}`;
@@ -168,11 +169,25 @@ describe("NoticeStore", () => {
     expect(new NoticeStore({ file, now: () => T0 }).cursor(H1)).toEqual({ replyId: "aaaaaaaaaaaa", at: T0 + 5 });
   });
 
-  it("with the flag off nothing constructs the store, so the file is neither read nor written", () => {
+  it("never writes a file its own loader would refuse: at the schema's largest, the oldest entries are evicted to stay under the load limit", () => {
     const file = tmp();
-    expect(fs.existsSync(file)).toBe(false);
-    // NoticeStore.forFlag is the single construction point: off means undefined.
-    expect(NoticeStore.forFlag(false, { file })).toBeUndefined();
-    expect(fs.existsSync(file)).toBe(false);
+    const s = new NoticeStore({ file, now: () => T0 });
+    const big = { summary: "é".repeat(MAX_SUMMARY_CHARS), options: Array.from({ length: MAX_OPTIONS }, () => "ö".repeat(MAX_OPTION_CHARS)) };
+    const handleN = (i: number) => `h${String(i).padStart(8, "0")}-0000-0000-0000-000000000000`;
+    for (let i = 0; i < 1000; i++) expect(s.upsert(item({ handle: handleN(i), since: T0 + i, ...big }), T0 + DAY)).not.toBe("disabled");
+    expect(fs.statSync(file).size).toBeLessThan(PRIVATE_JSON_MAX_BYTES);
+    expect(s.enabled).toBe(true);
+    const reloaded = new NoticeStore({ file, now: () => T0 });
+    expect(reloaded.enabled).toBe(true);                       // the next start still loads it
+    expect(reloaded.get(answeredId(handleN(999)))).toBeDefined();   // the newest survives
+    expect(reloaded.get(answeredId(handleN(0)))).toBeUndefined();  // the oldest went first
+    expect(reloaded.size).toBeLessThan(1000);
+  });
+
+  it("refuses an item whose text is over the schema's caps instead of storing it", () => {
+    const s = new NoticeStore({ file: tmp(), now: () => T0 });
+    expect(() => s.upsert(item({ handle: H1, summary: "x".repeat(MAX_SUMMARY_CHARS + 1) }), T0 + DAY)).toThrow();
+    expect(() => s.upsert(item({ handle: H1, options: Array.from({ length: MAX_OPTIONS + 1 }, () => "o") }), T0 + DAY)).toThrow();
+    expect(() => s.upsert(item({ handle: H1, options: ["o".repeat(MAX_OPTION_CHARS + 1)] }), T0 + DAY)).toThrow();
   });
 });

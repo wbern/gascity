@@ -2,12 +2,17 @@
 // whose strict parse would make a rolled-back binary refuse new fields. A corrupt or unwritable file disables notices only; reply tracking is unaffected.
 // Items hold agent text, so the file is owner-only (0600) and bounded; one server process owns it.
 import { z } from "zod";
-import { loadPrivateJson, savePrivateJson } from "./private-json.js";
+import { loadPrivateJson, PRIVATE_JSON_MAX_BYTES, savePrivateJson } from "./private-json.js";
 
 /** Needs-you outranks answered; compareItems orders by rank, then oldest first. */
 export const NOTICE_RANK = { needs_you: 0, answered: 1 } as const;
 export type NoticeKind = keyof typeof NOTICE_RANK;
 export const MAX_NOTICE_ENTRIES = 1000;
+export const MAX_SUMMARY_CHARS = 400;      // agent text is clipped to 160 characters per item and a pending prompt to a few hundred: this is the schema's ceiling
+export const MAX_OPTIONS = 20;
+export const MAX_OPTION_CHARS = 100;
+/** Stay under the loader's refusal point with room to spare: a file the next start would refuse silently turns notices off. */
+const MAX_FILE_BYTES = Math.floor(PRIVATE_JSON_MAX_BYTES * 0.9);
 
 const HANDLE = /^h[0-9a-f-]{36}$/;
 const itemSchema = z.object({
@@ -19,9 +24,9 @@ const itemSchema = z.object({
   handle: z.string().regex(HANDLE),
   since: z.number().int().nonnegative(),        // epoch ms: the reply time (answered) or the event time (needs_you); orders "oldest first"
   ref: z.string().min(1).max(160),              // replyId (answered) or request_id (needs_you)
-  summary: z.string().max(4000),                // the clipped reply preview or the pending prompt
+  summary: z.string().max(MAX_SUMMARY_CHARS),                // the clipped reply preview or the pending prompt
   words: z.number().int().nonnegative().optional(),
-  options: z.array(z.string().max(400)).max(50).optional(),
+  options: z.array(z.string().max(MAX_OPTION_CHARS)).max(MAX_OPTIONS).optional(),
   untrusted: z.literal(true),
 }).strict();
 /** One thing that wants the person's attention. Everything in summary and options came from an agent and is untrusted. */
@@ -46,9 +51,6 @@ export class NoticeStore {
   private off = false;
   private now: () => number;
   private onError: (message: string) => void;
-
-  /** The one construction point: with the flag off there is no store, so the file is neither read nor written. */
-  static forFlag(on: boolean, o: NoticeStoreOptions): NoticeStore | undefined { return on ? new NoticeStore(o) : undefined; }
 
   constructor(private o: NoticeStoreOptions) {
     this.now = o.now ?? Date.now;
@@ -85,9 +87,19 @@ export class NoticeStore {
     const before = { items: new Map(this.items), cursors: new Map(this.cursors) };
     change();
     for (const m of [this.items, this.cursors]) while (m.size > MAX_NOTICE_ENTRIES) m.delete(m.keys().next().value!);
+    this.fit();
     try { savePrivateJson(this.o.file, { version: 1, items: [...this.items.values()], cursors: [...this.cursors.values()] }); }
     catch { this.items = before.items; this.cursors = before.cursors; this.disable("attention notices are off: notice-state.json could not be saved"); return false; }
     return true;
+  }
+
+  /** Evict the oldest entries (items first, in insertion order) until the file would load again: the caps bound one entry, not 1000 of them. */
+  private fit() {
+    const bytes = () => Buffer.byteLength(JSON.stringify({ version: 1, items: [...this.items.values()], cursors: [...this.cursors.values()] }));
+    while (bytes() > MAX_FILE_BYTES && (this.items.size || this.cursors.size)) {
+      const m = this.items.size ? this.items : this.cursors;
+      for (let n = Math.max(1, Math.ceil(m.size / 10)); n > 0; n--) m.delete(m.keys().next().value!);
+    }
   }
 
   get(id: string): StoredNotice | undefined { this.expire(); return this.off ? undefined : this.items.get(id); }

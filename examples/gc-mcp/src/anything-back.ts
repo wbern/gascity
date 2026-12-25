@@ -75,18 +75,18 @@ export type Cache = Map<string, { sig: string; turns: Looked; reads: number }>;
 export interface Entry { name: string; session: string; handle: string; status: Status; [k: string]: unknown }
 export const SHARED_TURN_SESSIONS = 16;
 
-/** The notice refresher's process-wide cache: ONLY successful turn reads, one per session, keyed by the full signature, least recently used out.
- *  A failed read is never stored and the per-call 3-reads cap stays with the caller's own Cache, so a changed session is re-read and an error never sticks. */
+/** The notice refresher's process-wide cache: ONLY successful turn reads (a conversation that could not be read is no more a success than an error is),
+ *  one per session, keyed by the full signature, least recently used out. A failed or unavailable read is never stored and the per-call 3-reads cap stays with the caller's own Cache, so a changed session is re-read and an error never sticks. */
 export class SharedTurnCache {
-  private m = new Map<string, { sig: string; turns: Turn[] | ConversationUnavailable }>();
+  private m = new Map<string, { sig: string; turns: Turn[] }>();
   get size(): number { return this.m.size; }
-  get(session: string, sig: string): Turn[] | ConversationUnavailable | undefined {
+  get(session: string, sig: string): Turn[] | undefined {
     const e = this.m.get(session);
     if (!e || e.sig !== sig) return undefined;
     this.m.delete(session); this.m.set(session, e);
     return e.turns;
   }
-  set(session: string, sig: string, turns: Turn[] | ConversationUnavailable): void {
+  set(session: string, sig: string, turns: Turn[]): void {
     this.m.delete(session);
     this.m.set(session, { sig, turns });
     while (this.m.size > SHARED_TURN_SESSIONS) this.m.delete(this.m.keys().next().value!);
@@ -151,7 +151,7 @@ export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHa
       cached = { sig, turns, reads: (cached?.reads ?? 0) + 1 };
       cache.set(h.session, cached);
       fetched = true;
-      if (!(turns instanceof GcError)) shared?.set(h.session, sig, turns);
+      if (Array.isArray(turns)) shared?.set(h.session, sig, turns);
     }
   }
   if (cached.turns instanceof GcError) return done({ ...base, status: "transcript_unavailable", state, turn_state: turn, reason: cached.turns.kind }, fetched);

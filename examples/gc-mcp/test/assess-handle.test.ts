@@ -4,14 +4,18 @@ import { describe, it, expect } from "vitest";
 import { GcClient } from "../src/gc-client.js";
 import { SendMarkers } from "../src/reply-state.js";
 import { buildTools } from "../src/tools.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { assessHandle, SharedTurnCache, SHARED_TURN_SESSIONS, ownerScope } from "../src/anything-back.js";
+import { NoticeStore } from "../src/notice-state.js";
 
 const T0 = 1_800_000_000_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 const CLAUDE = "claude-static";
 const REPLY = "The build is green and the deploy went out fine.";   // 10 words
 
-interface World { detail: (id: string) => Record<string, unknown>; turns: (id: string, call: number) => unknown[] | "fail" }
+interface World { detail: (id: string) => Record<string, unknown>; turns: (id: string, call: number) => unknown[] | "fail" | "text" }   // "text": the supervisor served a terminal preview, not the conversation
 function world(w: World) {
   const counts = { transcripts: {} as Record<string, number>, details: 0 };
   const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: (async (url: string) => {
@@ -22,6 +26,7 @@ function world(w: World) {
     if (m[2]) {
       const n = (counts.transcripts[id] = (counts.transcripts[id] ?? 0) + 1);
       const t = w.turns(id, n);
+      if (t === "text") return Response.json({ id, format: "text", turns: [] });
       return t === "fail" ? Response.json({ detail: "boom" }, { status: 500 }) : Response.json({ id, format: "conversation", turns: t });
     }
     counts.details++;
@@ -127,6 +132,15 @@ describe("assessHandle", () => {
     expect(shared.get("s5", "sig")).toBeUndefined();
   });
 
+  it("a conversation that is unavailable is not a successful read, so it is never remembered", async () => {
+    const w = world({ detail: () => ended(T0 + 2_000), turns: () => "text" });
+    w.markers.create(CLAUDE, "s1", T0);
+    const shared = new SharedTurnCache();
+    const r = await assessHandle(w.d, who, handleOf(w.markers), EMPTY, new Map(), undefined, shared);
+    expect(r.entry.status).toBe("transcript_unavailable");
+    expect(shared.size).toBe(0);
+  });
+
   it("a different signature is a miss even for a cached session", () => {
     const shared = new SharedTurnCache();
     shared.set("s1", "sig-a", []);
@@ -135,16 +149,33 @@ describe("assessHandle", () => {
 });
 
 describe("anything-back after the extraction", () => {
-  it("fetches counts are the same with the notices flag on as off for the same calls", async () => {
+  const sigOf = (active: number) => `${iso(active)}|idle|ended|undefined|active`;   // assessHandle's full signature for world()'s s1
+
+  it("fetches counts are the same with the notices flag on as off, even with a pre-warmed shared cache that anything-back must never read", async () => {
     const run = async (on: boolean) => {
       const w = world({ detail: () => ended(T0 + 2_000), turns: () => [asst(T0 + 2_000, REPLY)] });
       w.markers.create(CLAUDE, "s1", T0);
-      const tools = buildTools({ ...w.d, ...(on ? { attentionNotices: true, noticeStore: undefined } : {}) }, who);
-      const out: unknown[] = [];
-      for (let i = 0; i < 2; i++) out.push(((await tools.find((t) => t.name === "latest_reply")!.handler({})).structured as any).fetches);
-      return { out, transcripts: w.counts.transcripts };
+      const shared = new SharedTurnCache();
+      const poison = [asst(T0 + 2_000, "POISON: read from the shared cache")];
+      shared.set("s1", sigOf(T0 + 2_000), poison as any);   // exactly what the refresher would have left for s1 under today's signature
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "assess-on-"));
+      const noticeStore = new NoticeStore({ file: path.join(dir, "notice-state.json") });
+      // The "on" run is configured as createApp configures it: the flag, the store and the shared cache are all in the deps.
+      const tools = buildTools({ ...w.d, ...(on ? { attentionNotices: true, noticeStore, sharedTurns: shared } : {}) }, who);
+      const out: unknown[] = [], previews: unknown[] = [];
+      for (let i = 0; i < 2; i++) {
+        const r = (await tools.find((t) => t.name === "latest_reply")!.handler({})).structured as any;
+        out.push(r.fetches); previews.push(r.agents[0].preview);
+      }
+      return { out, previews, transcripts: w.counts.transcripts, shared, poison };
     };
-    expect(await run(true)).toEqual(await run(false));
-    expect((await run(false)).out).toEqual([1, 1]);
+    const off = await run(false), on = await run(true);
+    expect(off.out).toEqual([1, 1]);
+    expect(on.out).toEqual([1, 1]);
+    expect(on.transcripts).toEqual({ s1: 2 });          // every call read the transcript itself, as it does with the flag off
+    expect(on.transcripts).toEqual(off.transcripts);
+    expect(on.previews).toEqual([REPLY, REPLY]);        // never the pre-warmed text
+    expect(on.shared.size).toBe(1);
+    expect(on.shared.get("s1", sigOf(T0 + 2_000))).toBe(on.poison);   // anything-back neither read nor changed the shared cache
   });
 });
