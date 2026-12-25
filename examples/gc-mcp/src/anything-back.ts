@@ -23,9 +23,10 @@ const CURSOR_PREFIX = "ab1.";
 export const MAX_AGENTS = 8;          // agents per answer, newest send first; the rest are counted, not read
 const CURSOR_MAX_ENTRIES = MAX_AGENTS;   // a cursor covers at most the agents one answer reports
 const MAX_HANDLES_READ = 50;          // open handles looked at to find those agents
-const PREVIEW_CHARS = 160;
+export const PREVIEW_CHARS = 160;
 const MAX_FETCHES_PER_AGENT = 3;      // per call, like wait_for_reply: a transcript segment can be hundreds of KB
 
+const wordCount = (text: string): number => text.split(/\s+/).filter(Boolean).length;
 const HANDLE = /^h[0-9a-f-]{36}$/;
 const REPLY_ID = /^[a-f0-9]{12}$/;
 const cursorSchema = z.object({
@@ -69,8 +70,28 @@ export function ownerScope(ownerIds: readonly (string | undefined)[]): (clientId
 type Status = "answered" | "new_output" | "working" | "waiting_for_input" | "reporting_error" | "nothing_new" | "state_unknown" | "transcript_unavailable" | "not_readable";
 const NEWS: readonly Status[] = ["answered", "new_output", "waiting_for_input", "reporting_error"];
 type Looked = Turn[] | ConversationUnavailable | GcError;
-type Cache = Map<string, { sig: string; turns: Looked; reads: number }>;
-interface Entry { name: string; session: string; handle: string; status: Status; [k: string]: unknown }
+/** One call's reads, per session: anything-back's own, never shared between calls. */
+export type Cache = Map<string, { sig: string; turns: Looked; reads: number }>;
+export interface Entry { name: string; session: string; handle: string; status: Status; [k: string]: unknown }
+export const SHARED_TURN_SESSIONS = 16;
+
+/** The notice refresher's process-wide cache: ONLY successful turn reads, one per session, keyed by the full signature, least recently used out.
+ *  A failed read is never stored and the per-call 3-reads cap stays with the caller's own Cache, so a changed session is re-read and an error never sticks. */
+export class SharedTurnCache {
+  private m = new Map<string, { sig: string; turns: Turn[] | ConversationUnavailable }>();
+  get size(): number { return this.m.size; }
+  get(session: string, sig: string): Turn[] | ConversationUnavailable | undefined {
+    const e = this.m.get(session);
+    if (!e || e.sig !== sig) return undefined;
+    this.m.delete(session); this.m.set(session, e);
+    return e.turns;
+  }
+  set(session: string, sig: string, turns: Turn[] | ConversationUnavailable): void {
+    this.m.delete(session);
+    this.m.set(session, { sig, turns });
+    while (this.m.size > SHARED_TURN_SESSIONS) this.m.delete(this.m.keys().next().value!);
+  }
+}
 
 function phrase(e: Entry): string {
   const n = speakName(e.name);
@@ -92,6 +113,61 @@ const LATEST_ANY = "Say a name. Left out: news from all open sends (who answered
 const CURSOR_HINT = "Only without session and handle, which answers over ALL open sends (who answered, who is still working). Pass next_cursor from that answer to skip replies already reported; the same cursor again repeats the same answer.";
 const BAD_CURSOR: ToolResult = { text: "That cursor is not valid, so nothing was read. Ask again without a cursor.", structured: { found: false, reason: "bad_cursor" } };
 
+/** One look at one agent: its small session record, then (only if that says something may be new) its transcript. Used by anything-back and by the notice
+ *  refresher. `words` is the reply's word count (set with a preview, kept out of the entry so anything-back's answer is unchanged). `shared`, when given, is
+ *  consulted and filled with successful transcript reads only; anything-back never passes it. */
+export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHandle, c: Cursor, cache: Cache, budget?: (cap: number) => number, shared?: SharedTurnCache): Promise<{ entry: Entry; fetched: boolean; words?: number }> {
+  let detail: any = null, unreadable: string | undefined;
+  try { detail = await d.gc.get(`/session/${encodeURIComponent(h.session)}`, {}, budget?.(3000)); }
+  catch (e) { if (!(e instanceof GcError)) throw e; unreadable = e.kind; }
+  const ref: SessionRef = detail && typeof detail === "object" ? { ...detail, id: h.session } : { id: h.session };
+  const base = { name: clip(clean(labelOf(ref)), 60), session: h.session, handle: h.handle };
+  const done = (entry: Entry, fetched = false, words?: number) => ({ entry, fetched, ...(words === undefined ? {} : { words }) });
+  const v = readVerdict(d, who, ref);
+  if (!v.ok) return done({ ...base, status: "not_readable", reason: v.reason });
+  if (!detail || typeof detail !== "object") return done({ ...base, status: "state_unknown", reason: unreadable ?? "no_record" });
+  const state = deriveState(detail, ref, false);
+  const ps = detail.program_status?.state;
+  if (ps === "blocked" || ps === "error") {
+    const kind = ps === "blocked" && ["permission", "question", "auth"].includes(detail.program_status?.kind) ? detail.program_status.kind : undefined;
+    return done({ ...base, status: ps === "blocked" ? "waiting_for_input" : "reporting_error", state,
+      observation: { state: ps === "blocked" ? "waiting for input" : "reporting an error", source: "program_status", ...(kind ? { kind } : {}) } });
+  }
+  const turn: TurnState = turnState(detail, ref);
+  // Text written while the turn runs is progress, never the answer: the transcript is not read until the turn is over.
+  if (turn === "running") return done({ ...base, status: "working", state, turn_state: turn });
+  const boundary = Math.max(h.since, c.at[h.handle] ?? -Infinity);
+  const active = Date.parse(String(detail.last_active ?? ""));
+  if (Number.isFinite(active) && active <= boundary) return done({ ...base, status: "nothing_new", state, turn_state: turn });
+  const sig = `${detail.last_active}|${detail.activity}|${detail.turn?.state}|${ps}|${detail.state}`;
+  let cached = cache.get(h.session), fetched = false;
+  if (!cached || (cached.sig !== sig && cached.reads < MAX_FETCHES_PER_AGENT)) {
+    const hit = shared?.get(h.session, sig);
+    if (hit) { cached = { sig, turns: hit, reads: cached?.reads ?? 0 }; cache.set(h.session, cached); }   // not a read: nothing was fetched
+    else {
+      let turns: Looked;
+      try { turns = await assistantTurnsOf(d, h.session, budget?.(4000)); }
+      catch (e) { if (!(e instanceof GcError)) throw e; turns = e; }   // counted like a read, so a failing agent is not retried past the cap
+      cached = { sig, turns, reads: (cached?.reads ?? 0) + 1 };
+      cache.set(h.session, cached);
+      fetched = true;
+      if (!(turns instanceof GcError)) shared?.set(h.session, sig, turns);
+    }
+  }
+  if (cached.turns instanceof GcError) return done({ ...base, status: "transcript_unavailable", state, turn_state: turn, reason: cached.turns.kind }, fetched);
+  if (cached.turns instanceof ConversationUnavailable) {
+    return done({ ...base, status: "transcript_unavailable", state, turn_state: turn, reason: "conversation_unavailable", available_projection: cached.turns.projection,
+      preview_tool: { tool: "peek_session", arguments: { session: h.session } } }, fetched);
+  }
+  // The same rule as wait_for_reply: once the turn is over its LAST message after the send is the answer; with no turn signal it is only new output.
+  const last = cached.turns.filter((t) => Date.parse(String(t.timestamp ?? "")) > h.since).at(-1);
+  if (!last) return done({ ...base, status: "nothing_new", state, turn_state: turn }, fetched);
+  const full = clean(last.text), id = replyId(last.timestamp, full);
+  if (c.seen[h.handle] === id) return done({ ...base, status: "nothing_new", state, turn_state: turn, already_reported: id }, fetched);
+  return done({ ...base, status: turn === "ended" ? "answered" : "new_output", state, turn_state: turn, ...(turn === "ended" ? { turn_complete: true, interim: false } : {}),
+    reply_id: id, at: last.timestamp, preview: clip(full, PREVIEW_CHARS), untrusted: true, read_more: { tool: "read_more", arguments: { session: h.session, offset: 0, reply_id: id } } }, fetched, wordCount(full));
+}
+
 /** latest_reply and wait_for_reply with the cursor argument and the cross-handle answer; switched off (anythingBack false) they are unchanged. */
 export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolDef[] {
   if (d.anythingBack === false) return tools;
@@ -100,54 +176,6 @@ export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): Too
   const cursorArg = z.string().min(1).max(CURSOR_MAX_CHARS).optional().describe(CURSOR_HINT);
   const client = who?.principal ?? who?.client ?? "";
   const scope = (d.scopeOf ?? ownerScope([]))(client);
-
-  /** One look at one agent: its small session record, then (only if that says something may be new) its transcript. */
-  async function assess(h: OpenHandle, c: Cursor, cache: Cache, budget?: (cap: number) => number): Promise<{ entry: Entry; fetched: boolean }> {
-    let detail: any = null, unreadable: string | undefined;
-    try { detail = await d.gc.get(`/session/${encodeURIComponent(h.session)}`, {}, budget?.(3000)); }
-    catch (e) { if (!(e instanceof GcError)) throw e; unreadable = e.kind; }
-    const ref: SessionRef = detail && typeof detail === "object" ? { ...detail, id: h.session } : { id: h.session };
-    const base = { name: clip(clean(labelOf(ref)), 60), session: h.session, handle: h.handle };
-    const done = (entry: Entry, fetched = false) => ({ entry, fetched });
-    const v = readVerdict(d, who, ref);
-    if (!v.ok) return done({ ...base, status: "not_readable", reason: v.reason });
-    if (!detail || typeof detail !== "object") return done({ ...base, status: "state_unknown", reason: unreadable ?? "no_record" });
-    const state = deriveState(detail, ref, false);
-    const ps = detail.program_status?.state;
-    if (ps === "blocked" || ps === "error") {
-      const kind = ps === "blocked" && ["permission", "question", "auth"].includes(detail.program_status?.kind) ? detail.program_status.kind : undefined;
-      return done({ ...base, status: ps === "blocked" ? "waiting_for_input" : "reporting_error", state,
-        observation: { state: ps === "blocked" ? "waiting for input" : "reporting an error", source: "program_status", ...(kind ? { kind } : {}) } });
-    }
-    const turn: TurnState = turnState(detail, ref);
-    // Text written while the turn runs is progress, never the answer: the transcript is not read until the turn is over.
-    if (turn === "running") return done({ ...base, status: "working", state, turn_state: turn });
-    const boundary = Math.max(h.since, c.at[h.handle] ?? -Infinity);
-    const active = Date.parse(String(detail.last_active ?? ""));
-    if (Number.isFinite(active) && active <= boundary) return done({ ...base, status: "nothing_new", state, turn_state: turn });
-    const sig = `${detail.last_active}|${detail.activity}|${detail.turn?.state}|${ps}|${detail.state}`;
-    let cached = cache.get(h.session), fetched = false;
-    if (!cached || (cached.sig !== sig && cached.reads < MAX_FETCHES_PER_AGENT)) {
-      let turns: Looked;
-      try { turns = await assistantTurnsOf(d, h.session, budget?.(4000)); }
-      catch (e) { if (!(e instanceof GcError)) throw e; turns = e; }   // counted like a read, so a failing agent is not retried past the cap
-      cached = { sig, turns, reads: (cached?.reads ?? 0) + 1 };
-      cache.set(h.session, cached);
-      fetched = true;
-    }
-    if (cached.turns instanceof GcError) return done({ ...base, status: "transcript_unavailable", state, turn_state: turn, reason: cached.turns.kind }, fetched);
-    if (cached.turns instanceof ConversationUnavailable) {
-      return done({ ...base, status: "transcript_unavailable", state, turn_state: turn, reason: "conversation_unavailable", available_projection: cached.turns.projection,
-        preview_tool: { tool: "peek_session", arguments: { session: h.session } } }, fetched);
-    }
-    // The same rule as wait_for_reply: once the turn is over its LAST message after the send is the answer; with no turn signal it is only new output.
-    const last = cached.turns.filter((t) => Date.parse(String(t.timestamp ?? "")) > h.since).at(-1);
-    if (!last) return done({ ...base, status: "nothing_new", state, turn_state: turn }, fetched);
-    const full = clean(last.text), id = replyId(last.timestamp, full);
-    if (c.seen[h.handle] === id) return done({ ...base, status: "nothing_new", state, turn_state: turn, already_reported: id }, fetched);
-    return done({ ...base, status: turn === "ended" ? "answered" : "new_output", state, turn_state: turn, ...(turn === "ended" ? { turn_complete: true, interim: false } : {}),
-      reply_id: id, at: last.timestamp, preview: clip(full, PREVIEW_CHARS), untrusted: true, read_more: { tool: "read_more", arguments: { session: h.session, offset: 0, reply_id: id } } }, fetched);
-  }
 
   /** The answer for one round of looks: per agent, a spoken summary, and the cursor covering what it reported. */
   function answer(entries: Entry[], c: Cursor, omitted: number, extra: Record<string, unknown>): ToolResult {
@@ -175,7 +203,7 @@ export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): Too
     const cache: Cache = new Map();
     let fetches = 0;
     const round = async (budget?: (cap: number) => number) => {
-      const looks = await Promise.all(picked.map((h) => assess(h, c, cache, budget)));
+      const looks = await Promise.all(picked.map((h) => assessHandle(d, who, h, c, cache, budget)));
       fetches += looks.filter((l) => l.fetched).length;
       return looks.map((l) => l.entry);
     };
