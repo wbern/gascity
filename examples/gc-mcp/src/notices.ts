@@ -87,7 +87,7 @@ const withStop = (s: string): string => (SENTENCE_END.test(s) ? s : `${s}.`);
 const agentText = (s: string): string => clip(clean(s), PREVIEW_CHARS);
 
 /** The sentence(s) after "Attention: ". `trim` (a result that keeps following) leaves out the offer to read and the options: the wait goes on. */
-function body(i: StoredNotice, o: { write: boolean; trim: boolean }): string {
+export function body(i: StoredNotice, o: { write: boolean; trim: boolean }): string {
   const who = clean(i.agent);
   if (o.write) return `${who} ${i.kind === "needs_you" ? "has a question" : "answered"}.`;
   const text = agentText(i.summary);
@@ -101,7 +101,7 @@ function body(i: StoredNotice, o: { write: boolean; trim: boolean }): string {
 }
 
 /** The view of an item for structuredContent.notices; on a write tool the agent's own text is left out. */
-function view(i: StoredNotice, write: boolean): NoticeView {
+export function view(i: StoredNotice, write: boolean): NoticeView {
   const { announced: _a, seen: _s, expiresAt: _e, summary, options, ...rest } = i;
   return write ? rest : { ...rest, summary: agentText(summary), ...(options ? { options: options.map(agentText) } : {}) };
 }
@@ -125,12 +125,15 @@ function targetOf(d: Deps, scope: readonly string[], args: unknown, r: ToolResul
   return undefined;
 }
 
+/** Whose open sends count as the caller's: the owner's static clients share one scope. */
+export const callerScope = (d: Deps, who: WriteCtx | undefined): string[] => (d.scopeOf ?? ownerScope([]))(who?.principal ?? who?.client ?? "");
+
 /** The notice for this result, or nothing. Never throws and never delays a call by more than NOTICE_BUDGET_MS: any problem means no notice and an unchanged answer. */
 export async function attachNotice(d: Deps, who: WriteCtx | undefined, tool: Pick<ToolDef, "name" | "isWrite">, args: unknown, r: ToolResult): Promise<Attached | undefined> {
   const store = d.noticeStore, refresher = d.noticeRefresher;
   if (!store?.enabled || !refresher || !d.markers || excluded(d, tool, r)) return undefined;
   try {
-    const scope = (d.scopeOf ?? ownerScope([]))(who?.principal ?? who?.client ?? "");
+    const scope = callerScope(d, who);
     if (!scope.length) return undefined;
     await Promise.race([refresher.refresh(d, who, scope), (d.clock ?? realClock).sleep(NOTICE_BUDGET_MS)]);
     // One synchronous block, so overlapping calls in this process announce an item once: pick, mark, save.

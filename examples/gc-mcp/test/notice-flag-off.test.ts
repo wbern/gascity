@@ -38,13 +38,16 @@ describe("attention notices slice 0: no visible change", () => {
     expect(JSON.stringify(out, null, 1)).toMatchSnapshot("every tool called with no arguments");
   });
 
-  it("flag on: tools/list and every result are byte-identical to flag off", async () => {
+  it("flag on: tools/list and every result are byte-identical to flag off, except for the whos_next tool it adds", async () => {
     const off = await everyTool(await bootAll({}));
     s!.close();
     const dir = tmp();
     const on = await everyTool(await bootAll({ attentionNotices: true }, { noticeStateFile: path.join(dir, "notice-state.json") }));
-    expect(JSON.stringify(on.list)).toBe(JSON.stringify(off.list));
-    expect(JSON.stringify(on.out)).toBe(JSON.stringify(off.out));
+    expect(on.list.filter((t) => t.name !== "whos_next")).toEqual(off.list);
+    expect(on.list.map((t) => t.name)).toContain("whos_next");
+    const { whos_next, ...others } = on.out;
+    expect(whos_next).toBeDefined();
+    expect(JSON.stringify(others)).toBe(JSON.stringify(off.out));
   });
 
   it("flag off: notice-state.json is neither read nor written (an unreadable one does not even matter)", async () => {

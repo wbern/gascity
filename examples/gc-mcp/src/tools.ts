@@ -26,6 +26,7 @@ import type { NoticeStore } from "./notice-state.js";
 import { withSeenMarking } from "./notice-seen.js";
 import type { SharedTurnCache } from "./anything-back.js";
 import type { NoticeRefresher } from "./notices.js";
+import { buildWhosNextTool } from "./whos-next.js";
 
 export interface ToolDef {
   name: string;
@@ -235,6 +236,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     ...withAnythingBack(buildVoiceTools(d, who), d, who),
     ...buildTaskTools(d.tasks, who),
+    ...buildWhosNextTool(d, who),
   ];
   // Write tools: listed only for a token that holds gc:write, only while writes are enabled and not switched off (WRITES_DISABLED).
   // The handlers re-check everything, so a stale listing cannot send anything.
