@@ -34,7 +34,7 @@ export function repliesDelivered(structured: unknown, depth = 0): Delivered[] {
 
 /** Mark the caller's items these replies cover as seen, and move the cursor of the caller's open handles on those sessions past them. A reply the result calls final
  *  closes the handle: it must never become an item, and neither may a later turn of that agent. Progress only moves the cursor, so the real answer is still found.
- *  Another client's items and handles are never touched. Never throws: the answer the person
+ *  Another client's items and handles are never touched. Reading a reply also starts a fresh refresh for the caller's scope. Never throws: the answer the person
  *  asked for matters more than the bookkeeping. */
 export function markSeenFrom(store: NoticeStore, result: ToolResult, d?: Deps, who?: WriteCtx): void {
   try {
@@ -47,9 +47,13 @@ export function markSeenFrom(store: NoticeStore, result: ToolResult, d?: Deps, w
     for (const h of d.markers.openFor(scope, MAX_HANDLES_READ)) {
       for (const r of got) {
         if (r.session !== h.session || r.at === undefined || r.replyId === undefined || r.at < h.since) continue;
-        if ((store.cursor(h.handle)?.at ?? -1) < r.at) store.advanceCursor(h.handle, r.replyId, r.at, h.since + HANDLE_TTL_MS, r.final);
+        const cursor = store.cursor(h.handle);
+        if ((cursor?.at ?? -1) < r.at) store.advanceCursor(h.handle, r.replyId, r.at, h.since + HANDLE_TTL_MS, r.final);
+        else if (r.final && cursor?.at === r.at) store.closeCursor(h.handle);   // the same reply, now known to be the answer
       }
     }
+    // The reply was read inside the refresh cache window: look again now, so a turn-ended handle closes before the agent's next turn can be announced under it.
+    if (d.noticeRefresher && scope.length) { d.noticeRefresher.invalidate(scope); void d.noticeRefresher.refresh(d, who, scope); }
   } catch (e) { console.error(`gc-mcp: marking notices seen failed: ${(e as Error).message}`); }
 }
 

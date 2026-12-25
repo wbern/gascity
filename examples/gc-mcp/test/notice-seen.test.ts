@@ -158,4 +158,12 @@ describe("seen-marking: what closes a handle (merge gate B1)", () => {
     markSeenFrom(w.store, result({ interim: true, turn_complete: false, reply_id: "cccccccccccc", at: iso(T0 + 3_000) }), w.d, who);
     expect(w.store.cursor(w.h1)).toMatchObject({ replyId: "cccccccccccc", closed: true });
   });
+  it("a turn-complete read of the reply the cursor is already open at closes the handle", async () => {
+    const w = setup();
+    const { markSeenFrom } = await import("../src/notice-seen.js");
+    markSeenFrom(w.store, result({ interim: false, turn_complete: false }), w.d, who);   // latest_reply: the reply, no word on the turn
+    expect(w.store.cursor(w.h1)).toMatchObject({ closed: false });
+    markSeenFrom(w.store, result({ interim: false, turn_complete: true }), w.d, who);    // wait_for_reply: the same reply, turn over
+    expect(w.store.cursor(w.h1)).toMatchObject({ closed: true });
+  });
 });

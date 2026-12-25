@@ -1,6 +1,6 @@
-// Attention notices, slice 0: no user-visible change. With every option on (writes, step-up, shell, external tmux, tasks, catalog), the tools/list and the result of
-// every tool are byte-identical to what they were before this work (the snapshot was recorded from the commit this feature branches from), and byte-identical
-// with GC_MCP_ATTENTION_NOTICES on. Flag off, notice-state.json is neither read nor written; anything-back off means notices off.
+// Attention notices, slices 0 and 2: no user-visible change: flag off nothing differs, flag on adds only whos_next. With every option on (writes, step-up, shell, external tmux, tasks, catalog), the tools/list and the result of
+// every tool are byte-identical to what they were before this work (the snapshot was recorded from the commit this feature branches from), and with
+// GC_MCP_ATTENTION_NOTICES on, byte-identical except for the whos_next tool. Flag off, notice-state.json is neither read nor written; anything-back off means notices off.
 import { describe, it, expect, afterEach } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -43,7 +43,7 @@ describe("attention notices slice 0: no visible change", () => {
     s!.close();
     const dir = tmp();
     const on = await everyTool(await bootAll({ attentionNotices: true }, { noticeStateFile: path.join(dir, "notice-state.json") }));
-    expect(on.list.filter((t) => t.name !== "whos_next")).toEqual(off.list);
+    expect(JSON.stringify(on.list.filter((t) => t.name !== "whos_next"))).toBe(JSON.stringify(off.list));
     expect(on.list.map((t) => t.name)).toContain("whos_next");
     const { whos_next, ...others } = on.out;
     expect(whos_next).toBeDefined();

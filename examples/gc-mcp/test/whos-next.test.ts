@@ -85,6 +85,13 @@ describe("whos_next", () => {
     expect(r.structuredContent.notices_more).toBe(2);
   });
 
+  it("orders by the age of the answer, not by the order the sends were made in", async () => {
+    const tok = await bootOn(["s3", "s2", "s1"]);   // the newest answer was sent to first
+    const r = await s!.call(tok, "whos_next", {});
+    expect(r.content[0].text.startsWith("luna answered")).toBe(true);
+    expect((await s!.call(tok, "whos_next", {})).content[0].text.startsWith("steve answered")).toBe(true);
+  });
+
   it("its own result never carries a hook notice, even with other items waiting", async () => {
     const tok = await bootOn(["s1", "s2", "s3"]);
     const r = await s!.call(tok, "whos_next", {});

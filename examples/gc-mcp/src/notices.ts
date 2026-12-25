@@ -49,6 +49,9 @@ export class NoticeRefresher {
     return flight.done;
   }
 
+  /** Forget the scope's cached look, so the next refresh looks again. A look still running is not stopped. */
+  invalidate(scope: readonly string[]): void { this.flights.delete([...scope].sort().join("|")); }
+
   private async run(d: Deps, who: WriteCtx | undefined, scope: readonly string[]): Promise<void> {
     const open = d.markers?.openFor(scope, MAX_HANDLES_READ) ?? [];
     const newest = new Map<string, OpenHandle>();

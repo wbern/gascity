@@ -535,3 +535,54 @@ describe("attention notices: another client's calls never touch the owner's item
     expect(w.store.cursor(h1)).toMatchObject({ closed: true });   // the item's own cursor is untouched
   });
 });
+
+describe("attention notices: reading a reply closes its handle at once (merge gate r1 B1)", () => {
+  const scopeOf = (w: ReturnType<typeof world>) => w.d.scopeOf(CLAUDE) as string[];
+
+  it("a reply read inside the refresh cache window closes the handle, so the agent's next turn is not announced under it", async () => {
+    const w = world();
+    const h = w.send("s1");
+    expect((await w.call()).att).toBeUndefined();   // a refresh that finds nothing: its answer is cached for 10 s
+    w.reply("s1", "Everything is green.", w.now() + 500);
+    w.advance(1_000);
+    await w.real("latest_reply", { session: "s1" });
+    await w.refresher.refresh(w.d, who(), scopeOf(w));   // joins the look the read started
+    expect(w.store.cursor(h)).toMatchObject({ closed: true });
+    w.reply("s1", "And one more thing.", w.now() + 1_000);
+    w.advance(11_000);
+    expect((await w.call()).att).toBeUndefined();
+  });
+
+  it("a read through the real wait_for_reply handler that returns progress moves the cursor and leaves the handle open", async () => {
+    const w = world();
+    const h = w.send("s1");
+    w.running.add("s1");
+    w.reply("s1", "Progress text.");
+    let n = 0;
+    const clock = { now: () => T0 + 2_000 + (n += 50), sleep: async () => {} };   // after the reply, and moving on each look so the one-second wait ends after the first read
+    const r = await buildTools({ ...w.d, clock }, who()).find((x) => x.name === "wait_for_reply")!.handler({ handle: h, max_seconds: 1 });
+    expect(r.structured).toMatchObject({ found: true, interim: true, turn_complete: false });
+    expect(w.store.cursor(h)).toMatchObject({ closed: false, at: T0 + 1_000 });
+  });
+});
+
+describe("attention notices: whos_next answers only for the caller's own scope (merge gate r1 B2)", () => {
+  it("another client's whos_next neither hears nor consumes the owner's item, and the owner's count leaves the other client's item out", async () => {
+    const w = world();
+    const h1 = w.send("s1");
+    w.reply("s1", "Everything is green.");
+    await w.call({ structured: { id: "s1" } });   // the owner's item exists, unannounced
+    w.send("s2", OTHER);
+    w.reply("s2", "Merged it.");
+    w.advance(11_000);
+    await w.call({ principal: OTHER, structured: { id: "s2" } });   // the other client's item exists too
+    const stranger = await w.real("whos_next", {}, "dcr-stranger");
+    expect(stranger.text).toBe("Nothing is waiting.");
+    expect(stranger.structured.notices).toEqual([]);
+    expect(w.store.get(answeredId(h1))).toMatchObject({ announced: false, seen: false });
+    const owner = await w.real("whos_next", {});
+    expect(owner.text.startsWith("luna answered")).toBe(true);
+    expect(owner.text).not.toMatch(/steve|more waiting/);
+    expect(owner.structured.notices_more).toBeUndefined();
+  });
+});

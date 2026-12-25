@@ -17,7 +17,7 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
     name: "whos_next", title: "Who is next: the next agent waiting for the person",
     description: "Use when the person asks who's next, what's next, which is the next agent, or just next. Gives the ONE next item waiting for them, the oldest question or answer first, and says how many more are waiting; call it again for the one after. Takes no arguments.",
     inputShape: {},
-    annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: false },   // reading an item out marks it seen in this server's own state
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },   // like latest_reply: it marks the item seen in this server's own state only
     handler: guard(async (): Promise<ToolResult> => {
       const scope = callerScope(d, who);
       if (scope.length) await refresher.refresh(d, who, scope);   // never raced against a budget: the person asked for this answer
