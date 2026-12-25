@@ -79,6 +79,14 @@ jobs:
           name: handoff-config-proof
           path: handoff-config-proof/
           if-no-files-found: error
+      # ADR-0012: the deterministic half of ADR checking. The review gate binds
+      # ADRs to diffs with scripts/adr-for-files.mjs and attaches this index to
+      # every review, so a broken ADR or stale index changes what code-review
+      # grades against. Model-backed adr-lint stays local (ADR-0001).
+      - name: ADR corpus and index (ADR-0012)
+        run: |
+          node scripts/check-adr-index.mjs
+          node --test scripts/adr-for-files.test.mjs scripts/check-adr-index.test.mjs
       - name: Build (compiles the whole tree — catches compile errors the macOS ICU break hides)
         run: go build ./...
       - name: Compile changed tmux integration package
