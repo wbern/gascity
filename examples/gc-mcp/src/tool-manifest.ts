@@ -60,6 +60,7 @@ export const TOOL_MANIFEST: Readonly<Record<string, ToolManifestEntry>> = {
   spawn_session: { cli: "gc session new {template} [--alias {alias}] [--title {title}] --no-attach", api: ["create-session", AGENTS, STATUS, "get-request-outcome", SESSIONS] },
   stop_turn: { cli: null, reason: "no gc command presses Escape on a running turn", api: [p("session-by-id-stop"), SESSIONS], spoken: true },
   task_status: { cli: null, reason: "state of this server's own MCP tasks, not a gc object", api: [] },
+  whos_next: { cli: null, reason: "the next item in this server's own attention queue of agent answers and questions, not a gc object", api: [] },
   unlock: { cli: null, reason: "step-up unlock of this server's own write access, not a gc object", api: [] },
   unlock_status: { cli: null, reason: "step-up state of this server's own write access, not a gc object", api: [] },
   wait_for_reply: { cli: "gc session logs {session} --follow", api: [SESSIONS, SESSION, PENDING, TRANSCRIPT], spoken: true },
