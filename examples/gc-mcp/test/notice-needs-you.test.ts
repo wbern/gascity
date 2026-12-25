@@ -11,6 +11,7 @@ import { NoticeStore } from "../src/notice-state.js";
 import { attachNotice, NoticeRefresher } from "../src/notices.js";
 import { decide, sinceFor } from "../src/notice-pending.js";
 import { buildWhosNextTool } from "../src/whos-next.js";
+import { withSeenMarking } from "../src/notice-seen.js";
 
 const T0 = 1_800_000_000_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -224,5 +225,100 @@ describe("the events read", () => {
     const got = decide([ev(3, "s1", "a"), ev(9, "s2", "b")], [ev(5, "s1", "a"), ev(2, "s2", "b")], new Set(["s1", "s2"]));
     expect(got.get("s1")).toMatchObject({ seq: 5, pending: false });
     expect(got.get("s2")).toMatchObject({ seq: 9, pending: true, requestId: "b" });
+  });
+});
+
+describe("answering a question settles it (merge gate r1 B1)", () => {
+  const respond = (w: ReturnType<typeof world>, over: Record<string, unknown> = {}, args: Record<string, unknown> = {}) => {
+    const tool: ToolDef = { name: "respond_to_session", title: "t", description: "d", inputShape: {}, isWrite: true, handler: async () => ({ text: "ok", structured: { sent: true, session: "s2", action: "select", ...over } }) };
+    return withSeenMarking([tool], w.store, w.d, who)[0].handler(args);
+  };
+  const next = async (w: ReturnType<typeof world>) => (await buildWhosNextTool(w.d, who)[0].handler({})).text;
+
+  it("whos_next inside the cache window does not read out the question the person just answered", async () => {
+    const w = world();
+    w.send("s2");
+    w.pend("s2", "req-1");
+    expect((await w.call())!.structured.notices).toHaveLength(1);
+    w.advance(2_000);
+    await respond(w, {}, { request_id: "req-1" });
+    expect(await next(w)).toBe("Nothing is waiting.");
+  });
+
+  it("an unannounced item answered after session_state is not announced on the next call", async () => {
+    const w = world();
+    w.send("s2");
+    w.pend("s2", "req-1");
+    await w.refresher.refresh(w.d, who, [CLAUDE, GPT]);
+    expect(w.store.unannounced()).toHaveLength(1);
+    await respond(w);
+    w.advance(2_000);
+    expect(await w.call({ structured: { id: "s3" } })).toBeUndefined();
+  });
+
+  it("a failed answer, or one for another request, leaves the question waiting", async () => {
+    const w = world();
+    w.send("s2");
+    w.pend("s2", "req-1");
+    await w.call();
+    await respond(w, { sent: false });
+    await respond(w, {}, { request_id: "req-other" });
+    expect(w.store.unseen()).toHaveLength(1);
+  });
+
+  it("respond, then a new send to the same agent, then whos_next: the answered question is not offered under the older handle", async () => {
+    const w = world();
+    w.send("s2");
+    w.pend("s2", "req-1");
+    await w.call();
+    await respond(w);
+    w.advance(1_000);
+    w.send("s2");
+    expect(await next(w)).toBe("Nothing is waiting.");
+  });
+
+  it("the stale pass reaches an announced item under an older handle once its clear is recorded", async () => {
+    const w = world();
+    w.send("s2");
+    w.pend("s2", "req-1");
+    await w.call();
+    w.clear("s2", "req-1");
+    w.advance(1_000);
+    w.send("s2");
+    w.advance(11_000);
+    expect(await next(w)).toBe("Nothing is waiting.");
+  });
+
+  it("an older events snapshot never ends a newer item", async () => {
+    const w = world();
+    w.send("s2");
+    const seq = w.pend("s2", "req-1");
+    await w.call();
+    const item = w.store.get(`needs_you:${seq}`)!;
+    w.events.splice(0, w.events.length);
+    w.events.push({ seq: seq - 1, type: "session.pending", ts: T0, session: "s2", request: "req-0", prompt: "Old?", options: [], alias: "steve" });
+    w.advance(11_000);
+    await w.refresher.refresh(w.d, who, [CLAUDE, GPT]);
+    expect(w.store.get(item.id)).toMatchObject({ seen: false });
+  });
+});
+
+describe("one look at a time per scope", () => {
+  it("after invalidate the fresh look starts only when the running one has ended", async () => {
+    const w = world();
+    w.send("s2");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let running = 0, peak = 0, runs = 0;
+    const inner = (w.refresher as unknown as { run: (...a: unknown[]) => Promise<void> });
+    inner.run = async () => { runs++; running++; peak = Math.max(peak, running); await gate; running--; };
+    const first = w.refresher.refresh(w.d, who, [CLAUDE, GPT]);
+    w.refresher.invalidate([CLAUDE, GPT]);
+    const second = w.refresher.refresh(w.d, who, [CLAUDE, GPT]);
+    const third = w.refresher.refresh(w.d, who, [CLAUDE, GPT]);
+    release();
+    await Promise.all([first, second, third]);
+    expect(peak).toBe(1);
+    expect(runs).toBe(2);   // the second and third calls join one fresh look
   });
 });

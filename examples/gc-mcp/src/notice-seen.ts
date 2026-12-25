@@ -57,10 +57,29 @@ export function markSeenFrom(store: NoticeStore, result: ToolResult, d?: Deps, w
   } catch (e) { console.error(`gc-mcp: marking notices seen failed: ${(e as Error).message}`); }
 }
 
-/** Wrap the reply-reading tools so a returned reply marks its item seen. Without a store (flag off) the tools come back untouched. */
+/** The tool whose success answers a waiting agent. */
+export const RESPOND_TOOL = "respond_to_session";
+
+/** An answer that was sent settles the caller's needs_you items on that session (just the answered request when the call names it), so the question is not read out again. */
+export function markAnsweredFrom(store: NoticeStore, result: ToolResult, args: unknown, d?: Deps, who?: WriteCtx): void {
+  try {
+    const s = result.structured;
+    if (s.sent !== true || typeof s.session !== "string" || !d?.markers) return;
+    const requestId = (args as { request_id?: unknown } | null)?.request_id;
+    const scope = (d.scopeOf ?? ownerScope([]))(who?.principal ?? who?.client ?? "");
+    const owns = (handle: string) => scope.some((c) => d.markers?.resolve(c, handle) !== undefined);
+    store.markSeenWhere((i) => i.kind === "needs_you" && i.session === s.session && owns(i.handle) && (typeof requestId !== "string" || requestId === "" || i.ref === requestId));
+    // The cached look still shows the question: look again, so nothing offers it inside the cache window.
+    if (d.noticeRefresher && scope.length) { d.noticeRefresher.invalidate(scope); void d.noticeRefresher.refresh(d, who, scope); }
+  } catch (e) { console.error(`gc-mcp: marking an answered question seen failed: ${(e as Error).message}`); }
+}
+
+/** Wrap the reply-reading tools so a returned reply marks its item seen, and respond_to_session so an answer settles its question. Without a store (flag off) the tools come back untouched. */
 export function withSeenMarking(tools: ToolDef[], store: NoticeStore | undefined, d?: Deps, who?: WriteCtx): ToolDef[] {
   if (!store) return tools;
-  return tools.map((t) => (REPLY_READ_TOOLS.has(t.name)
-    ? { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markSeenFrom(store, r, d, who); return r; } }
-    : t));
+  return tools.map((t) => {
+    if (REPLY_READ_TOOLS.has(t.name)) return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markSeenFrom(store, r, d, who); return r; } };
+    if (t.name === RESPOND_TOOL) return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markAnsweredFrom(store, r, args, d, who); return r; } };
+    return t;
+  });
 }

@@ -3,7 +3,7 @@
 // exists only if that event is a session.pending. Before it is first announced the pending is confirmed with GET /session/{id}/pending, because core documents
 // pendings whose clear is never recorded.
 import { GcError, type GcClient } from "./gc-client.js";
-import { MAX_OPTIONS, MAX_OPTION_CHARS, MAX_SUMMARY_CHARS, NOTICE_RANK, needsYouId, type NoticeItem, type NoticeStore } from "./notice-state.js";
+import { MAX_OPTIONS, MAX_OPTION_CHARS, MAX_SUMMARY_CHARS, NOTICE_RANK, needsYouId, type NoticeItem, type NoticeStore, type StoredNotice } from "./notice-state.js";
 import { readPending } from "./pending.js";
 import type { OpenHandle } from "./reply-state.js";
 import { speakName, untrusted } from "./text.js";
@@ -68,6 +68,8 @@ export interface NeedsYouRead {
   now: () => number;
   /** The newest open send per session, at most the sessions the refresh looks at. */
   handles: OpenHandle[];
+  /** Whether the item belongs to the refreshing scope, under any of its handles. */
+  owns: (i: StoredNotice) => boolean;
   expiresAt: (h: OpenHandle) => number;
 }
 
@@ -85,16 +87,16 @@ export async function refreshNeedsYou(o: NeedsYouRead): Promise<void> {
     console.error(`gc-mcp: reading pending events for attention notices failed: ${(e as Error).message}`);
     return;
   }
-  const byHandle = new Map(handles.map((h) => [h.handle, h]));
   // An item whose session has a later event (a clear, or a newer pending) is over: dropped while unannounced, otherwise seen (the person need not be told it is gone).
-  // A session with no event in the window leaves its item alone: the window only reaches back to the oldest open send.
-  const stale = store.unseen().filter((i) => { const dec = decided.get(i.session); return i.kind === "needs_you" && byHandle.has(i.handle) && dec !== undefined && dec.seq !== numberOf(i.id); });
+  // A session with no event in the window leaves its item alone: the window only reaches back to the oldest open send. Only a later event ends an item: an older snapshot never does.
+  const stale = store.unseen().filter((i) => { const dec = decided.get(i.session); return i.kind === "needs_you" && o.owns(i) && dec !== undefined && dec.seq > numberOf(i.id); });
   for (const i of stale) { if (i.announced) store.markSeen(i.id); else store.drop(i.id); }
-  for (const h of handles) {
+  await Promise.all(handles.map(async (h) => {
     const dec = decided.get(h.session);
-    if (!dec?.pending || store.get(needsYouId(dec.seq))) continue;
-    await confirm(o, h, dec);
-  }
+    if (!dec?.pending || store.get(needsYouId(dec.seq))) return;
+    try { await confirm(o, h, dec); }
+    catch (e) { console.error(`gc-mcp: confirming the pending of ${h.session} failed unexpectedly: ${(e as Error).message}`); }   // one session's failure never stops the others
+  }));
 }
 
 const numberOf = (id: string): number => Number(id.slice(id.indexOf(":") + 1));
