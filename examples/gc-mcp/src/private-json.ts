@@ -3,13 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 export class ReplyStateError extends Error {}
+/** Larger than this and loadPrivateJson refuses the file; writers must stay well under it. */
+export const PRIVATE_JSON_MAX_BYTES=1_000_000;
 export function loadPrivateJson(file: string): unknown | undefined {
  let fd: number | undefined;
  try {
   if (!fs.lstatSync(file).isFile()) throw Error("not a regular file");
   fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
   const stat=fs.fstatSync(fd);
-  if(!stat.isFile()||(stat.mode&0o077)!==0||(process.getuid&&stat.uid!==process.getuid())||stat.size>1_000_000)throw Error("invalid file");
+  if(!stat.isFile()||(stat.mode&0o077)!==0||(process.getuid&&stat.uid!==process.getuid())||stat.size>PRIVATE_JSON_MAX_BYTES)throw Error("invalid file");
   return JSON.parse(fs.readFileSync(fd,"utf8"));
  }catch(e){
   if((e as NodeJS.ErrnoException).code==='ENOENT')return undefined;

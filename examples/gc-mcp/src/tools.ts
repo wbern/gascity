@@ -22,6 +22,9 @@ import { buildShellTool, type ShellGate } from "./shell-tools.js";
 import { buildExternalTools, type ExternalGate } from "./external.js";
 import { buildTaskTools, type GcTaskStore } from "./tasks.js";
 import { withCliEquivalent } from "./tool-manifest.js";
+import type { NoticeStore } from "./notice-state.js";
+import { withSeenMarking } from "./notice-seen.js";
+import type { SharedTurnCache } from "./anything-back.js";
 
 export interface ToolDef {
   name: string;
@@ -66,6 +69,10 @@ export interface Deps {
   voiceLine?: boolean;          // GC_MCP_VOICE_LINE: send_to_session takes voice, one standard spoken-conversation line, reply_words 60 by default
   // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
   catalog?: boolean;            // GC_MCP_CATALOG: the skills catalog and one agent's configuration (src/catalog.ts)
+  // GC_MCP_ATTENTION_NOTICES (default OFF; needs anythingBack): agents' answers and questions surface in later tool results. Slice 0 only lays the state and the seen-marking.
+  attentionNotices?: boolean;   // GC_MCP_ATTENTION_NOTICES
+  noticeStore?: NoticeStore;    // notice-state.json; set by createApp only when the flag is on, so flag off never reads or writes the file
+  sharedTurns?: SharedTurnCache;   // the notice refresher's process-wide cache of successful turn reads (passed only by that refresher, never by anything-back)
   scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
 }
 
@@ -228,7 +235,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   ];
   // Write tools: listed only for a token that holds gc:write, only while writes are enabled and not switched off (WRITES_DISABLED).
   // The handlers re-check everything, so a stale listing cannot send anything.
-  if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return withCliEquivalent(reads);
+  if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return withCliEquivalent(withSeenMarking(reads, d.noticeStore));
   const gate = d.writes;
   const replyWords = d.replyWords !== false;
   const sendWait = d.sendWait !== false, voiceLine = d.voiceLine !== false;
@@ -313,5 +320,5 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const gated = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who) : [])];
   // With step-up on, every write says to ask for the code first, so a locked client asks instead of failing its first write.
   const writes = d.stepup ? gated.map((t) => (t.isWrite ? { ...t, description: t.description + LOCKED_WRITE_HINT } : t)) : gated;
-  return withCliEquivalent([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])]);
+  return withCliEquivalent(withSeenMarking([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])], d.noticeStore));
 }

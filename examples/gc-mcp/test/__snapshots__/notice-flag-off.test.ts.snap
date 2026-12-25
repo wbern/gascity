@@ -1,0 +1,886 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`attention notices slice 0: no visible change > flag off: every tool, with every option on, answers byte-identically to before this work > every tool called with no arguments 1`] = `
+"{
+ "city_guide": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Writes are locked; say unlock and your 6-digit code before asking for a change. This connection has no verified host/city profile. Core mechanics are available; installed city routing and review policy remain unknown."
+    },
+    {
+     "type": "text",
+     "text": "{\\"version\\":\\"2026-11-23.2\\",\\"topic\\":\\"overview\\",\\"origin\\":\\"curated_operating_guide\\",\\"rules_scope\\":\\"core mechanics and curated safety; installed city policy is separate\\",\\"connection\\":{\\"verified\\":false,\\"basis\\":\\"no matching verified deployment profile\\"},\\"rules\\":[\\"Gas City coordinates configured agents, scoped work beads and formulas. Role names and powers come from city configuration, never from the name alone.\\",\\"Inspect the current city, target, bead custody, readiness and existing work before acting. Open or unassigned backlog is not evidence of abandonment or authority to dispatch.\\",\\"A message stored, an input accepted, an agent receipt and completed work are separate evidence. Active state or unchanged text does not prove completion. The wait tool reports candidate output with completion not proven; a send handle preserves one connection's target and boundary, not causal proof of a reply.\\",\\"Use existing authorization; do not invent a new approval ceremony. Preserve human holds, drafts, task ownership and the configured review/deployment path.\\"],\\"provenance\\":[{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"AGENTS.md\\",\\"sha256\\":\\"e9737399876fcbcb658f21b332cf2f5153fcd72e3eca156654d3b8c7ea8d80c6\\"},{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"internal/bootstrap/packs/core/template-fragments/claim-protocol.template.md\\",\\"sha256\\":\\"27af3063160ba4de8f86f6a508f106bdbddb2fe279d6b2ece103459238a929ff\\"},{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"examples/gc-mcp/src/voice.ts\\",\\"sha256\\":\\"23f7933abd1afb2e268ca606b358b9d814ab9a6cf4c2a4ac06b0d80f5fcdc3d6\\"}]}"
+    }
+   ],
+   "structuredContent": {
+    "version": "2026-11-23.2",
+    "topic": "overview",
+    "origin": "curated_operating_guide",
+    "rules_scope": "core mechanics and curated safety; installed city policy is separate",
+    "connection": {
+     "verified": false,
+     "basis": "no matching verified deployment profile"
+    },
+    "rules": [
+     "Gas City coordinates configured agents, scoped work beads and formulas. Role names and powers come from city configuration, never from the name alone.",
+     "Inspect the current city, target, bead custody, readiness and existing work before acting. Open or unassigned backlog is not evidence of abandonment or authority to dispatch.",
+     "A message stored, an input accepted, an agent receipt and completed work are separate evidence. Active state or unchanged text does not prove completion. The wait tool reports candidate output with completion not proven; a send handle preserves one connection's target and boundary, not causal proof of a reply.",
+     "Use existing authorization; do not invent a new approval ceremony. Preserve human holds, drafts, task ownership and the configured review/deployment path."
+    ],
+    "provenance": [
+     {
+      "repository": "wbern/gascity",
+      "path": "AGENTS.md",
+      "sha256": "e9737399876fcbcb658f21b332cf2f5153fcd72e3eca156654d3b8c7ea8d80c6"
+     },
+     {
+      "repository": "wbern/gascity",
+      "path": "internal/bootstrap/packs/core/template-fragments/claim-protocol.template.md",
+      "sha256": "27af3063160ba4de8f86f6a508f106bdbddb2fe279d6b2ece103459238a929ff"
+     },
+     {
+      "repository": "wbern/gascity",
+      "path": "examples/gc-mcp/src/voice.ts",
+      "sha256": "23f7933abd1afb2e268ca606b358b9d814ab9a6cf4c2a4ac06b0d80f5fcdc3d6"
+     }
+    ]
+   }
+  }
+ },
+ "read_session": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Which session? No default session is set."
+    },
+    {
+     "type": "text",
+     "text": "{\\"found\\":false,\\"reason\\":\\"no_session\\"}"
+    }
+   ],
+   "structuredContent": {
+    "found": false,
+    "reason": "no_session"
+   }
+  }
+ },
+ "gc_api_list_operations": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "58 supported reads match."
+    },
+    {
+     "type": "text",
+     "text": "{\\"operations\\":[{\\"operation\\":\\"get-v0-city-by-city-name-agent-by-base\\",\\"path\\":\\"/agent/{base}\\",\\"params\\":[{\\"name\\":\\"base\\",\\"in\\":\\"path\\",\\"required\\":true,\\"schema\\":{\\"type\\":\\"string\\"}}]},{\\"operation\\":\\"get-v0-city-by-city-name-agent-by-base-output\\",\\"path\\":\\"/agent/{base}/output\\",\\"params\\":[{\\"name\\":\\"tail\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"base\\",\\"in\\":\\"path\\",\\"required\\":true,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"before\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"string\\"}}]},{\\"operation\\":\\"get-v0-city-by-city-name-agent-by-dir-by-base\\",\\"path\\":\\"/agent/{dir}/{base}\\",\\"params\\":[{\\"name\\":\\"dir\\",\\"in\\":\\"path\\",\\"required\\":true,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"base\\",\\"in\\":\\"path\\",\\"required\\":true,\\"schema\\":{\\"type\\":\\"string\\"}}]},{\\"operation\\":\\"get-v0-city-by-city-name-agent-by-dir-by-base-output\\",\\"path\\":\\"/agent/{dir}/{base}/output\\",\\"params\\":[{\\"name\\":\\"tail\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"dir\\",\\"in\\":\\"path\\",\\"required\\":true,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"base\\",\\"in\\":\\"path\\",\\"required\\":true,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"before\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"string\\"}}]},{\\"operation\\":\\"get-v0-city-by-city-name-agents\\",\\"path\\":\\"/agents\\",\\"params\\":[{\\"name\\":\\"index\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"wait\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"pool\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"rig\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"string\\"}},{\\"name\\":\\"running\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"enum\\":[\\"true\\",\\"false\\"],\\"type\\":\\"string\\"}},{\\"name\\":\\"peek\\",\\"in\\":\\"query\\",\\"required\\":false,\\"schema\\":{\\"type\\":\\"boolean\\"}}]}],\\"total\\":58,\\"next_offset\\":5}"
+    }
+   ],
+   "structuredContent": {
+    "operations": [
+     {
+      "operation": "get-v0-city-by-city-name-agent-by-base",
+      "path": "/agent/{base}",
+      "params": [
+       {
+        "name": "base",
+        "in": "path",
+        "required": true,
+        "schema": {
+         "type": "string"
+        }
+       }
+      ]
+     },
+     {
+      "operation": "get-v0-city-by-city-name-agent-by-base-output",
+      "path": "/agent/{base}/output",
+      "params": [
+       {
+        "name": "tail",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "base",
+        "in": "path",
+        "required": true,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "before",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "string"
+        }
+       }
+      ]
+     },
+     {
+      "operation": "get-v0-city-by-city-name-agent-by-dir-by-base",
+      "path": "/agent/{dir}/{base}",
+      "params": [
+       {
+        "name": "dir",
+        "in": "path",
+        "required": true,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "base",
+        "in": "path",
+        "required": true,
+        "schema": {
+         "type": "string"
+        }
+       }
+      ]
+     },
+     {
+      "operation": "get-v0-city-by-city-name-agent-by-dir-by-base-output",
+      "path": "/agent/{dir}/{base}/output",
+      "params": [
+       {
+        "name": "tail",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "dir",
+        "in": "path",
+        "required": true,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "base",
+        "in": "path",
+        "required": true,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "before",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "string"
+        }
+       }
+      ]
+     },
+     {
+      "operation": "get-v0-city-by-city-name-agents",
+      "path": "/agents",
+      "params": [
+       {
+        "name": "index",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "wait",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "pool",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "rig",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "string"
+        }
+       },
+       {
+        "name": "running",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "enum": [
+          "true",
+          "false"
+         ],
+         "type": "string"
+        }
+       },
+       {
+        "name": "peek",
+        "in": "query",
+        "required": false,
+        "schema": {
+         "type": "boolean"
+        }
+       }
+      ]
+     }
+    ],
+    "total": 58,
+    "next_offset": 5
+   }
+  }
+ },
+ "gc_api_read": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "That API read is not allowed: unknown operation."
+    },
+    {
+     "type": "text",
+     "text": "{\\"error\\":true,\\"reason\\":\\"unknown operation\\"}"
+    }
+   ],
+   "structuredContent": {
+    "error": true,
+    "reason": "unknown operation"
+   }
+  }
+ },
+ "briefing": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Needs you (1):\\n- 1 agents quarantined by the city.\\nWorking (0):\\nNot running (1): devops.\\nActivity unknown (1): mayor.\\nNo closed tasks were found in the last 12 hours.\\nMail: 0 unread.\\nWrites are locked; say unlock and your 6-digit code before asking for a change.\\nExpand before answering: bead_show <id> for a decision or task, mail_inbox for mail, what_is_working_on <name> for one agent, list_sessions for every session."
+    },
+    {
+     "type": "text",
+     "text": "{\\"format\\":\\"text\\",\\"counts\\":{\\"working\\":0,\\"idle\\":0,\\"waiting\\":0,\\"stuck\\":0,\\"not_running\\":1,\\"reported_error\\":0,\\"unknown\\":1},\\"attention\\":[{\\"kind\\":\\"stuck\\",\\"count\\":1,\\"items\\":[]}],\\"decisions\\":[],\\"mail_items\\":[],\\"agents\\":[{\\"name\\":\\"mayor\\",\\"session_id\\":\\"gc2-wisp-ccc\\",\\"state\\":\\"unknown\\"},{\\"name\\":\\"devops\\",\\"session_id\\":\\"gc2-wisp-ddd\\",\\"state\\":\\"not running\\"}],\\"unlock\\":{\\"state\\":\\"locked\\",\\"idle_remaining_s\\":0,\\"hard_remaining_s\\":0,\\"unlock_blocked_s\\":0},\\"busiest\\":[],\\"finished\\":{\\"count\\":0,\\"titles\\":[],\\"capped\\":false},\\"mail\\":{\\"unread\\":0,\\"flagged\\":0},\\"decision_summary\\":{\\"open\\":0,\\"oldest_ms\\":0,\\"stale\\":false},\\"unavailable\\":[],\\"since_ms\\":43200000,\\"first_briefing\\":true,\\"untrusted\\":true,\\"truncated\\":{\\"sessions\\":false,\\"decisions\\":false,\\"finished\\":false},\\"derived\\":{\\"working\\":\\"counted as working only when deriveState reports working from program status, turn, or activity; in-progress beads are reported separately as task\\",\\"decisions\\":\\"open gate beads whose await_type is human, described from their Decision-needed or Reason line, else their title\\",\\"flagged_mail\\":\\"a heuristic: sender is the mayor or the owner, or the subject says it needs them; the system's own reminders are excluded\\",\\"finished\\":\\"bead.closed events, keeping task-like types with a multi-word title that is not automation (a heuristic filter)\\",\\"states\\":\\"sessions are classified by deriveState from program_status, turn, activity and state, in that order of trust\\"}}"
+    }
+   ],
+   "structuredContent": {
+    "format": "text",
+    "counts": {
+     "working": 0,
+     "idle": 0,
+     "waiting": 0,
+     "stuck": 0,
+     "not_running": 1,
+     "reported_error": 0,
+     "unknown": 1
+    },
+    "attention": [
+     {
+      "kind": "stuck",
+      "count": 1,
+      "items": []
+     }
+    ],
+    "decisions": [],
+    "mail_items": [],
+    "agents": [
+     {
+      "name": "mayor",
+      "session_id": "gc2-wisp-ccc",
+      "state": "unknown"
+     },
+     {
+      "name": "devops",
+      "session_id": "gc2-wisp-ddd",
+      "state": "not running"
+     }
+    ],
+    "unlock": {
+     "state": "locked",
+     "idle_remaining_s": 0,
+     "hard_remaining_s": 0,
+     "unlock_blocked_s": 0
+    },
+    "busiest": [],
+    "finished": {
+     "count": 0,
+     "titles": [],
+     "capped": false
+    },
+    "mail": {
+     "unread": 0,
+     "flagged": 0
+    },
+    "decision_summary": {
+     "open": 0,
+     "oldest_ms": 0,
+     "stale": false
+    },
+    "unavailable": [],
+    "since_ms": 43200000,
+    "first_briefing": true,
+    "untrusted": true,
+    "truncated": {
+     "sessions": false,
+     "decisions": false,
+     "finished": false
+    },
+    "derived": {
+     "working": "counted as working only when deriveState reports working from program status, turn, or activity; in-progress beads are reported separately as task",
+     "decisions": "open gate beads whose await_type is human, described from their Decision-needed or Reason line, else their title",
+     "flagged_mail": "a heuristic: sender is the mayor or the owner, or the subject says it needs them; the system's own reminders are excluded",
+     "finished": "bead.closed events, keeping task-like types with a multi-word title that is not automation (a heuristic filter)",
+     "states": "sessions are classified by deriveState from program_status, turn, activity and state, in that order of trust"
+    }
+   }
+  }
+ },
+ "what_is_working_on": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Which session? No default session is set."
+    },
+    {
+     "type": "text",
+     "text": "{\\"found\\":false,\\"reason\\":\\"no_session\\"}"
+    }
+   ],
+   "structuredContent": {
+    "found": false,
+    "reason": "no_session"
+   }
+  }
+ },
+ "list_skills": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "0 skills. Same as: gc skill list"
+    },
+    {
+     "type": "text",
+     "text": "{\\"total\\":0,\\"partial\\":false,\\"partial_errors\\":[],\\"hidden_partial_errors\\":0,\\"hidden_agents\\":0,\\"hidden_skills\\":0,\\"items\\":[],\\"cli_equivalent\\":\\"gc skill list\\"}"
+    }
+   ],
+   "structuredContent": {
+    "total": 0,
+    "partial": false,
+    "partial_errors": [],
+    "hidden_partial_errors": 0,
+    "hidden_agents": 0,
+    "hidden_skills": 0,
+    "items": [],
+    "cli_equivalent": "gc skill list"
+   }
+  }
+ },
+ "read_skill": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool read_skill: name: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "agent_info": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool agent_info: name: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "city_status": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "gc2: 23 of 40 agents running; 1 quarantined; 12 in progress, 1171 ready; 29 unread mail. About $13 spent today. Writes are locked; say unlock and your 6-digit code before asking for a change. Same as: gc status"
+    },
+    {
+     "type": "text",
+     "text": "{\\"name\\":\\"gc2\\",\\"agents\\":{\\"total\\":40,\\"running\\":23,\\"suspended\\":5,\\"quarantined\\":1},\\"work\\":{\\"in_progress\\":12,\\"ready\\":1171,\\"open\\":3000},\\"mail\\":{\\"unread\\":29,\\"total\\":400},\\"uptime_sec\\":90061,\\"cost_today_usd\\":12.5,\\"unlock\\":{\\"state\\":\\"locked\\",\\"idle_remaining_s\\":0,\\"hard_remaining_s\\":0,\\"unlock_blocked_s\\":0},\\"cli_equivalent\\":\\"gc status\\"}"
+    }
+   ],
+   "structuredContent": {
+    "name": "gc2",
+    "agents": {
+     "total": 40,
+     "running": 23,
+     "suspended": 5,
+     "quarantined": 1
+    },
+    "work": {
+     "in_progress": 12,
+     "ready": 1171,
+     "open": 3000
+    },
+    "mail": {
+     "unread": 29,
+     "total": 400
+    },
+    "uptime_sec": 90061,
+    "cost_today_usd": 12.5,
+    "unlock": {
+     "state": "locked",
+     "idle_remaining_s": 0,
+     "hard_remaining_s": 0,
+     "unlock_blocked_s": 0
+    },
+    "cli_equivalent": "gc status"
+   }
+  }
+ },
+ "list_sessions": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "2 sessions: 1 active, 1 asleep. Most recent: mayor, devops. Writes are locked; say unlock and your 6-digit code before asking for a change. Same as: gc session list"
+    },
+    {
+     "type": "text",
+     "text": "{\\"total\\":2,\\"counted\\":2,\\"truncated\\":false,\\"partial\\":false,\\"partial_errors\\":[],\\"by_state\\":{\\"active\\":1,\\"asleep\\":1},\\"recent\\":[{\\"id\\":\\"gc2-wisp-ccc\\",\\"name\\":\\"mayor\\",\\"state\\":\\"active\\"},{\\"id\\":\\"gc2-wisp-ddd\\",\\"name\\":\\"devops\\",\\"state\\":\\"asleep\\"}],\\"cli_equivalent\\":\\"gc session list\\"}"
+    }
+   ],
+   "structuredContent": {
+    "total": 2,
+    "counted": 2,
+    "truncated": false,
+    "partial": false,
+    "partial_errors": [],
+    "by_state": {
+     "active": 1,
+     "asleep": 1
+    },
+    "recent": [
+     {
+      "id": "gc2-wisp-ccc",
+      "name": "mayor",
+      "state": "active"
+     },
+     {
+      "id": "gc2-wisp-ddd",
+      "name": "devops",
+      "state": "asleep"
+     }
+    ],
+    "cli_equivalent": "gc session list"
+   }
+  }
+ },
+ "peek_session": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Which session? No default session is set."
+    },
+    {
+     "type": "text",
+     "text": "{\\"found\\":false,\\"reason\\":\\"no_session\\"}"
+    }
+   ],
+   "structuredContent": {
+    "found": false,
+    "reason": "no_session"
+   }
+  }
+ },
+ "mail_inbox": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "No unread mail. Same as: gc mail inbox"
+    },
+    {
+     "type": "text",
+     "text": "{\\"unread\\":0,\\"subjects\\":[],\\"cli_equivalent\\":\\"gc mail inbox\\"}"
+    }
+   ],
+   "structuredContent": {
+    "unread": 0,
+    "subjects": [],
+    "cli_equivalent": "gc mail inbox"
+   }
+  }
+ },
+ "ready_work": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "1171 ready. Top: . Same as: gc ready"
+    },
+    {
+     "type": "text",
+     "text": "{\\"total\\":1171,\\"top\\":[],\\"cli_equivalent\\":\\"gc ready\\"}"
+    }
+   ],
+   "structuredContent": {
+    "total": 1171,
+    "top": [],
+    "cli_equivalent": "gc ready"
+   }
+  }
+ },
+ "bead_show": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool bead_show: id: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "whats_new": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Nothing new in the last 30m. Same as: gc events --since 30m"
+    },
+    {
+     "type": "text",
+     "text": "{\\"total\\":0,\\"counted\\":0,\\"truncated\\":false,\\"partial\\":false,\\"partial_errors\\":[],\\"by_type\\":{},\\"cli_equivalent\\":\\"gc events --since 30m\\"}"
+    }
+   ],
+   "structuredContent": {
+    "total": 0,
+    "counted": 0,
+    "truncated": false,
+    "partial": false,
+    "partial_errors": [],
+    "by_type": {},
+    "cli_equivalent": "gc events --since 30m"
+   }
+  }
+ },
+ "session_state": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Which session? No default session is set."
+    },
+    {
+     "type": "text",
+     "text": "{\\"found\\":false,\\"reason\\":\\"no_session\\"}"
+    }
+   ],
+   "structuredContent": {
+    "found": false,
+    "reason": "no_session"
+   }
+  }
+ },
+ "latest_reply": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Which session? No default session is set."
+    },
+    {
+     "type": "text",
+     "text": "{\\"found\\":false,\\"reason\\":\\"no_session\\"}"
+    }
+   ],
+   "structuredContent": {
+    "found": false,
+    "reason": "no_session"
+   }
+  }
+ },
+ "read_more": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool read_more: offset: Invalid input: expected number, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "wait_for_reply": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Which session? No default session is set."
+    },
+    {
+     "type": "text",
+     "text": "{\\"found\\":false,\\"reason\\":\\"no_session\\",\\"waited_ms\\":0}"
+    }
+   ],
+   "structuredContent": {
+    "found": false,
+    "reason": "no_session",
+    "waited_ms": 0
+   }
+  }
+ },
+ "task_status": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "No tasks for this connection."
+    },
+    {
+     "type": "text",
+     "text": "{\\"tasks\\":[]}"
+    }
+   ],
+   "structuredContent": {
+    "tasks": []
+   }
+  }
+ },
+ "send_to_session": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool send_to_session: text: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "respond_to_session": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool respond_to_session: action: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "stop_turn": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Which session? No default session is set, so nothing was sent."
+    },
+    {
+     "type": "text",
+     "text": "{\\"sent\\":false,\\"reason\\":\\"no_session_given\\"}"
+    }
+   ],
+   "structuredContent": {
+    "sent": false,
+    "reason": "no_session_given"
+   }
+  }
+ },
+ "spawn_session": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Say which agent template to start. Nothing was started."
+    },
+    {
+     "type": "text",
+     "text": "{\\"sent\\":false,\\"reason\\":\\"bad_input\\"}"
+    }
+   ],
+   "structuredContent": {
+    "sent": false,
+    "reason": "bad_input"
+   }
+  }
+ },
+ "mail_send": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool mail_send: to: Invalid input: expected string, received undefined, subject: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "mail_reply": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool mail_reply: body: Invalid input: expected string, received undefined, id: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "mail_mark_read": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool mail_mark_read: id: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "bead_create": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool bead_create: title: Invalid input: expected string, received undefined, rig: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "bead_sling": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool bead_sling: target: Invalid input: expected string, received undefined, bead: Invalid input: expected string, received undefined, rig: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "run_command": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool run_command: command: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "list_external_sessions": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Not run: writes are locked. Say unlock and your 6-digit code, then I'll confirm with unlock_status."
+    },
+    {
+     "type": "text",
+     "text": "{\\"ok\\":false,\\"reason\\":\\"not_unlocked\\"}"
+    }
+   ],
+   "structuredContent": {
+    "ok": false,
+    "reason": "not_unlocked"
+   }
+  }
+ },
+ "peek_external_session": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool peek_external_session: name: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "send_to_external_session": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool send_to_external_session: name: Invalid input: expected string, received undefined, text: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "unlock": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Input validation error: Invalid arguments for tool unlock: code: Invalid input: expected string, received undefined"
+    }
+   ],
+   "isError": true
+  }
+ },
+ "lock_now": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Locked. Every app needs a new code before it can make changes."
+    },
+    {
+     "type": "text",
+     "text": "{\\"locked\\":true,\\"closed\\":0}"
+    }
+   ],
+   "structuredContent": {
+    "locked": true,
+    "closed": 0
+   }
+  }
+ },
+ "unlock_status": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Locked."
+    },
+    {
+     "type": "text",
+     "text": "{\\"state\\":\\"locked\\",\\"idle_remaining_s\\":0,\\"hard_remaining_s\\":0,\\"unlock_blocked_s\\":0}"
+    }
+   ],
+   "structuredContent": {
+    "state": "locked",
+    "idle_remaining_s": 0,
+    "hard_remaining_s": 0,
+    "unlock_blocked_s": 0
+   }
+  }
+ }
+}"
+`;
+
+exports[`attention notices slice 0: no visible change > flag off: every tool, with every option on, answers byte-identically to before this work > tools/list digest 1`] = `"03b7bbdc7f47f5f011c3135186afc850f8850d5b0cf4e364268fafec815a48a4"`;
