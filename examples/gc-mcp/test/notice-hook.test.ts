@@ -476,3 +476,62 @@ describe("attention notices: budget and single flight", () => {
     w.store.announce = real;
   });
 });
+
+describe("attention notices: progress is not the answer (merge gate B1)", () => {
+  it("a read of progress while the turn runs does not close the handle: the final answer is announced on the next unrelated call", async () => {
+    const w = world();
+    const h = w.send("s1");
+    w.running.add("s1");
+    w.reply("s1", "Progress text.");
+    await w.real("latest_reply", { session: "s1" });
+    expect(w.store.cursor(h)).toMatchObject({ closed: false });   // the read moved the cursor but the handle is still open
+    w.advance(11_000);
+    expect((await w.call()).att).toBeUndefined();               // still working: nothing yet
+    w.running.delete("s1");
+    w.reply("s1", "Final: everything is green.", w.now() + 1_000);
+    w.advance(11_000);
+    const { att } = await w.call();
+    expect(att?.text).toContain("Final: everything is green.");
+    expect(w.store.get(answeredId(h))).toMatchObject({ announced: true });
+  });
+
+  it("a turn-ended read closes the handle for good: a later turn of that agent is not announced", async () => {
+    const w = world();
+    const h = w.send("s1");
+    w.reply("s1", "Everything is green.");
+    await w.real("latest_reply", { session: "s1" });
+    w.advance(11_000);
+    expect((await w.call()).att).toBeUndefined();
+    expect(w.store.cursor(h)).toMatchObject({ closed: true });   // the refresh saw the turn over with nothing newer
+    w.reply("s1", "And one more thing.", w.now() + 1_000);
+    w.advance(11_000);
+    expect((await w.call()).att).toBeUndefined();
+  });
+});
+
+describe("attention notices: another client's calls never touch the owner's items (merge gate B2)", () => {
+  it("another client's refresh does not drop the owner's unannounced item, even when it sends to the same session", async () => {
+    const w = world();
+    const h1 = w.send("s1");
+    w.reply("s1", "Everything is green.");
+    await w.call({ structured: { id: "s1" } });                 // the owner's item exists, unannounced (a call about s1 never carries it)
+    expect(w.store.get(answeredId(h1))).toBeDefined();
+    w.advance(1_000);
+    w.send("s1", OTHER);
+    w.advance(11_000);
+    await w.call({ principal: OTHER });
+    expect(w.store.get(answeredId(h1))).toMatchObject({ announced: false, seen: false });
+    expect((await w.call()).att?.text).toContain("Everything is green.");   // and the owner still hears it
+  });
+
+  it("another client reading the session does not mark the owner's item seen", async () => {
+    const w = world();
+    const h1 = w.send("s1");
+    w.reply("s1", "Everything is green.");
+    await w.call({ structured: { id: "s1" } });
+    w.send("s1", OTHER);
+    await w.real("latest_reply", { session: "s1" }, OTHER);
+    expect(w.store.get(answeredId(h1))).toMatchObject({ announced: false, seen: false });
+    expect(w.store.cursor(h1)).toMatchObject({ closed: true });   // the item's own cursor is untouched
+  });
+});

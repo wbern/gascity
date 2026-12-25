@@ -32,14 +32,17 @@ function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-notice-wiring-")); dirs.push(dir);
   const file = path.join(dir, "notice-state.json");
   fs.writeFileSync(file, JSON.stringify({ version: 1, items: [seeded("1", "s1"), seeded("2", "s2")], cursors: [] }), { mode: 0o600 });
-  return { file, read: () => JSON.parse(fs.readFileSync(file, "utf8")).items as { session: string; seen: boolean }[] };
+  const replyStateFile = path.join(dir, "reply-state.json");   // the items' handles are the owner's own sends: only those items are the caller's to mark
+  const open = (n: string, session: string) => ({ handle: HANDLE(n), client: CLAUDE, session, since: REPLY_AT - 60_000, expiresAt: Date.now() + DAY });
+  fs.writeFileSync(replyStateFile, JSON.stringify({ version: 1, handles: [open("1", "s1"), open("2", "s2")] }), { mode: 0o600 });
+  return { file, replyStateFile, read: () => JSON.parse(fs.readFileSync(file, "utf8")).items as { session: string; seen: boolean }[] };
 }
 const seenOf = (items: { session: string; seen: boolean }[]) => Object.fromEntries(items.map((i) => [i.session, i.seen]));
 
 describe("createApp wires the notice store into the tools", () => {
   it("flag on: a real tools/call that returns s1's reply leaves s1's item seen:true in notice-state.json, and only that one", async () => {
     const w = setup();
-    s = await boot({ noticeStateFile: w.file, deps: { gc: fakeCity(), attentionNotices: true } });
+    s = await boot({ noticeStateFile: w.file, replyStateFile: w.replyStateFile, deps: { gc: fakeCity(), attentionNotices: true } });
     const tok = (await s.login(CLAUDE, CB, "gc:read")).token.access_token;
     const r = await s.call(tok, "latest_reply", { session: "s1" });
     expect(r.isError).toBeFalsy();
@@ -49,7 +52,7 @@ describe("createApp wires the notice store into the tools", () => {
 
   it("flag on with writes enabled (the other deps branch in createApp): the same call marks it seen", async () => {
     const w = setup();
-    s = await boot({ noticeStateFile: w.file, writes: { enabled: true }, deps: { gc: fakeCity(), attentionNotices: true } });
+    s = await boot({ noticeStateFile: w.file, replyStateFile: w.replyStateFile, writes: { enabled: true }, deps: { gc: fakeCity(), attentionNotices: true } });
     const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     await s.call(tok, "latest_reply", { session: "s1" });
     expect(seenOf(w.read())).toEqual({ s1: true, s2: false });
@@ -58,7 +61,7 @@ describe("createApp wires the notice store into the tools", () => {
   it("flag off: the same call leaves notice-state.json exactly as it was", async () => {
     const w = setup();
     const before = fs.readFileSync(w.file, "utf8");
-    s = await boot({ noticeStateFile: w.file, deps: { gc: fakeCity() } });
+    s = await boot({ noticeStateFile: w.file, replyStateFile: w.replyStateFile, deps: { gc: fakeCity() } });
     const tok = (await s.login(CLAUDE, CB, "gc:read")).token.access_token;
     await s.call(tok, "latest_reply", { session: "s1" });
     expect(fs.readFileSync(w.file, "utf8")).toBe(before);

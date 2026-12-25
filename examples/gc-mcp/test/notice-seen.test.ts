@@ -141,3 +141,21 @@ describe("seen-marking wrapper", () => {
     expect(off.map((t) => t.name)).toEqual(on.map((t) => t.name));
   });
 });
+
+describe("seen-marking: what closes a handle (merge gate B1)", () => {
+  const result = (extra: Record<string, unknown>) => ({ text: "", structured: { found: true, id: "s1", reply_id: "bbbbbbbbbbbb", at: iso(T0 + 2_000), ...extra } }) as any;
+  it("progress (interim, or a turn not complete) moves the cursor but leaves the handle open", async () => {
+    const w = setup();
+    const { markSeenFrom } = await import("../src/notice-seen.js");
+    markSeenFrom(w.store, result({ interim: true, turn_complete: false }), w.d, who);
+    expect(w.store.cursor(w.h1)).toMatchObject({ replyId: "bbbbbbbbbbbb", closed: false });
+  });
+  it("a turn-complete reply closes it, and a later progress read never reopens it", async () => {
+    const w = setup();
+    const { markSeenFrom } = await import("../src/notice-seen.js");
+    markSeenFrom(w.store, result({ interim: false, turn_complete: true }), w.d, who);
+    expect(w.store.cursor(w.h1)).toMatchObject({ closed: true });
+    markSeenFrom(w.store, result({ interim: true, turn_complete: false, reply_id: "cccccccccccc", at: iso(T0 + 3_000) }), w.d, who);
+    expect(w.store.cursor(w.h1)).toMatchObject({ replyId: "cccccccccccc", closed: true });
+  });
+});

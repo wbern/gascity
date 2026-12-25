@@ -53,7 +53,8 @@ export class NoticeRefresher {
     const open = d.markers?.openFor(scope, MAX_HANDLES_READ) ?? [];
     const newest = new Map<string, OpenHandle>();
     for (const h of open) if (!newest.has(h.session)) newest.set(h.session, h);   // newest send first: one item per agent, under its newest send
-    for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle);
+    const owns = (i: StoredNotice) => scope.some((c) => d.markers?.resolve(c, i.handle) !== undefined);
+    for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle, owns);
     await Promise.all([...newest.values()].slice(0, MAX_AGENTS).map((h) => this.look(d, who, h).catch((e) => console.error(`gc-mcp: reading ${h.session} for notices failed: ${(e as Error).message}`))));
   }
 
@@ -62,15 +63,16 @@ export class NoticeRefresher {
     const { store, shared } = this.o;
     const id = answeredId(h.handle);
     const known = store.cursor(h.handle);
-    if (known && !store.get(id)) return;   // a cursor without an item: a read tool already handed the person this answer, so the handle is done
+    if (known?.closed && !store.get(id)) return;   // a closed cursor without an item: the person was already handed this answer (or the item was evicted after it was announced), so the handle is done
     const c: Cursor = { v: 1, seen: known ? { [h.handle]: known.replyId } : {}, at: known ? { [h.handle]: known.at } : {} };
     const { entry, words } = await assessHandle(d, who, h, c, new Map(), (cap) => cap, shared);
+    if (entry.status === "nothing_new" && entry.turn_state === "ended") { if (known) store.closeCursor(h.handle); return; }   // a read took progress or the final reply and the turn is over with nothing newer: done
     if (entry.status !== "answered" || typeof entry.reply_id !== "string" || typeof entry.preview !== "string") return;
     const at = Date.parse(String(entry.at));
     if (!Number.isFinite(at)) return;
     // Everything from here is synchronous: a read tool that finished while the transcript was being read has moved the cursor, and then this answer is not news.
     const now = store.cursor(h.handle);
-    if (now && (now.at >= at || !store.get(id))) return;
+    if (now && (now.at >= at || now.at !== known?.at || (now.closed && !store.get(id)))) return;   // a read moved the cursor meanwhile: the next refresh judges it
     const expiresAt = h.since + HANDLE_TTL_MS;
     const item: NoticeItem = { id, kind: "answered", rank: NOTICE_RANK.answered, agent: speakName(entry.name), session: h.session, handle: h.handle, since: at, ref: entry.reply_id,
       summary: entry.preview, ...(words === undefined ? {} : { words }), untrusted: true };

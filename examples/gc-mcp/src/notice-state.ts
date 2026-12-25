@@ -35,7 +35,8 @@ export type NoticeItem = z.infer<typeof itemSchema>;
 const stored = itemSchema.extend({ announced: z.boolean(), seen: z.boolean(), expiresAt: z.number().int().positive() }).strict();
 /** A stored item: announced = put in a notice once (never again); seen = the person read or acted on it. Seen implies announced. */
 export type StoredNotice = z.infer<typeof stored>;
-const cursorRecord = z.object({ handle: z.string().regex(HANDLE), replyId: z.string().regex(/^[a-f0-9]{12}$/), at: z.number().int().nonnegative(), expiresAt: z.number().int().positive() }).strict();
+const cursorRecord = z.object({ handle: z.string().regex(HANDLE), replyId: z.string().regex(/^[a-f0-9]{12}$/), at: z.number().int().nonnegative(), expiresAt: z.number().int().positive(),
+  closed: z.boolean().default(true) }).strict();   // closed: the handle's answer is known to be in (an item was made, or a turn-ended reply was read); open: only progress has been read
 const snapshot = z.object({ version: z.literal(1), items: z.array(stored).max(MAX_NOTICE_ENTRIES), cursors: z.array(cursorRecord).max(MAX_NOTICE_ENTRIES) }).strict();
 
 export const answeredId = (handle: string): string => `answered:${handle}`;
@@ -136,10 +137,10 @@ export class NoticeStore {
     if (!hit.length) return 0;
     return this.commit(() => { for (const i of hit) this.items.set(i.id, { ...i, announced: true, seen: true }); }) ? hit.length : 0;
   }
-  /** A new send to this session supersedes older handles' unannounced items (an announced item stays reachable). */
-  supersedeOlder(session: string, newestHandle: string): number {
+  /** A new send to this session supersedes older handles' unannounced items (an announced item stays reachable). Only items `owns` accepts: another client's items on the same session stay. */
+  supersedeOlder(session: string, newestHandle: string, owns: (i: StoredNotice) => boolean): number {
     this.expire();
-    const drop = this.off ? [] : [...this.items.values()].filter((i) => i.session === session && i.handle !== newestHandle && !i.announced);
+    const drop = this.off ? [] : [...this.items.values()].filter((i) => i.session === session && i.handle !== newestHandle && !i.announced && owns(i));
     if (!drop.length) return 0;
     return this.commit(() => { for (const i of drop) this.items.delete(i.id); }) ? drop.length : 0;
   }
@@ -149,13 +150,22 @@ export class NoticeStore {
   unseen(): StoredNotice[] { this.expire(); return this.off ? [] : [...this.items.values()].filter((i) => !i.seen).sort(compareItems); }
 
   /** The newest reply already turned into an item for this handle: advanced when the item is created, not when it is announced. */
-  cursor(handle: string): { replyId: string; at: number } | undefined {
+  cursor(handle: string): { replyId: string; at: number; closed: boolean } | undefined {
     this.expire();
     const c = this.off ? undefined : this.cursors.get(handle);
-    return c ? { replyId: c.replyId, at: c.at } : undefined;
+    return c ? { replyId: c.replyId, at: c.at, closed: c.closed } : undefined;
   }
-  advanceCursor(handle: string, replyId: string, at: number, expiresAt: number): boolean {
-    const record = cursorRecord.parse({ handle, replyId, at, expiresAt });
+  /** Move the handle's cursor. `closed` says the answer is in; a closed handle stays closed, and an open one (only progress read so far) leaves the final answer to be found. */
+  advanceCursor(handle: string, replyId: string, at: number, expiresAt: number, closed = true): boolean {
+    this.expire();
+    const record = cursorRecord.parse({ handle, replyId, at, expiresAt, closed: closed || this.cursors.get(handle)?.closed === true });
     return this.commit(() => { this.cursors.delete(handle); this.cursors.set(handle, record); });
+  }
+  /** The turn is over and nothing is left to announce: the handle is done. False when there is no open cursor to close. */
+  closeCursor(handle: string): boolean {
+    this.expire();
+    const c = this.off ? undefined : this.cursors.get(handle);
+    if (!c || c.closed) return false;
+    return this.commit(() => { this.cursors.set(handle, { ...c, closed: true }); });
   }
 }
