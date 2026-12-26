@@ -1639,3 +1639,422 @@ func TestRespondUnknownActionOnAQuestionNamesTheAcceptedActions(t *testing.T) {
 	}
 	requireNoKeys(t, ex.calls, false)
 }
+
+// questionFixtureCase is what a question capture parses to, field by field.
+type questionFixtureCase struct {
+	fixture      string
+	wantHeader   string
+	wantQuestion string
+	wantChoices  []string
+	wantNumbers  []int
+	wantFocused  string
+	// wantTerminalOnly is the reason an option key does not answer the page,
+	// empty when it does.
+	wantTerminalOnly string
+	wantCancelable   bool
+	wantSummary      []string
+}
+
+func checkQuestionFixture(t *testing.T, tc questionFixtureCase) {
+	t.Helper()
+	q := parseQuestionDialog(readQuestionFixture(t, tc.fixture))
+	if q == nil {
+		t.Fatal("parseQuestionDialog = nil; want the live dialog page")
+	}
+	if q.Header != tc.wantHeader {
+		t.Errorf("Header = %q, want %q", q.Header, tc.wantHeader)
+	}
+	if q.Question != tc.wantQuestion {
+		t.Errorf("Question = %q, want %q", q.Question, tc.wantQuestion)
+	}
+	if !slices.Equal(q.Choices, tc.wantChoices) {
+		t.Errorf("Choices = %q, want %q", q.Choices, tc.wantChoices)
+	}
+	if !slices.Equal(q.Numbers, tc.wantNumbers) {
+		t.Errorf("Numbers = %v, want %v", q.Numbers, tc.wantNumbers)
+	}
+	if q.Focused != tc.wantFocused {
+		t.Errorf("Focused = %q, want %q", q.Focused, tc.wantFocused)
+	}
+	if q.TerminalOnly != tc.wantTerminalOnly {
+		t.Errorf("TerminalOnly = %q, want %q", q.TerminalOnly, tc.wantTerminalOnly)
+	}
+	if q.Cancelable != tc.wantCancelable {
+		t.Errorf("Cancelable = %v, want %v", q.Cancelable, tc.wantCancelable)
+	}
+	if !slices.Equal(q.Summary, tc.wantSummary) {
+		t.Errorf("Summary = %q, want %q", q.Summary, tc.wantSummary)
+	}
+	if !strings.HasPrefix(q.requestID(), "tmux-question-") {
+		t.Errorf("requestID = %q, want the tmux-question- prefix", q.requestID())
+	}
+}
+
+// Claude Code 2.1.355 redrew the AskUserQuestion dialog: an "Ask · <header>"
+// lead row (a "Ask  Size ✔   Font   Submit" tab strip for several questions)
+// under a full-width rule, no ☐ chips, a lowercase hint footer
+// ("↑/↓ to navigate · enter to select · esc to cancel"), "Type something else"
+// instead of "Type something." / "Chat about this", a review page without a
+// "Ready to submit your answers?" row, and a footer on that review page too.
+// The captures were taken on GC2 in a scratch Claude session (haiku, bypass
+// permissions, 200x50 unless the name says otherwise) for gcw-uuuy6.
+func TestParseQuestionDialog_Claude2_1_355Fixtures(t *testing.T) {
+	cases := []questionFixtureCase{
+		{
+			fixture:        "question-single-2.1.355.txt",
+			wantHeader:     "Color",
+			wantQuestion:   "Which color should the button be?",
+			wantChoices:    []string{"Red", "Blue", "Type something else"},
+			wantNumbers:    []int{1, 2, 3},
+			wantFocused:    "Red",
+			wantCancelable: true,
+		},
+		{
+			// The option descriptions are display fields and the page offers
+			// no preview here: haiku's "preview" prop was rejected as invalid
+			// tool parameters, so this is the plain single-select page.
+			fixture:        "question-preview-prop-rejected-2.1.355.txt",
+			wantHeader:     "Layout",
+			wantQuestion:   "Which layout?",
+			wantChoices:    []string{"Grid", "List", "Type something else"},
+			wantNumbers:    []int{1, 2, 3},
+			wantFocused:    "Grid",
+			wantCancelable: true,
+		},
+		{
+			// The first of two questions: the footer adds "←/→ to switch".
+			fixture:        "question-multi-q1-2.1.355.txt",
+			wantHeader:     "Size Font Submit",
+			wantQuestion:   "Which size?",
+			wantChoices:    []string{"Small", "Large", "Type something else"},
+			wantNumbers:    []int{1, 2, 3},
+			wantFocused:    "Small",
+			wantCancelable: true,
+		},
+		{
+			// The second, once the first was answered (✔ on its tab).
+			fixture:        "question-multi-q2-2.1.355.txt",
+			wantHeader:     "Size ✔ Font Submit",
+			wantQuestion:   "Which font?",
+			wantChoices:    []string{"Serif", "Sans", "Type something else"},
+			wantNumbers:    []int{1, 2, 3},
+			wantFocused:    "Serif",
+			wantCancelable: true,
+		},
+		{
+			// A 50-column pane drops hints from the footer instead of
+			// wrapping it.
+			fixture:        "question-narrow50-q1-2.1.355.txt",
+			wantHeader:     "Size Layout Submit",
+			wantQuestion:   "Which size?",
+			wantChoices:    []string{"Small", "Large", "Type something else"},
+			wantNumbers:    []int{1, 2, 3},
+			wantFocused:    "Small",
+			wantCancelable: true,
+		},
+		{
+			fixture:        "question-narrow50-q2-2.1.355.txt",
+			wantHeader:     "Size ✔ Layout Submit",
+			wantQuestion:   "Which layout?",
+			wantChoices:    []string{"Grid", "List", "Type something else"},
+			wantNumbers:    []int{1, 2, 3},
+			wantFocused:    "Grid",
+			wantCancelable: true,
+		},
+		{
+			// A multi-select page: "space to toggle" stands where "enter to
+			// select" was, the options carry checkboxes and an unnumbered
+			// Submit row follows them.
+			fixture:          "question-multiselect-2.1.355.txt",
+			wantHeader:       "Toppings",
+			wantQuestion:     "Which toppings do you want?",
+			wantChoices:      []string{"Cheese", "Ham", "Type something else"},
+			wantNumbers:      []int{1, 2, 3},
+			wantFocused:      "Cheese",
+			wantTerminalOnly: questionMultiSelect,
+			wantCancelable:   true,
+		},
+		{
+			fixture:          "question-multiselect-ticked-2.1.355.txt",
+			wantHeader:       "Toppings",
+			wantQuestion:     "Which toppings do you want?",
+			wantChoices:      []string{"Cheese", "Ham", "Type something else"},
+			wantNumbers:      []int{1, 2, 3},
+			wantFocused:      "Cheese",
+			wantTerminalOnly: questionMultiSelect,
+			wantCancelable:   true,
+		},
+		{
+			// The review page keeps the question footer but names no prompt:
+			// its answers are "Question:  answer" rows and its menu is
+			// Submit answers / Cancel. Escape on it is unverified, so the
+			// page is not Cancelable and is canceled by selecting Cancel.
+			fixture:      "review-page-2.1.355.txt",
+			wantHeader:   "Size ✔ Font ✔ Submit",
+			wantQuestion: "Ready to submit your answers?",
+			wantChoices:  []string{"Submit answers", "Cancel"},
+			wantNumbers:  []int{1, 2},
+			wantFocused:  "Submit answers",
+			wantSummary:  []string{"Size:  Small", "Font:  Sans"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.fixture, func(t *testing.T) { checkQuestionFixture(t, tc) })
+	}
+}
+
+// Claude Code 2.1.322 (GC3's version) still draws the 2.1.304 layout, so the
+// 2.1.355 parser must keep reading it as it did.
+func TestParseQuestionDialog_Claude2_1_322Fixtures(t *testing.T) {
+	cases := []questionFixtureCase{
+		{
+			fixture:        "question-single-2.1.322.txt",
+			wantHeader:     "Color",
+			wantQuestion:   "Which color should the button be?",
+			wantChoices:    []string{"Red", "Blue", "Type something.", "Chat about this"},
+			wantNumbers:    []int{1, 2, 3, 4},
+			wantFocused:    "Red",
+			wantCancelable: true,
+		},
+		{
+			fixture:        "question-multi-q1-2.1.322.txt",
+			wantHeader:     "Size  ☐ Font  ✔ Submit  →",
+			wantQuestion:   "Which size?",
+			wantChoices:    []string{"Small", "Large", "Type something.", "Chat about this"},
+			wantNumbers:    []int{1, 2, 3, 4},
+			wantFocused:    "Small",
+			wantCancelable: true,
+		},
+		{
+			fixture:          "question-multiselect-2.1.322.txt",
+			wantHeader:       "Toppings  ✔ Submit  →",
+			wantQuestion:     "Which toppings do you want?",
+			wantChoices:      []string{"Cheese", "Ham", "Type something", "Chat about this"},
+			wantNumbers:      []int{1, 2, 3, 4},
+			wantFocused:      "Cheese",
+			wantTerminalOnly: questionMultiSelect,
+			wantCancelable:   true,
+		},
+		{
+			fixture:      "review-page-2.1.322.txt",
+			wantQuestion: "Ready to submit your answers?",
+			wantChoices:  []string{"Submit answers", "Cancel"},
+			wantNumbers:  []int{1, 2},
+			wantFocused:  "Submit answers",
+			wantSummary:  []string{"● Which size?", "→ Small", "● Which font?", "→ Sans"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.fixture, func(t *testing.T) { checkQuestionFixture(t, tc) })
+	}
+}
+
+// The panes a 2.1.355 dialog leaves behind — answered, escaped, submitted —
+// show the idle composer below the agent's report, and read as no dialog.
+func TestParseQuestionDialog_Claude2_1_355IdlePanesAreNotDialogs(t *testing.T) {
+	for _, fixture := range []string{
+		"idle-after-answer-2.1.355.txt",
+		"idle-after-escape-2.1.355.txt",
+		"idle-after-submit-2.1.355.txt",
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			if q := parseQuestionDialog(readQuestionFixture(t, fixture)); q != nil {
+				t.Fatalf("parseQuestionDialog = %+v; an idle pane must read as no dialog", q)
+			}
+		})
+	}
+}
+
+// The footer is read as a grammar of "<keys> to <verb>" hints, not as one
+// sentence, so a dialog that answers a question is told from the ones that
+// share its "esc to cancel". Each pane here ends in a hint footer that must
+// not read as a question, however the hints are cased.
+func TestParseQuestionDialog_FooterHintsDecideWhatIsAQuestion(t *testing.T) {
+	const options = "  ❯ 1. Yes, proceed\n    2. No, exit\n"
+	for name, footer := range map[string]string{
+		"folder trust dialog":      "enter to confirm · esc to cancel",
+		"legacy folder trust":      "Enter to confirm · Esc to cancel",
+		"approval footer":          "tab to amend · esc to cancel",
+		"legacy approval footer":   "Esc to cancel · Tab to amend",
+		"select without a cancel":  "↑/↓ to navigate · enter to select",
+		"cancel without a select":  "↑/↓ to navigate · esc to cancel",
+		"prose that ends like one": "Press Enter to select the option you want, then press Esc to cancel",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := "  Ask · Proceed\n\n  Do you want to proceed?\n" + options + "\n  " + footer + "\n"
+			if q := parseQuestionDialog(strings.Split(pane, "\n")); q != nil {
+				t.Fatalf("parseQuestionDialog = %+v for footer %q; it is no question footer", q, footer)
+			}
+		})
+	}
+
+	// The control: the 2.1.355 footers, lowercase hints and all, do read.
+	for name, footer := range map[string]string{
+		"single select":      "↑/↓ to navigate · enter to select · esc to cancel",
+		"multi-question":     "↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+		"multi-select":       "↑/↓ to navigate · space to toggle · esc to cancel",
+		"a 50-column pane":   "enter to select · esc to cancel",
+		"legacy capitalized": "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+	} {
+		t.Run("control/"+name, func(t *testing.T) {
+			pane := "  Ask · Proceed\n\n  Do you want to proceed?\n" + options + "\n  " + footer + "\n"
+			if q := parseQuestionDialog(strings.Split(pane, "\n")); q == nil {
+				t.Fatalf("parseQuestionDialog = nil for footer %q; want the dialog", footer)
+			}
+		})
+	}
+}
+
+// A footer wrapped across rows by a narrow pane still reads, whichever hint
+// the wrap falls inside.
+func TestParseQuestionDialog_WrappedHintFooter(t *testing.T) {
+	const head = "  Ask · Scope\n\n  Which scope?\n  ❯ 1. Small\n    2. Large\n    3. Type something else\n\n"
+	for name, footer := range map[string]string{
+		"between hints":     "  ↑/↓ to navigate ·\n  enter to select · esc to cancel\n",
+		"inside a hint":     "  ↑/↓ to navigate · enter to\n  select · esc to cancel\n",
+		"inside the last":   "  ↑/↓ to navigate · enter to select · esc to\n  cancel\n",
+		"three rows":        "  ↑/↓ to navigate ·\n  enter to select ·\n  esc to cancel\n",
+		"dot on the second": "  ↑/↓ to navigate\n  · enter to select · esc to cancel\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := parseQuestionDialog(strings.Split(head+footer, "\n"))
+			if q == nil {
+				t.Fatal("parseQuestionDialog = nil; a wrapped footer is still the footer")
+			}
+			if q.Question != "Which scope?" || !slices.Equal(q.Choices, []string{"Small", "Large", "Type something else"}) {
+				t.Errorf("parsed %q %q; the footer's wrapped rows leaked into the page", q.Question, q.Choices)
+			}
+		})
+	}
+}
+
+// Pending reports a 2.1.355 question page with the options Respond selects:
+// not the free-text row, none on a multi-select page, and the review page's
+// Submit answers / Cancel menu with its answers as the summary.
+func TestProviderPendingReportsClaude2_1_355QuestionPages(t *testing.T) {
+	cases := []struct {
+		fixture     string
+		wantPrompt  string
+		wantHeader  string
+		wantOptions []string
+	}{
+		{"question-single-2.1.355.txt", "Which color should the button be?", "Color", []string{"Red", "Blue"}},
+		{"question-multi-q2-2.1.355.txt", "Which font?", "Size ✔ Font Submit", []string{"Serif", "Sans"}},
+		{"question-multiselect-2.1.355.txt", "Which toppings do you want?", "Toppings", nil},
+		{"review-page-2.1.355.txt", "Ready to submit your answers?", "Size ✔ Font ✔ Submit", []string{"Submit answers", "Cancel"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.fixture, func(t *testing.T) {
+			tm, _ := questionTmux(strings.Join(readQuestionFixture(t, tc.fixture), "\n"))
+			pending, err := (&Provider{tm: tm}).Pending("auq")
+			if err != nil {
+				t.Fatalf("Pending: %v", err)
+			}
+			if pending == nil {
+				t.Fatal("Pending = nil for an open 2.1.355 question dialog")
+			}
+			if pending.Kind != "question" {
+				t.Errorf("Kind = %q, want question", pending.Kind)
+			}
+			if !slices.Equal(pending.Options, tc.wantOptions) {
+				t.Errorf("Options = %q, want %q", pending.Options, tc.wantOptions)
+			}
+			if pending.Prompt != tc.wantPrompt {
+				t.Errorf("Prompt = %q, want %q", pending.Prompt, tc.wantPrompt)
+			}
+			if pending.Metadata["header"] != tc.wantHeader {
+				t.Errorf("Metadata[header] = %q, want %q", pending.Metadata["header"], tc.wantHeader)
+			}
+		})
+	}
+}
+
+// A page's request ID follows its question and options, never the tick on a
+// multi-select page, and differs from the next question's page.
+func TestClaude2_1_355RequestIDsFollowThePage(t *testing.T) {
+	id := func(fixture string) string {
+		q := parseQuestionDialog(readQuestionFixture(t, fixture))
+		if q == nil {
+			t.Fatalf("%s: parseQuestionDialog = nil", fixture)
+		}
+		return q.requestID()
+	}
+	if a, b := id("question-multiselect-2.1.355.txt"), id("question-multiselect-ticked-2.1.355.txt"); a != b {
+		t.Errorf("a ticked checkbox changed the request ID: %s vs %s", a, b)
+	}
+	if a, b := id("question-multi-q1-2.1.355.txt"), id("question-multi-q2-2.1.355.txt"); a == b {
+		t.Errorf("two questions' pages share the request ID %s", a)
+	}
+	if a, b := id("question-multi-q2-2.1.355.txt"), id("review-page-2.1.355.txt"); a == b {
+		t.Errorf("the last question's page and the review page share the request ID %s", a)
+	}
+}
+
+// While a 2.1.355 dialog owns the pane the nudge hold applies: the pane is
+// not an idle boundary, so a queued nudge's Enter cannot answer the question.
+// The idle panes a dialog leaves behind are idle boundaries again.
+func TestPaneShowsIdlePromptHoldsForClaude2_1_355Dialogs(t *testing.T) {
+	for _, fixture := range []string{
+		"question-single-2.1.355.txt",
+		"question-multi-q1-2.1.355.txt",
+		"question-multiselect-2.1.355.txt",
+		"question-narrow50-q1-2.1.355.txt",
+		"review-page-2.1.355.txt",
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			if PaneShowsIdlePrompt(readQuestionFixture(t, fixture), DefaultReadyPromptPrefix) {
+				t.Fatal("PaneShowsIdlePrompt = true for an open 2.1.355 dialog; a nudge's Enter would answer it")
+			}
+		})
+	}
+	for _, fixture := range []string{"idle-after-answer-2.1.355.txt", "idle-after-submit-2.1.355.txt"} {
+		t.Run(fixture, func(t *testing.T) {
+			if !PaneShowsIdlePrompt(readQuestionFixture(t, fixture), DefaultReadyPromptPrefix) {
+				t.Fatal("PaneShowsIdlePrompt = false for the idle pane a dialog left behind")
+			}
+		})
+	}
+}
+
+// Respond picks only real answers on a 2.1.355 page: never the free-text row,
+// nothing on a multi-select page, and the review page is canceled by selecting
+// its Cancel option because Escape on it is unverified.
+func TestRespondOnClaude2_1_355Pages(t *testing.T) {
+	selectKey := func(fixture, text string) (string, error) {
+		q := parseQuestionDialog(readQuestionFixture(t, fixture))
+		if q == nil {
+			t.Fatalf("%s: parseQuestionDialog = nil", fixture)
+		}
+		return questionOptionKey(q, runtime.InteractionResponse{Action: QuestionSelectAction, Text: text})
+	}
+	if key, err := selectKey("question-single-2.1.355.txt", "Blue"); err != nil || key != "2" {
+		t.Errorf("select Blue = %q, %v; want key 2", key, err)
+	}
+	if key, err := selectKey("question-single-2.1.355.txt", "2"); err != nil || key != "2" {
+		t.Errorf("select 2 = %q, %v; want key 2", key, err)
+	}
+	for _, text := range []string{"Type something else", "type something else", "3"} {
+		if key, err := selectKey("question-single-2.1.355.txt", text); !errors.Is(err, runtime.ErrInteractionActionUnavailable) {
+			t.Errorf("select %q = %q, %v; the free-text row is no answer", text, key, err)
+		}
+	}
+	if key, err := selectKey("question-multiselect-2.1.355.txt", "Cheese"); !errors.Is(err, runtime.ErrInteractionActionUnavailable) {
+		t.Errorf("select on a multi-select page = %q, %v; a key only ticks there", key, err)
+	}
+	if key, err := selectKey("review-page-2.1.355.txt", "Cancel"); err != nil || key != "2" {
+		t.Errorf("select Cancel on the review page = %q, %v; want key 2", key, err)
+	}
+	if key, err := selectKey("review-page-2.1.355.txt", "Submit answers"); err != nil || key != "1" {
+		t.Errorf("select Submit answers on the review page = %q, %v; want key 1", key, err)
+	}
+
+	for fixture, want := range map[string]bool{
+		"question-single-2.1.355.txt":      true,
+		"question-multiselect-2.1.355.txt": true,
+		"review-page-2.1.355.txt":          false,
+	} {
+		if q := parseQuestionDialog(readQuestionFixture(t, fixture)); q == nil || q.Cancelable != want {
+			t.Errorf("%s: parsed %+v; want Cancelable %v", fixture, q, want)
+		}
+	}
+}

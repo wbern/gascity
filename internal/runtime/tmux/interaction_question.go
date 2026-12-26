@@ -18,7 +18,8 @@ import (
 //
 // Claude Code's AskUserQuestion tool opens a dialog that owns the pane's input:
 // a submitted Enter selects the focused option, so any typed nudge answers it.
-// As of Claude Code 2.1.304 its question page looks like this:
+// Two layouts are in use. Claude Code 2.1.304 through 2.1.322 draw the question
+// page like this:
 //
 //	 ←  ☐ Scope  ☐ Approach  ☐ Timing  ✔ Submit  →
 //	Which scope should the change cover?
@@ -28,12 +29,41 @@ import (
 //	 5. Chat about this
 //	Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 //
-// The live dialog is keyed by its select footer alone, as the pane's
-// bottom-most block: focus in the "Type something." row draws no ❯ cursor,
-// an answered question's chip reads ☒ instead of ☐, and neither the header
-// row nor the question text is stable across releases. The rows above the
-// footer are display fields only. A wrapped-around questionnaire shows a
-// second shape first, the review page, which has no footer:
+// and 2.1.355 draws it under a full-width rule with an "Ask" lead row (a tab
+// strip ending in "Submit" when the call carries several questions, whose
+// active tab is told apart by reverse video only), no chips, and a lowercase
+// footer of hints:
+//
+//	Ask · Scope
+//
+//	Which scope should the change cover?
+//	❯ 1. Small
+//	     Only the bug fix
+//	  3. Type something else
+//
+//	↑/↓ to navigate · enter to select · esc to cancel
+//
+// The live dialog is keyed by its footer alone, as the pane's bottom-most
+// block. The footer is read as a list of "<keys> to <verb>" hints separated by
+// " · " (askUserQuestionHintSep), case-folded, never as one sentence: a hint
+// the release adds or reorders ("←/→ to switch", "ctrl+g to edit in Vim") does
+// not matter, and a narrow pane that drops hints still leaves the two that do.
+// The footer is a question's when its last hint is "esc to cancel" and one of
+// its hints is "enter to select" (a page a number key answers) or "space to
+// toggle" (a multi-select page). Every other dialog gc handles ends in a
+// different footer — resume and the spend-limit modal in "enter to confirm ·
+// esc to cancel", an approval in "tab to amend · esc to cancel", the Codex
+// model-switch modal in "Press enter to confirm or esc to go back", and the
+// session-limit chooser and the feedback dialog in their options.
+//
+// The rows above the footer are display fields only: the cursor, the chips
+// and the question text change across releases, focus in the free-text row
+// draws no ❯ cursor, and an answered question's chip reads ☒ instead of ☐.
+// The page's top is its header row (a chip row or the "Ask" lead row), else the
+// full-width rule above it, else the non-blank block the footer caps.
+//
+// A questionnaire ends on a review page. Claude Code 2.1.322 draws it without a
+// footer, anchored by "Review your answers" or the ✔ Submit chips:
 //
 //	 ←  ☒ Q1  ☒ Q2  ☒ Q3  ☒ Q4  ✔ Submit  →
 //	Review your answers
@@ -42,10 +72,13 @@ import (
 //	❯ 1. Submit answers
 //	2. Cancel
 //
-// Its key is its own bottom-most block: the two-option "Submit answers /
+// Its key there is its own bottom-most block: the two-option "Submit answers /
 // Cancel" menu under "Ready to submit your answers?", blank rows between them
-// allowed, anchored higher up by "Review your answers" or the ✔ Submit tab
-// strip. One Enter on this page submits every answer.
+// allowed. Claude Code 2.1.355 draws it as a question page whose tab strip ends
+// in "Submit", whose rows above the menu are the answers ("Size:  Small") and
+// whose menu is "Submit answers / Cancel"; it asks no "Ready to submit your
+// answers?" and keeps the question footer. One Enter on this page submits every
+// answer.
 //
 // An option's number key answers a single-select page, but not two other
 // forms of it, which are answered in the terminal (TerminalOnly). A
@@ -57,30 +90,30 @@ import (
 // The dialog is live only while the footer is the last thing on screen. Once
 // it is answered the frame stays in scrollback with the agent's output (or
 // the idle composer) beneath it, so a footer with anything below it is
-// history. No dialog gc handles today ends in this footer — resume and the
-// spend-limit modal end in "Enter to confirm …", the Codex model-switch
-// modal in "Press enter to confirm or esc to go back", and the session-limit
-// chooser and the feedback dialog in their options.
+// history.
 //
 // The matcher is verified against the captures under testdata/claude-question
-// (see TestParseQuestionDialog_Fixtures for each one's provenance). A form it
-// misses reads as no question and is delivered to as it was before this guard
-// existed.
+// (see the fixture tests for each one's provenance). A form it misses reads as
+// no question and is delivered to as it was before this guard existed.
 
 var (
-	// askUserQuestionFooterRe matches the select footer on its trimmed row, or
-	// on the single-spaced join of the rows a narrow pane wrapped it across.
-	askUserQuestionFooterRe = regexp.MustCompile(`^Enter to select\b.*\bEsc to cancel$`)
-
-	// askUserQuestionHeaderRe matches the tab-chip header row. A
-	// multi-question dialog leads it with the tab arrow ("← ☐ Approach …
-	// ✔ Submit →") and an answered question's chip reads ☒. Display only:
-	// the header never decides whether a dialog is live.
+	// askUserQuestionHeaderRe matches the tab-chip header row of Claude Code
+	// 2.1.322 and earlier. A multi-question dialog leads it with the tab arrow
+	// ("← ☐ Approach … ✔ Submit →") and an answered question's chip reads ☒.
+	// Display only: the header never decides whether a dialog is live.
 	askUserQuestionHeaderRe = regexp.MustCompile(`^\s*(?:←\s*)?[☒☐]\s+(.+)$`)
 
+	// askUserQuestionLeadRe matches the "Ask" lead row of Claude Code 2.1.355:
+	// "Ask · <header>" for one question, or the tab strip "Ask  Size ✔   Font
+	// Submit" for several (submatch 1 and 2 respectively).
+	askUserQuestionLeadRe = regexp.MustCompile(`^\s*Ask(?: · (\S.*?)|\s{2,}(\S.*?))\s*$`)
+
+	// askUserQuestionRuleRe matches a full-width rule row.
+	askUserQuestionRuleRe = regexp.MustCompile(`^\s*─{10,}\s*$`)
+
 	// askUserQuestionOptionRe matches a numbered option row; the focused one
-	// carries the cursor glyph. Focus in the "Type something." row draws no
-	// cursor, so the glyph is a display field too.
+	// carries the cursor glyph. Focus in the free-text row draws no cursor, so
+	// the glyph is a display field too.
 	askUserQuestionOptionRe = regexp.MustCompile(`^(❯\s+)?(\d+)\.\s*(.*)$`)
 
 	// askUserQuestionCheckboxRe matches the checkbox a multi-select page
@@ -88,9 +121,31 @@ var (
 	askUserQuestionCheckboxRe = regexp.MustCompile(`^\[.\](?:\s+|$)`)
 )
 
-// askUserQuestionPreviewHint is the hint the select footer carries when the
-// page's options show previews, which a number key only focuses.
+// The hints a question footer is read for, case-folded.
+const (
+	askUserQuestionHintSep     = " · "
+	askUserQuestionHintCancel  = "esc to cancel"
+	askUserQuestionHintSelect  = "enter to select"
+	askUserQuestionHintToggle  = "space to toggle"
+	askUserQuestionHintVerbSep = " to "
+)
+
+// askUserQuestionPreviewHint ends the hint a footer carries when the page's
+// options show previews, which a number key only focuses ("n to add notes").
 const askUserQuestionPreviewHint = "to add notes"
+
+// A questionHintMaxKeys-word key name and a questionHintMaxVerb-word verb
+// bound a footer hint: "Tab/Arrow keys to navigate", "ctrl+g to edit in Vim".
+// Prose that happens to end in "esc to cancel" is longer on one side or has a
+// second " to ".
+const (
+	questionHintMaxKeys = 2
+	questionHintMaxVerb = 4
+)
+
+// questionReviewPrompt is the question a review page asks, named on the page
+// itself by Claude Code 2.1.322 and implied by the 2.1.355 page.
+const questionReviewPrompt = "Ready to submit your answers?"
 
 // Why a number key does not answer a question page (TerminalOnly).
 const (
@@ -100,12 +155,12 @@ const (
 
 const (
 	// askUserQuestionFooterWrapRows is how many rows from the pane's bottom
-	// the select footer may span: its own row plus the adjacent rows a
-	// narrow pane wraps it onto, joined to match askUserQuestionFooterRe.
+	// the footer may span: its own row plus the adjacent rows a narrow pane
+	// wraps it onto, joined before its hints are read.
 	askUserQuestionFooterWrapRows = 3
 
 	// questionDialogMaxRows bounds how far above the footer the question
-	// page's header row may sit.
+	// page's header row or rule may sit.
 	questionDialogMaxRows = 60
 
 	// askUserQuestionPromptMax bounds, in runes, the text a client is shown
@@ -149,41 +204,100 @@ func parseQuestionDialog(lines []string) *parsedQuestion {
 	return parseReviewPage(lines)
 }
 
-// parseQuestionPage returns the question dialog whose select footer is the
-// pane's bottom-most block, or nil. The footer is the key; everything above it
-// is display.
+// parseQuestionPage returns the question dialog whose footer is the pane's
+// bottom-most block, or nil. The footer is the key; everything above it is
+// display.
 func parseQuestionPage(lines []string) *parsedQuestion {
 	block := trimTrailingBlankRows(lines)
-	footer := questionFooterRow(block)
+	footer, hints := questionFooterRow(block)
 	if footer < 0 {
 		return nil
 	}
 
-	// The footer ends in "Esc to cancel" (askUserQuestionFooterRe).
-	q := &parsedQuestion{Cancelable: true}
-	if strings.Contains(joinTrimmedRows(block[footer:]), askUserQuestionPreviewHint) {
+	header, rows := questionPageRows(block, footer)
+	q, lead := readQuestionRows(rows)
+	q.Cancelable = true
+	q.Header = header.text
+	if slices.ContainsFunc(hints, func(h string) bool { return strings.HasSuffix(h, askUserQuestionPreviewHint) }) {
 		q.TerminalOnly = questionWithPreviews
 	}
-	header := -1
+	if header.tabs && isReviewMenu(q) {
+		// Escape on the review page is unverified (it declines a
+		// multi-select page's whole questionnaire), so the page is canceled
+		// by selecting its Cancel option, as 2.1.322's footerless one is.
+		q.Question = questionReviewPrompt
+		q.Summary = lead
+		q.Cancelable = false
+		q.TerminalOnly = ""
+		return q
+	}
+	q.Question = strings.Join(lead, " ")
+	return q
+}
+
+// questionHeader is the header row of a question page.
+type questionHeader struct {
+	text string
+	// tabs reports the "Ask  Size ✔   Font   Submit" tab strip of a call with
+	// several questions, which ends in its Submit tab.
+	tabs bool
+}
+
+// questionHeaderRow reads row as a page's header: a 2.1.322 chip row or the
+// 2.1.355 "Ask" lead row.
+func questionHeaderRow(row string) (questionHeader, bool) {
+	if m := askUserQuestionHeaderRe.FindStringSubmatch(row); m != nil {
+		return questionHeader{text: strings.TrimSpace(m[1])}, true
+	}
+	m := askUserQuestionLeadRe.FindStringSubmatch(row)
+	if m == nil {
+		return questionHeader{}, false
+	}
+	if m[1] != "" {
+		return questionHeader{text: m[1]}, true
+	}
+	strip := strings.Join(strings.Fields(m[2]), " ")
+	return questionHeader{text: strip, tabs: strings.HasSuffix(strip, "Submit")}, true
+}
+
+// questionPageRows returns the page's header, if it draws one, and the rows
+// between the page's top and the footer. The top is the header row, else the
+// full-width rule above the page when the rows under it read as a page, else
+// the non-blank block the footer caps.
+func questionPageRows(block []string, footer int) (questionHeader, []string) {
+	rule := -1
 	for i := footer - 1; i >= 0 && footer-i <= questionDialogMaxRows; i-- {
-		if askUserQuestionHeaderRe.MatchString(block[i]) {
-			header = i
-			q.Header = strings.TrimSpace(askUserQuestionHeaderRe.FindStringSubmatch(block[i])[1])
-			break
+		if header, ok := questionHeaderRow(block[i]); ok {
+			return header, block[i+1 : footer]
+		}
+		if rule < 0 && askUserQuestionRuleRe.MatchString(block[i]) {
+			rule = i
 		}
 	}
-	// Without a header row the dialog's own rows are the non-blank block the
-	// footer caps; with one they sit between it and the footer.
+	// A rule can sit inside a page (2.1.322 draws one above its "Chat about
+	// this" row), so it bounds the page only where a question and options
+	// stand under it.
+	if rule >= 0 {
+		if q, lead := readQuestionRows(block[rule+1 : footer]); len(q.Choices) > 0 && len(lead) > 0 {
+			return questionHeader{}, block[rule+1 : footer]
+		}
+	}
 	top := footer
-	if header >= 0 {
-		top = header + 1
-	} else {
-		for top > 0 && strings.TrimSpace(block[top-1]) != "" && footer-(top-1) <= questionDialogMaxRows {
-			top--
-		}
+	for top > 0 && strings.TrimSpace(block[top-1]) != "" && footer-(top-1) <= questionDialogMaxRows {
+		top--
 	}
-	var question []string
-	for _, line := range block[top:footer] {
+	return questionHeader{}, block[top:footer]
+}
+
+// readQuestionRows reads a page's rows between its header and its footer: the
+// numbered options, and the rows ahead of the first one (the question, or a
+// review page's answers), trimmed, top first. Rows below an option that are
+// not options (its description, the multi-select page's Submit row) are
+// display only.
+func readQuestionRows(rows []string) (*parsedQuestion, []string) {
+	q := &parsedQuestion{}
+	var lead []string
+	for _, line := range rows {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
@@ -205,34 +319,72 @@ func parseQuestionPage(lines []string) *parsedQuestion {
 			continue
 		}
 		if len(q.Choices) == 0 {
-			question = append(question, strings.TrimSpace(strings.TrimPrefix(trimmed, "│")))
+			lead = append(lead, strings.TrimSpace(strings.TrimPrefix(trimmed, "│")))
 		}
 	}
-	q.Question = strings.Join(question, " ")
-	return q
+	return q, lead
 }
 
+// isReviewMenu reports whether q's options are the review page's menu:
+// 1. Submit answers, 2. Cancel.
+func isReviewMenu(q *parsedQuestion) bool {
+	return slices.Equal(q.Choices, reviewMenuLabels) && slices.Equal(q.Numbers, []int{1, 2})
+}
+
+// reviewMenuLabels are the review page's two options, in pane order.
+var reviewMenuLabels = []string{"Submit answers", "Cancel"}
+
 // questionFooterRow returns the index in block, which ends in a non-blank
-// row, of the row the select footer starts on, or -1. The footer must own the
-// pane's bottom: its rows are block's last ones, so a footer with a composer
-// or output standing below it does not match, however it is wrapped. A wrap
-// puts the footer on adjacent rows, so a blank row ends it.
-func questionFooterRow(block []string) int {
+// row, of the row the footer starts on, and the footer's hints, case-folded;
+// or -1. The footer must own the pane's bottom: its rows are block's last
+// ones, so a footer with a composer or output standing below it does not match,
+// however it is wrapped. A wrap puts the footer on adjacent rows, so a blank
+// row ends it.
+func questionFooterRow(block []string) (int, []string) {
 	top := len(block)
 	for top > 0 && len(block)-top < askUserQuestionFooterWrapRows && strings.TrimSpace(block[top-1]) != "" {
 		top--
 	}
 	// Bottom-most candidate first: the footer's own row, then any row it
-	// wrapped onto above it.
+	// wrapped onto above it. A wrapped row left above the start that matches
+	// is a row of the page, which reads only what precedes its options.
 	for start := len(block) - 1; start >= top; start-- {
-		if !strings.HasPrefix(strings.TrimSpace(block[start]), "Enter to select") {
-			continue
-		}
-		if askUserQuestionFooterRe.MatchString(joinTrimmedRows(block[start:])) {
-			return start
+		if hints, ok := questionFooterHints(joinTrimmedRows(block[start:])); ok {
+			return start, hints
 		}
 	}
-	return -1
+	return -1, nil
+}
+
+// footerHints reads text as a footer's hint list: hints separated by " · ",
+// each "<keys> to <verb>", case-folded.
+func footerHints(text string) ([]string, bool) {
+	parts := strings.Split(text, askUserQuestionHintSep)
+	hints := make([]string, 0, len(parts))
+	for _, part := range parts {
+		hint := strings.ToLower(strings.TrimSpace(part))
+		keys, verb, ok := strings.Cut(hint, askUserQuestionHintVerbSep)
+		if !ok || strings.Contains(verb, askUserQuestionHintVerbSep) ||
+			len(strings.Fields(keys)) < 1 || len(strings.Fields(keys)) > questionHintMaxKeys ||
+			len(strings.Fields(verb)) < 1 || len(strings.Fields(verb)) > questionHintMaxVerb {
+			return nil, false
+		}
+		hints = append(hints, hint)
+	}
+	return hints, true
+}
+
+// questionFooterHints reads text as a question footer: a hint list that ends
+// in "esc to cancel" and offers "enter to select" or "space to toggle".
+func questionFooterHints(text string) ([]string, bool) {
+	hints, ok := footerHints(text)
+	if !ok || hints[len(hints)-1] != askUserQuestionHintCancel {
+		return nil, false
+	}
+	if !slices.Contains(hints, askUserQuestionHintSelect) && !slices.Contains(hints, askUserQuestionHintToggle) {
+		return nil, false
+	}
+	return hints, true
 }
 
 // joinTrimmedRows joins rows, each trimmed, with single spaces: the text of a
@@ -276,12 +428,12 @@ func lastNonBlankRows(lines []string, n int) []int {
 // submits every answer.
 func parseReviewPage(lines []string) *parsedQuestion {
 	rows := lastNonBlankRows(lines, 3)
-	if len(rows) < 3 || strings.TrimSpace(lines[rows[0]]) != "Ready to submit your answers?" {
+	if len(rows) < 3 || strings.TrimSpace(lines[rows[0]]) != questionReviewPrompt {
 		return nil
 	}
 	prompt := rows[0]
-	q := &parsedQuestion{Question: "Ready to submit your answers?"}
-	labels := []string{"Submit answers", "Cancel"}
+	q := &parsedQuestion{Question: questionReviewPrompt}
+	labels := reviewMenuLabels
 	for k, row := range rows[1:] {
 		m := askUserQuestionOptionRe.FindStringSubmatch(strings.TrimSpace(lines[row]))
 		if m == nil || m[2] != fmt.Sprint(k+1) || strings.TrimSpace(m[3]) != labels[k] {
@@ -382,8 +534,9 @@ const QuestionDismissAction = "dismiss"
 // nothing: they open a free-text field or a chat in the terminal, so
 // Respond does not pick them and Pending does not offer them.
 var questionMetaChoices = map[string]bool{
-	"Type something.": true,
-	"Chat about this": true,
+	"Type something.":     true,
+	"Chat about this":     true,
+	"Type something else": true,
 }
 
 // answerChoices are the labels of the options Respond may pick, in pane

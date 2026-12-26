@@ -622,6 +622,18 @@ func TestParseApprovalPrompt_ClaudeCodeFixtures(t *testing.T) {
 			},
 		},
 		{
+			// Claude Code 2.1.355 footer: "tab to amend · esc to cancel".
+			fixture: "bash-manual-2.1.355.txt",
+			tool:    "Bash",
+			input:   "date > ran2.txt",
+			wantLabel: []string{
+				"Yes",
+				"Yes, and always allow access to /private/tmp/vp-cap-work from this project",
+				"Yes, and switch to auto mode · auto mode handles these prompts for you",
+				"No",
+			},
+		},
+		{
 			fixture: "edit-80x24.txt",
 			tool:    "Edit",
 			input:   "notes.txt",
