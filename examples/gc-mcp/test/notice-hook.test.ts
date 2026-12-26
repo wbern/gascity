@@ -252,14 +252,28 @@ describe("attention notices: target exclusion and ranking", () => {
     const a = await w.call(), b = await w.call(), c = await w.call(), d = await w.call();
     expect(handleOfNotice(a.att!.structured as any)).toBe(h1);
     expect(a.att!.structured.notices_more).toBe(2);
-    expect(a.att!.text).toMatch(/2 more items are waiting\.$/);
+    expect(a.att!.text).toMatch(/ Also waiting: steve and mara\.$/);
     expect(handleOfNotice(b.att!.structured as any)).toBe(h2);
     expect(b.att!.structured.notices_more).toBe(1);
-    expect(b.att!.text).toMatch(/1 more item is waiting\.$/);
+    expect(b.att!.text).toMatch(/ Also waiting: mara\.$/);
     expect(handleOfNotice(c.att!.structured as any)).toBe(h3);
     expect("notices_more" in c.att!.structured).toBe(false);
     expect(c.att!.text).not.toMatch(/more item/);
     expect(d.att).toBeUndefined();
+  });
+
+  it("on a write tool the tail names agents and the asking/waiting split, and notices_waiting matches the read tool's", async () => {
+    const w = world();
+    const h1 = w.send("s1"), h2 = w.send("s2"); w.send("s3");
+    w.reply("s1", "Done.");
+    w.store.upsert({ id: needsYouId(1), kind: "needs_you", rank: NOTICE_RANK.needs_you, agent: "steve", session: "s2", handle: h2, since: w.now(), ref: "q", summary: "Secret question?", untrusted: true }, w.now() + DAY);
+    w.reply("s3", "Merged.");
+    const read = await w.call(), write = await w.call({ isWrite: true, name: "send_to_session" });
+    expect(read.att!.text).toBe(`Attention: steve has a question ${UNTRUSTED_MARK}: Secret question? Also waiting: luna and mara.`);
+    expect(write.att!.text).toBe("Attention: luna answered. Also waiting: mara.");
+    expect(read.att!.structured.notices_waiting).toMatchObject({ agents: 2, named: 2 });
+    expect(JSON.stringify(write.att!.structured.notices_waiting)).not.toContain("Secret");
+    expect(h1).toBeDefined();
   });
 
   it("needs_you outranks answered, whatever their ages", async () => {
@@ -270,7 +284,7 @@ describe("attention notices: target exclusion and ranking", () => {
     w.store.upsert(need, w.now() + DAY);
     const got = await w.call();
     expect(got.att!.structured.notices).toEqual([expect.objectContaining({ kind: "needs_you", options: ["merge", "wait"] })]);
-    expect(got.att!.text).toBe(`Attention: steve has a question ${UNTRUSTED_MARK}: Merge now or wait? Options: merge, wait. 1 more item is waiting.`);
+    expect(got.att!.text).toBe(`Attention: steve has a question ${UNTRUSTED_MARK}: Merge now or wait? Options: merge, wait. Also waiting: luna.`);
     expect(w.store.get(answeredId(h1))?.announced).toBe(false);
   });
 });
