@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,6 +100,8 @@ func (p *Provider) RespondFenced(ctx context.Context, name string, fence runtime
 //	   3. No
 //
 //	 Esc to cancel · Tab to amend
+//
+// (Claude Code 2.1.355 draws the footer as "tab to amend · esc to cancel".)
 //
 // The layout drifts between releases: the tool line above the dialog blinks
 // between "⏺" and a space (or is prose such as "Running date command…"), the
@@ -209,7 +212,7 @@ func parseApprovalCapture(c paneCapture) *parsedApproval {
 	end := len(lines)
 	for end > 0 {
 		trimmed := strings.TrimSpace(lines[end-1])
-		if trimmed == "" || strings.HasPrefix(trimmed, "Esc to cancel") {
+		if trimmed == "" || approvalFooterRow(trimmed) {
 			end--
 			continue
 		}
@@ -239,6 +242,18 @@ func parseApprovalCapture(c paneCapture) *parsedApproval {
 	approval := &parsedApproval{Question: questionText, Options: options}
 	describeApprovalTool(approval, lines[:question])
 	return approval
+}
+
+// approvalFooterRow reports whether a trimmed pane row is an approval
+// prompt's footer: a hint list that offers "esc to cancel", whatever else and
+// in whatever order and case it carries ("Esc to cancel · Tab to amend" before
+// Claude Code 2.1.355, "tab to amend · esc to cancel" since).
+func approvalFooterRow(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "Esc to cancel") {
+		return true
+	}
+	hints, ok := footerHints(trimmed)
+	return ok && slices.Contains(hints, askUserQuestionHintCancel)
 }
 
 // approvalQuestionMaxRows bounds how many pane rows one question may span.

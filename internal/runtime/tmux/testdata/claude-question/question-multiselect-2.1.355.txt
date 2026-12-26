@@ -1,0 +1,52 @@
+clear; /opt/homebrew/bin/claude --dangerously-skip-permissions --model haiku --settings /tmp/vp-cap-settings.json
+➜ git:(main) vp-cap-work clear; /opt/homebrew/bin/claude --dangerously-skip-permissions --model haiku --settings /tmp/vp-cap-settings.json
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Haiku 5.5 · Claude subscription
+ ▝▝   ▝▝   /private/tmp/vp-cap-work
+
+
+❯ Use the AskUserQuestion tool to ask me one single-select question: "Which color should the button be?" with header "Color" and exactly two options: "Red" (description "Warm and bold") and "Blue"
+  (description "Calm and cool"). Do nothing else.
+
+⏺ Answered Claude's questions:
+  ⎿  · Which color should the button be? → Red
+
+⏺ You chose Red for the button. I didn't do anything else.
+
+✻ Brewed for 1s · done 2:41 PM
+
+❯ Now use AskUserQuestion once with ONE multi-select question (multiSelect true): "Which toppings do you want?" header "Toppings", options "Cheese" (description "Melted"), "Ham" (description
+  "Smoked"). Do nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Toppings
+
+  Which toppings do you want?
+  ❯ 1. [ ] Cheese
+           Melted
+    2. [ ] Ham
+           Smoked
+    3. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel

@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.322
+▝▜██████▀  Haiku 5.5 · Claude API
+ ▝▝   ▝▝   /tmp/vp-cap-work
+
+
+❯ Use the AskUserQuestion tool to ask me one single-select question: "Which color should the button be?" with header "Color" and exactly two options: "Red" (description "Warm and bold") and "Blue"
+  (description "Calm and cool"). Do nothing else.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Color
+
+Which color should the button be?
+
+❯ 1. Red
+     Warm and bold
+  2. Blue
+     Calm and cool
+  3. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

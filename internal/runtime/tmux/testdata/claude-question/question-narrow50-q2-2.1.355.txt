@@ -1,0 +1,32 @@
+clear; /opt/homebrew/bin/claude --dangerously-skip
+➜ git:(main) vp-cap-work clear; /opt/homebrew/bin/
+  (description "Classic") and "Sans" (description
+  "Modern"). Do nothing else.
+
+⏺ Answered Claude's questions:
+  ⎿  · Which size? → Small
+     · Which font? → Sans
+
+⏺ You answered Small for size and Sans for font. I
+  didn't do anything else.
+
+✻ Crunched for 1s · done 2:42 PM
+
+❯ Call AskUserQuestion once with two questions:
+  (1) "Which size?" header "Size", options
+  "Small" and "Large"; (2) "Which layout?" header
+  "Layout", options "Grid" with preview
+  "[][]\n[][]" and "List" with preview
+  "====\n====". Nothing else.
+
+──────────────────────────────────────────────────
+  Ask  Size ✔   Layout   Submit
+
+  Which layout?
+  ❯ 1. Grid
+       [][] / [][] tiles
+    2. List
+       ==== / ==== rows
+    3. Type something else
+
+  enter to select · esc to cancel

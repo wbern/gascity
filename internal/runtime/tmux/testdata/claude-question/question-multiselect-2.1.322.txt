@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.322
+▝▜██████▀  Haiku 5.5 · Claude API
+ ▝▝   ▝▝   /tmp/vp-cap-work
+
+
+❯ Use the AskUserQuestion tool to ask me one single-select question: "Which color should the button be?" with header "Color" and exactly two options: "Red" (description "Warm and bold") and "Blue"
+  (description "Calm and cool"). Do nothing else.
+
+● User answered Claude's questions:
+  ⎿  · Which color should the button be? → Red
+
+● You picked Red for the button color. I didn't do anything else.
+
+✻ Churned for 1s · done 1:44 PM
+
+❯ Now use AskUserQuestion once with ONE multi-select question (multiSelect true): "Which toppings do you want?" header "Toppings", options "Cheese" (description "Melted"), "Ham" (description
+  "Smoked"). Do nothing else.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Toppings  ✔ Submit  →
+
+Which toppings do you want?
+
+❯ 1. [ ] Cheese
+         Melted
+  2. [ ] Ham
+         Smoked
+  3. [ ] Type something
+     Submit
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
