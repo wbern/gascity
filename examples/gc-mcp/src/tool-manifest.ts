@@ -3,7 +3,7 @@
 // internal/api/openapi.json, so a tool cannot be added or an operation renamed without this table following.
 import { redactText } from "./redact.js";
 import { shellQuote, toGoDuration, type ToolResult } from "./text.js";
-import { SPOKEN_MAX } from "./voice.js";
+import { QUIET_FOLLOW_TEXT, SPOKEN_MAX } from "./voice.js";
 import type { ToolDef } from "./tools.js";
 
 export interface ToolManifestEntry {
@@ -124,7 +124,8 @@ export function withCliEquivalent(tools: ToolDef[]): ToolDef[] {
         const cli = renderCli(e.cli, e.args ? e.args(a ?? {}) : (a ?? {}));
         const shown = typeof r.structured.cli_equivalent === "string" ? r.structured.cli_equivalent : cli;   // a tool that already states its own (spawn_session, read_session) keeps it
         const clause = ` Same as: ${shown}`;
-        const fits = r.text !== "" && !r.text.includes(shown) && (!e.spoken || r.text.length + clause.length <= SPOKEN_MAX);
+        // the quiet-follow directive is for the model to obey, not to speak: nothing is appended to it
+        const fits = r.text !== "" && r.text !== QUIET_FOLLOW_TEXT && !r.text.includes(shown) && (!e.spoken || r.text.length + clause.length <= SPOKEN_MAX);
         return { text: fits ? r.text + clause : r.text, structured: { ...r.structured, cli_equivalent: shown } };
       },
     };

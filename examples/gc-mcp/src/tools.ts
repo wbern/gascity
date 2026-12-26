@@ -75,6 +75,8 @@ export interface Deps {
   attentionNotices?: boolean;   // GC_MCP_ATTENTION_NOTICES
   noticeStore?: NoticeStore;    // notice-state.json; set by createApp only when the flag is on, so flag off never reads or writes the file
   noticeRefresher?: NoticeRefresher;   // the process-wide, single-flight refresh behind the notices; set with noticeStore
+  voiceHoldS?: number;          // GC_MCP_VOICE_HOLD_S (21..120, legacy era only): wait_for_reply may be held this long in one call, and a wait that carries on asks for it
+  voiceQuietFollow?: boolean;   // GC_MCP_VOICE_QUIET_FOLLOW (legacy era only): a keep_following result says to wait again without speaking, instead of carrying no text
   noticesMidWait?: boolean;     // GC_MCP_NOTICES_MID_WAIT (needs the main flag): a notice may ride a keep_following result and the wait goes on
   sharedTurns?: SharedTurnCache;   // the notice refresher's process-wide cache of successful turn reads (passed only by that refresher, never by anything-back)
   scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
@@ -276,7 +278,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const ws = waited.structured as Record<string, unknown>;
         // The look was capped to confirm the send quickly; the chain it hands on waits as long as was asked for.
         const next = ws.continue_wait as { arguments?: Record<string, unknown> } | undefined;
-        if (next?.arguments && wait > SEND_WAIT_MAX_S) next.arguments.max_seconds = wait;
+        if (next?.arguments && wait > SEND_WAIT_MAX_S) next.arguments.max_seconds = d.voiceHoldS ?? wait;
         const answered = ws.reply_available === true || ws.turn_complete === true;
         const problem = ws.reason !== "wait_deadline" && (ws.error === true || ws.wait_stopped === true || ws.found === false || ws.reason !== undefined);
         return { text: answered || problem ? waited.text : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };

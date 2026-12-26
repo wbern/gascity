@@ -16,7 +16,9 @@ export function toContent(r: { text: string; structured: Record<string, unknown>
 }
 
 /** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
-export function createMcpServer(deps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
+export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
+  // The voice hold and quiet wording are for the legacy era: a Tasks request carries a long wait itself and keeps its tools and results exactly as they were.
+  const deps: Deps = tasks ? { ...allDeps, voiceHoldS: undefined, voiceQuietFollow: undefined } : allDeps;
   const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor(deps.noticeStore?.enabled === true), ...(tasks ? { extensions: [tasks.extension] } : {}) });
   for (const t of buildTools(deps, who)) {
     server.registerTool(

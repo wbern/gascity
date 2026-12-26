@@ -30,6 +30,18 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/GC_MCP_STEPUP_TOTP must be 0 or 1/);
   });
+  it("voice hold and quiet follow: off when unset, stated in the log, and a value out of range or a typo refuses to start naming the variable", () => {
+    expect(startMain({}).err).toContain("gc-mcp: voice hold off, quiet follow off");
+    expect(startMain({ GC_MCP_VOICE_HOLD_S: "90", GC_MCP_VOICE_QUIET_FOLLOW: "1" }).err).toContain("gc-mcp: voice hold 90 s, quiet follow ON");
+    for (const v of ["0", "20", "121", "abc", "60.5"]) {
+      const r = startMain({ GC_MCP_VOICE_HOLD_S: v });
+      expect(r.code, v).toBe(2);
+      expect(r.err).toContain("GC_MCP_VOICE_HOLD_S must be a whole number from 21 to 120");
+    }
+    const q = startMain({ GC_MCP_VOICE_QUIET_FOLLOW: "yes" });
+    expect(q.code).toBe(2);
+    expect(q.err).toContain("GC_MCP_VOICE_QUIET_FOLLOW must be 0 or 1");
+  });
   it("gcw-xbixf switches: on when unset, 0 turns each off, and anything else refuses to start before the network", () => {
     expect(startMain({}).err).toContain("gc-mcp: chat reads ON, wait default 10 s, reply_words ON");
     expect(startMain({ GC_MCP_CHAT_READS: "0", GC_MCP_WAIT_DEFAULT_10S: "0", GC_MCP_REPLY_WORDS: "0" }).err).toContain("gc-mcp: chat reads off, wait default 15 s, reply_words off");
