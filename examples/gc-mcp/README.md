@@ -132,6 +132,9 @@ Voice dialogue: a send with `reply_words` gets its final reply whole from `wait_
 `turn_complete`, blockers), with the send's own result under `send`; a refused send is returned as it is. `send_to_session` takes `voice: true`: one standard
 line asking for a short spoken answer (no lists, paths, code or markdown) and `reply_words` 60 unless given. Each is ON unless switched off with `0`, which
 restores the tool exactly: `GC_MCP_VOICE_REPLY_BUDGET`, `GC_MCP_SEND_WAIT`, `GC_MCP_VOICE_LINE`.
+Quiet long waits for a client without Tasks, both off by default: `GC_MCP_VOICE_HOLD_S` (21 to 120) lets one `wait_for_reply` be held that many seconds, and
+the `continue_wait` that follows asks for the same; `GC_MCP_VOICE_QUIET_FOLLOW=1` gives an empty wait window a directive to wait again without speaking.
+A Tasks-era request is never changed by either.
 Anything back? `wait_for_reply` and `latest_reply` with no `session` and no `handle` answer over every open send handle in the caller's scope: per agent a
 new final reply (turn ended) with a short untrusted preview and `reply_id`, still working, waiting for input, reporting an error, or nothing new, plus one
 spoken summary ("helper answered; builder is still working"). Only session records are polled; a transcript is read only for an agent whose turn is

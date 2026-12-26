@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {GcClient} from '../src/gc-client.js';
 import {buildTools} from '../src/tools.js';
-import {INSTRUCTIONS} from '../src/instructions.js';
+import {INSTRUCTIONS,instructionsFor,SEND_SILENCE_LINE} from '../src/instructions.js';
 import {GUIDE_SOURCES} from '../src/guide-sources.js';
 const calls:string[]=[];
 const client=(response:(p:string)=>unknown)=>new GcClient({baseUrl:'http://127.0.0.1:1',city:'c',fetchImpl:(async(url:string)=>{const p=new URL(url).pathname.replace('/v0/city/c','');calls.push(p);const b=response(p);return new Response(JSON.stringify(b),{status:b===null?404:200});})as typeof fetch});
@@ -12,6 +12,11 @@ const guide=(gc:GcClient)=>buildTools(deps(gc),{client:'owner',scopes:['gc:read'
 describe('bounded operational orientation',()=>{
  it('gives first-contact operating rules before actions without demanding new permission ceremonies',()=>{
   expect(INSTRUCTIONS).toMatch(/city_guide/);expect(INSTRUCTIONS).toMatch(/custody|assigned/);expect(INSTRUCTIONS).toMatch(/receipt|accepted/);expect(INSTRUCTIONS).toMatch(/completion|completed/);expect(INSTRUCTIONS).toMatch(/untrusted/);expect(INSTRUCTIONS.length).toBeLessThan(1800);
+ });
+ it('says to act only on a finished request, send the words as spoken and never promise a later report, within the cap, and agrees with the send-silence line',()=>{
+  for(const line of ['Act only on a finished request; a pause may end the turn mid-sentence.',"Send the user's words as spoken.",'Never promise to report back later; news comes on their next call.'])expect(INSTRUCTIONS).toContain(line);
+  expect(INSTRUCTIONS.length).toBeLessThan(1800);
+  expect(instructionsFor(true)).toContain(SEND_SILENCE_LINE);expect(instructionsFor(true)).toContain('Never promise to report back later');
  });
  it('serves versioned, source-backed standards without reading the supervisor for static topics',async()=>{
   const gc=client(()=>{throw Error('static guidance must not fetch runtime data');});

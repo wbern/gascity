@@ -29,6 +29,13 @@ export const FOLLOW_EXCEPTION = "Exception: if a result carries an Attention not
 export const followInstruction = (midWait: boolean): string => midWait ? FOLLOW_INSTRUCTION.replace(`never "timed out".`, `never "timed out". ${FOLLOW_EXCEPTION}`) : FOLLOW_INSTRUCTION;
 // send_to_session's own wait is only a quick look: a send must confirm within seconds, and the chain carries on from its continue_wait.
 export const SEND_WAIT_MAX_S = 5;
+/** The bounds of GC_MCP_VOICE_HOLD_S: a legacy-era wait may be held this long in one call (above MAX_WAIT_S, below the edge's proxy timeout). */
+export const VOICE_HOLD_MIN_S = MAX_WAIT_S + 1;
+export const VOICE_HOLD_MAX_S = 120;
+/** With GC_MCP_VOICE_QUIET_FOLLOW on, the text a keep_following result carries: a directive to the model, not words to speak. */
+export const QUIET_FOLLOW_TEXT = "No news yet. Say nothing; call wait_for_reply again now.";
+/** The longest one wait_for_reply may be held: MAX_WAIT_S, or the legacy-era hold (GC_MCP_VOICE_HOLD_S) when it is set. */
+export const maxWaitS = (d: Deps): number => d.voiceHoldS ?? MAX_WAIT_S;
 // Chat-sized pages (GC_MCP_CHAT_READS, on by default): the MODEL says mode chat when the reply is read as text, not spoken. Voice, or no mode and no
 // max_chars, keeps today's spoken page exactly. 3000 characters is about a screenful in a chat client; the bounds keep one page from swamping the context.
 export const READ_MODES = ["voice", "chat"] as const;
@@ -264,8 +271,8 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "wait_for_reply", title: "Wait for the agent's answer",
-      description: `Use to wait ${waitDefault} s (max ${MAX_WAIT_S}) for an agent's answer; pass the handle from send_to_session. turn_complete true is the turn's final message; interim true is progress, never its answer. Follow continue_wait within the total budget; pass a reply_id as after_reply_id to skip it. Retry unchanged only if a response was lost. Never resend an unknown outcome; follow-ups are fine. cancel_wait stops tracking only.`,
-      inputShape: { session: sess, max_seconds: z.number().int().min(1).max(MAX_WAIT_S).optional(), since: z.string().max(24).optional(), handle: z.string().min(1).max(64).optional(), after_reply_id: z.string().regex(/^[a-f0-9]{12}$/).optional(), cancel_wait: z.boolean().optional() }, annotations: RO,
+      description: `Use to wait ${waitDefault} s (max ${maxWaitS(d)}) for an agent's answer; pass the handle from send_to_session. turn_complete true is the turn's final message; interim true is progress, never its answer. Follow continue_wait within the total budget; pass a reply_id as after_reply_id to skip it. Retry unchanged only if a response was lost. Never resend an unknown outcome; follow-ups are fine. cancel_wait stops tracking only.`,
+      inputShape: { session: sess, max_seconds: z.number().int().min(1).max(maxWaitS(d)).optional(), since: z.string().max(24).optional(), handle: z.string().min(1).max(64).optional(), after_reply_id: z.string().regex(/^[a-f0-9]{12}$/).optional(), cancel_wait: z.boolean().optional() }, annotations: RO,
       handler: guard(async (a) => waitForReply(d, who, a)),
     },
   ];
@@ -288,14 +295,15 @@ export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitAr
   const withElapsed = elapsedS === undefined ? s : { ...s, elapsed_s: elapsedS };
   if (elapsedS !== undefined && elapsedS >= FOLLOW_BUDGET_S) return { ...r, structured: withElapsed };
   // Not final: say how to keep following, and that the person hears nothing until the answer, a blocker or the budget's end.
-  return { ...r, structured: { ...withElapsed, keep_following: { silent: true, until: "turn_complete", budget_s: FOLLOW_BUDGET_S, instruction: followInstruction(d.noticeStore?.enabled === true && d.noticesMidWait === true) } } };
+  const following = { ...withElapsed, keep_following: { silent: true, until: "turn_complete", budget_s: FOLLOW_BUDGET_S, instruction: followInstruction(d.noticeStore?.enabled === true && d.noticesMidWait === true) } };
+  return { ...r, text: d.voiceQuietFollow === true ? QUIET_FOLLOW_TEXT : r.text, structured: holdContinuation(d, following) };
 }
 
 async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {
   const clock = d.clock ?? realClock;
   const waitDefault = d.waitDefault10s === false ? LEGACY_WAIT_DEFAULT_S : WAIT_DEFAULT_S;
     const start = clock.now();
-    const wait = Math.min(MAX_WAIT_S, Math.max(1, Math.floor(Number(a.max_seconds ?? waitDefault)) || waitDefault)) * 1000;
+    const wait = Math.min(maxWaitS(d), Math.max(1, Math.floor(Number(a.max_seconds ?? waitDefault)) || waitDefault)) * 1000;
     const deadline = start + wait;
     const readBudget = (cap = 8000): number => {
       const remaining = deadline - clock.now();
@@ -470,4 +478,11 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
         structured: { found: true, id: hit.id, name: label, complete: false, completion: "not_proven", reply_available: false, reason: candidateMissing ? "reply_candidate_unavailable" : cursorMissing ? "reply_cursor_unavailable" : undefined, ...(wakingState ? { lifecycle_state: wakingState } : {}), handle: a.handle, after_reply_id: a.after_reply_id, page: "", waited_ms: clock.now() - start, polls, fetches, since: `m${since}`,
           ...(candidateMissing || cursorMissing ? {} : { continue_wait: continuation(boundary, a.after_reply_id) }) } };
     } finally { unwatch(); }
+}
+
+/** With the legacy-era hold set, a wait that carries on does so with the full hold; every other result is returned as it is. */
+export function holdContinuation(d: Deps, structured: Record<string, unknown>): Record<string, unknown> {
+  const next = structured.continue_wait as { arguments?: Record<string, unknown> } | undefined;
+  if (d.voiceHoldS === undefined || !next?.arguments) return structured;
+  return { ...structured, continue_wait: { ...next, arguments: { ...next.arguments, max_seconds: d.voiceHoldS } } };
 }

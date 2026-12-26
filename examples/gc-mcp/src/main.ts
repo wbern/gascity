@@ -13,6 +13,7 @@ import { resolveNetwork, resolveMcpPath, resolveIssuerPath, resolvePort } from "
 import { stepUpFromEnv, LOCK_FILE } from "./stepup.js";
 import { shellFromEnv } from "./shell.js";
 import { externalFromEnv } from "./external.js";
+import { VOICE_HOLD_MAX_S, VOICE_HOLD_MIN_S } from "./voice.js";
 
 let port: number;
 try { port = resolvePort(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -65,6 +66,13 @@ function flag(name: string, dflt: boolean): boolean {
   if (v === undefined || v === "") return dflt;
   if (v === "0" || v === "1") return v === "1";
   throw new Error(`${name} must be 0 or 1, got ${JSON.stringify(v).slice(0, 20)}`);
+}
+/** The legacy-era voice hold in whole seconds (VOICE_HOLD_MIN_S..VOICE_HOLD_MAX_S); unset = off. Anything else refuses to start. */
+function holdSeconds(name: string): number | undefined {
+  const v = process.env[name];
+  if (v === undefined || v === "") return undefined;
+  if (!/^\d{1,3}$/.test(v) || Number(v) < VOICE_HOLD_MIN_S || Number(v) > VOICE_HOLD_MAX_S) throw new Error(`${name} must be a whole number from ${VOICE_HOLD_MIN_S} to ${VOICE_HOLD_MAX_S}, got ${JSON.stringify(v).slice(0, 20)}`);
+  return Number(v);
 }
 /** A positive whole number of writes a minute (1..1000); unset = the built-in default. */
 function count(name: string): number | undefined {
@@ -173,6 +181,13 @@ let voiceReplyBudget: boolean, sendWait: boolean, voiceLine: boolean;
 try { voiceReplyBudget = flag("GC_MCP_VOICE_REPLY_BUDGET", true); sendWait = flag("GC_MCP_SEND_WAIT", true); voiceLine = flag("GC_MCP_VOICE_LINE", true); }
 catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: voice reply budget ${voiceReplyBudget ? "ON" : "off"}, send wait ${sendWait ? "ON" : "off"}, voice line ${voiceLine ? "ON" : "off"}`);
+// A legacy-era client (no Tasks) chains short waits itself, and each return is a chance for the app to speak a filler. GC_MCP_VOICE_HOLD_S (unset = off) lets one
+// wait_for_reply be held that many seconds instead of 20; GC_MCP_VOICE_QUIET_FOLLOW=1 (default 0) gives a result that keeps following a directive to wait again silently.
+// Both leave a Tasks-era request exactly as it was.
+let voiceHoldS: number | undefined, voiceQuietFollow: boolean;
+try { voiceHoldS = holdSeconds("GC_MCP_VOICE_HOLD_S"); voiceQuietFollow = flag("GC_MCP_VOICE_QUIET_FOLLOW", false); }
+catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: voice hold ${voiceHoldS === undefined ? "off" : `${voiceHoldS} s`}, quiet follow ${voiceQuietFollow ? "ON" : "off"}`);
 // gcw-62llz, ON unless set to 0 (0 = tools/list exactly as before): list_skills, read_skill and agent_info.
 let catalog: boolean;
 try { catalog = flag("GC_MCP_CATALOG", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -205,6 +220,8 @@ const { app } = createApp({
     voiceReplyBudget,
     sendWait,
     voiceLine,
+    voiceHoldS,
+    voiceQuietFollow,
     catalog,
   },
   publicUrl: new URL(publicUrlRaw),
