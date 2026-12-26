@@ -5,6 +5,7 @@ import { assessHandle, MAX_AGENTS, ownerScope, PREVIEW_CHARS, type Cursor, type 
 import { NOTICE_RANK, answeredId, type NoticeItem, type NoticeStore, type StoredNotice } from "./notice-state.js";
 import { refreshNeedsYou } from "./notice-pending.js";
 import { HANDLE_TTL_MS } from "./notice-seen.js";
+import { speakable, waitingEntries, waitingTail, waitingView, type Tail, type WaitingView } from "./notice-waiting.js";
 import { redactText } from "./redact.js";
 import type { OpenHandle } from "./reply-state.js";
 import { clean, clip, speakName, type ToolResult } from "./text.js";
@@ -104,11 +105,12 @@ const withStop = (s: string): string => (SENTENCE_END.test(s) ? s : `${s}.`);
 /** Agent text, as it may be spoken: cleaned, redacted and capped at one preview. */
 const agentText = (s: string): string => clip(clean(s), PREVIEW_CHARS);
 
-/** The sentence(s) after "Attention: ". `trim` (a result that keeps following) leaves out the offer to read and the options: the wait goes on. */
-export function body(i: StoredNotice, o: { write: boolean; trim: boolean }): string {
+/** The sentence(s) after "Attention: ". `trim` (a result that keeps following) leaves out the offer to read and the options: the wait goes on.
+ *  `previewMax` shortens a clipped answer's spoken preview to make room for the names of who else is waiting (default PREVIEW_CHARS). */
+export function body(i: StoredNotice, o: { write: boolean; trim: boolean; previewMax?: number }): string {
   const who = clean(i.agent);
   if (o.write) return `${who} ${i.kind === "needs_you" ? "has a question" : "answered"}.`;
-  const text = agentText(i.summary);
+  const text = clip(clean(i.summary), o.previewMax ?? PREVIEW_CHARS);
   if (i.kind === "needs_you") {
     const options = o.trim || !i.options?.length ? "" : ` Options: ${i.options.map(agentText).join(", ")}.`;
     return `${who} has a question ${UNTRUSTED_MARK}: ${options ? withStop(text) : text}${options}`;
@@ -161,13 +163,17 @@ export async function attachNotice(d: Deps, who: WriteCtx | undefined, tool: Pic
     const target = targetOf(d, scope, args, r);
     const pick = waiting.find((i) => i.session !== target);
     if (!pick || !store.announce(pick.id)) return undefined;
-    const more = waiting.length - 1;
+    const others = speakable(d, waiting.filter((i) => i.id !== pick.id));
+    const more = others.length;
     const write = tool.isWrite === true;
     const trim = d.noticesMidWait === true && r.structured.keep_following !== undefined;
-    const rest = more ? ` ${more} more ${more === 1 ? "item is" : "items are"} waiting.` : "";
+    // A trimmed mid-wait result keeps the count: the wait goes on, so it is no place to start a list of names.
+    const entries = waitingEntries(pick, others);
+    const tail: Tail = trim ? { text: more ? `${more} more ${more === 1 ? "item is" : "items are"} waiting.` : "", named: 0 } : waitingTail(entries);
+    const waitingFor: WaitingView | undefined = !trim && more ? waitingView(entries, tail.named) : undefined;
     return {
-      text: redactText(`Attention: ${body(pick, { write, trim })}${rest}`),
-      structured: { ...r.structured, notices: [view(pick, write)], ...(more ? { notices_more: more } : {}) },
+      text: redactText(`Attention: ${body(pick, { write, trim })}${tail.text ? ` ${tail.text}` : ""}`),
+      structured: { ...r.structured, notices: [view(pick, write)], ...(more ? { notices_more: more } : {}), ...(waitingFor ? { notices_waiting: waitingFor } : {}) },
     };
   } catch (e) {
     console.error(`gc-mcp: attaching an attention notice failed: ${(e as Error).message}`);

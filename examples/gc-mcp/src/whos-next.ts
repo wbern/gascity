@@ -1,10 +1,16 @@
 // Attention notices: whos_next, the pull side. The person asks "who's next?" and gets the ONE best unseen item, announced or not, starting with the item itself:
-// no list and no preamble (decision D11). The count of the others comes last. Reading an item out marks it announced and seen, so it never rides a later notice.
+// no list and no preamble (decision D11). Who else is waiting comes last, by name (notice-waiting.ts). Reading an item out marks it announced and seen, so it never rides a later notice.
 import { body, callerScope, view } from "./notices.js";
+import { speakable, waitingEntries, waitingTail, waitingView, MAX_NAMED, type Tail } from "./notice-waiting.js";
+import { PREVIEW_CHARS } from "./anything-back.js";
 import { redactText } from "./redact.js";
-import { guard, type ToolResult } from "./text.js";
+import { clean, clip, guard, type ToolResult } from "./text.js";
+import { SPOKEN_MAX } from "./target.js";
 import type { Deps, ToolDef } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
+
+/** A clipped answer's spoken preview is never shortened below this to make room for names. */
+const MIN_PREVIEW_CHARS = 100;
 
 export const EMPTY_QUEUE_TEXT = "Nothing is waiting.";
 const UNAVAILABLE_TEXT = "I cannot tell what is waiting: the notice state is unavailable.";
@@ -15,7 +21,7 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
   if (!store || !refresher || !markers) return [];
   return [{
     name: "whos_next", title: "Who is next: the next agent waiting for the person",
-    description: "Use when the person asks who's next, what's next, which is the next agent, or just next. Gives the ONE next item waiting for them, the oldest question or answer first, and says how many more are waiting; call it again for the one after. Takes no arguments.",
+    description: "Use when the person asks who's next, what's next, which is the next agent, or just next. Gives the ONE next item waiting for them, the oldest question or answer first, and names who else is waiting; call it again for the one after. Takes no arguments.",
     inputShape: {},
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },   // like latest_reply: it marks the item seen in this server's own state only
     handler: guard(async (): Promise<ToolResult> => {
@@ -28,11 +34,34 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
         ? { text: EMPTY_QUEUE_TEXT, structured: { notices: [] } }
         : { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
       if (!store.markSeen(pick.id)) return { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
-      const more = waiting.length - 1;
+      const others = speakable(d, waiting.slice(1));
+      const more = others.length;
+      const entries = waitingEntries(pick, others);
+      const { text, tail } = whosNextFit(pick, entries);
       return {
-        text: redactText(`${body(pick, { write: false, trim: false })}${more ? ` ${more} more waiting.` : ""}`),
-        structured: { notices: [view(pick, false)], ...(more ? { notices_more: more } : {}) },
+        text: redactText(text),
+        structured: { notices: [view(pick, false)], ...(more ? { notices_more: more, notices_waiting: waitingView(entries, tail.named) } : {}) },
       };
     }),
   }];
+}
+
+/** The item with the tail after it, at most SPOKEN_MAX characters when it can be: three names, then two, then one; then a clipped answer gives up preview. A question is never shortened. */
+export function whosNextFit(pick: Parameters<typeof body>[0], entries: Parameters<typeof waitingTail>[0]): { text: string; tail: Tail } {
+  const join = (previewMax: number, count: number) => {
+    const tail = waitingTail(entries, count);
+    return { text: `${body(pick, { write: false, trim: false, previewMax })}${tail.text ? ` ${tail.text}` : ""}`, tail };
+  };
+  for (let count = Math.min(MAX_NAMED, entries.length); count >= 1; count--) {
+    const out = join(PREVIEW_CHARS, count);
+    if (out.text.length <= SPOKEN_MAX) return out;
+  }
+  const clipped = clip(clean(pick.summary), PREVIEW_CHARS).endsWith("…");
+  const lastTry = join(PREVIEW_CHARS, 1);
+  if (!entries.length || pick.kind === "needs_you" || !clipped) return entries.length ? lastTry : join(PREVIEW_CHARS, 0);
+  for (let preview = PREVIEW_CHARS - 1; preview >= MIN_PREVIEW_CHARS; preview--) {
+    const out = join(preview, 1);
+    if (out.text.length <= SPOKEN_MAX) return out;
+  }
+  return join(MIN_PREVIEW_CHARS, 1);
 }
