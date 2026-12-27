@@ -18,7 +18,7 @@ const MS_PER_MINUTE = 60_000;
 
 /** The decisive event of one session. */
 interface Decider { seq: number; pending: boolean; at: number; requestId: string; kind: string; prompt: string; options: string[]; name: string }
-interface WireEvent { seq?: unknown; ts?: unknown; payload?: Record<string, unknown> | null }
+export interface WireEvent { seq?: unknown; ts?: unknown; actor?: unknown; payload?: Record<string, unknown> | null }
 
 /** Go duration for "since": whole minutes back to the oldest open send, plus one, never more than a day. */
 export function sinceFor(now: number, oldestSendAt: number): string {
@@ -26,15 +26,16 @@ export function sinceFor(now: number, oldestSendAt: number): string {
   return `${Math.min(MAX_SINCE_MINUTES, minutes)}m`;
 }
 
-/** One event type, newest first: the first page and at most EXTRA_PAGES more. A failed read rejects. */
-async function readEvents(gc: GcClient, type: string, since: string): Promise<WireEvent[]> {
+/** One event type, newest first: the first page and at most EXTRA_PAGES more. `actor` asks core for one actor's events; `knownSeq` stops paging once a page reaches an event at or below it. A failed read rejects. */
+export async function readEvents(gc: GcClient, type: string, since: string, o: { actor?: string; knownSeq?: number } = {}): Promise<WireEvent[]> {
   const out: WireEvent[] = [];
   let cursor: string | undefined;
   for (let page = 0; page <= EXTRA_PAGES; page++) {
-    const r = await gc.get<{ items?: WireEvent[]; next_cursor?: string }>("/events", { type, since, limit: EVENTS_PER_PAGE, cursor }, EVENTS_READ_MS);
-    out.push(...(r?.items ?? []));
+    const r = await gc.get<{ items?: WireEvent[]; next_cursor?: string }>("/events", { type, since, limit: EVENTS_PER_PAGE, cursor, ...(o.actor === undefined ? {} : { actor: o.actor }) }, EVENTS_READ_MS);
+    const items = r?.items ?? [];
+    out.push(...items);
     cursor = r?.next_cursor || undefined;
-    if (!cursor) break;
+    if (!cursor || (o.knownSeq !== undefined && items.some((e) => typeof e.seq === "number" && e.seq <= o.knownSeq!))) break;
   }
   return out;
 }

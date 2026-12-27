@@ -50,6 +50,15 @@ describe("attention notices slice 0: no visible change", () => {
     expect(JSON.stringify(others)).toBe(JSON.stringify(off.out));
   });
 
+  it("ambient notices on with no agent listed: tools/list and every result are byte-identical to attention notices alone, so nothing is built", async () => {
+    const dir = tmp();
+    const base = await everyTool(await bootAll({ attentionNotices: true }, { noticeStateFile: path.join(dir, "notice-state.json") }));
+    s!.close();
+    const on = await everyTool(await bootAll({ attentionNotices: true, ambientNotices: true, ambientAgents: [] }, { noticeStateFile: path.join(tmp(), "notice-state.json") }));
+    expect(JSON.stringify(on.list)).toBe(JSON.stringify(base.list));
+    expect(JSON.stringify(on.out)).toBe(JSON.stringify(base.out));
+  });
+
   it("flag off: notice-state.json is neither read nor written (an unreadable one does not even matter)", async () => {
     const dir = tmp(), file = path.join(dir, "notice-state.json");
     fs.writeFileSync(file, "garbage that would disable notices if it were read", { mode: 0o600 });

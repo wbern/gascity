@@ -6,6 +6,7 @@ import { resolveGuideProfile } from "./role-contracts.js";
 import { GcClient } from "./gc-client.js";
 import { createApp, listen } from "./app.js";
 import { validateChatgptRedirects, type ChatgptClientSpec } from "./oauth.js";
+import { parseAmbientAgents } from "./notice-ambient.js";
 import { DEFAULT_WRITE_DENY, validatePatterns, type WriteConfig } from "./writes.js";
 import { validateExtraRedirects } from "./dcr.js";
 import { resolveCity } from "./city.js";
@@ -171,6 +172,16 @@ let noticesMidWait: boolean;
 try { noticesMidWait = flag("GC_MCP_NOTICES_MID_WAIT", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 if (noticesMidWait && !(attentionNotices && anythingBack)) console.error("gc-mcp: GC_MCP_NOTICES_MID_WAIT=1 has no effect while attention notices are off");
 console.error(`gc-mcp: notices mid-wait ${noticesMidWait && attentionNotices && anythingBack ? "ON" : "off"}`);
+// Ambient notices, OFF unless set to 1 (needs GC_MCP_ATTENTION_NOTICES): one short "Also: <agent> ..." line about a listed agent the person has not messaged, at most one per 3 minutes.
+// GC_MCP_AMBIENT_AGENTS lists the exact qualified names (at most 8); with none listed nothing is announced.
+let ambientNotices: boolean, ambientAgents: string[];
+try { ambientNotices = flag("GC_MCP_AMBIENT_NOTICES", false); ambientAgents = ambientNotices ? parseAmbientAgents(process.env.GC_MCP_AMBIENT_AGENTS, validatePatterns) : []; }
+catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+const ambientActive = ambientNotices && attentionNotices && anythingBack;
+if (ambientNotices && !(attentionNotices && anythingBack)) console.error("gc-mcp: GC_MCP_AMBIENT_NOTICES=1 has no effect while attention notices are off");
+else if (ambientNotices && !ambientAgents.length) console.error("gc-mcp: ambient notices on, no agents listed: nothing is announced");
+console.error(`gc-mcp: ambient notices ${ambientActive ? "ON" : "off"}`);
+console.error(`gc-mcp: ambient agents: ${ambientAgents.length ? ambientAgents.join(", ") : "none"}`);
 // gcw-5vp0x, ON unless set to 0 (0 = mail_send and mail_reply exactly as before): mail_send takes notify and dedup, mail_reply takes notify.
 let mailNotify: boolean;
 try { mailNotify = flag("GC_MCP_MAIL_NOTIFY", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -216,6 +227,8 @@ const { app } = createApp({
     anythingBack,
     attentionNotices,
     noticesMidWait,
+    ambientNotices,
+    ambientAgents,
     mailNotify,
     voiceReplyBudget,
     sendWait,

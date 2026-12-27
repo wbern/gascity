@@ -30,6 +30,12 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
       const owns = (handle: string) => scope.some((c) => markers.resolve(c, handle) !== undefined);
       const waiting = store.enabled ? store.unseen().filter((i) => owns(i.handle)) : [];
       const pick = waiting[0];
+      if (!pick && store.enabled && d.ambient?.eligible(who?.principal ?? who?.client)) {
+        d.ambient.touch();
+        await d.ambient.refresh(d);   // like the refresh above: the person asked for this answer
+        const news = d.ambient.next(d, scope);
+        if (news) return { text: redactText(news.text), structured: { notices: [news.view], ...(news.more ? { notices_more: news.more } : {}) } };
+      }
       if (!pick) return store.enabled
         ? { text: EMPTY_QUEUE_TEXT, structured: { notices: [] } }
         : { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
