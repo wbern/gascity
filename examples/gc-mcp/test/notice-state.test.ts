@@ -14,6 +14,8 @@ const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "notice-state-
 const item = (o: Partial<NoticeItem> & Pick<NoticeItem, "handle">): NoticeItem => ({
   id: answeredId(o.handle), kind: "answered", rank: NOTICE_RANK.answered, agent: "Luna", session: "s1", since: T0, ref: "aaaaaaaaaaaa", summary: "the build is green", words: 4, untrusted: true, ...o });
 const DAY = 86_400_000;
+// The largest-payload eviction test writes ~1000 maximum-size items; CI runners need more than vitest's 5 s default.
+const LARGEST_PAYLOAD_TEST_TIMEOUT_MS = 30_000;
 
 describe("item contract", () => {
   it("ids are stable per handle (answered) and per event (needs_you)", () => {
@@ -182,7 +184,7 @@ describe("NoticeStore", () => {
     expect(reloaded.get(answeredId(handleN(999)))).toBeDefined();   // the newest survives
     expect(reloaded.get(answeredId(handleN(0)))).toBeUndefined();  // the oldest went first
     expect(reloaded.size).toBeLessThan(1000);
-  });
+  }, LARGEST_PAYLOAD_TEST_TIMEOUT_MS);
 
   it("refuses an item whose text is over the schema's caps instead of storing it", () => {
     const s = new NoticeStore({ file: tmp(), now: () => T0 });
