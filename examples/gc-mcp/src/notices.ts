@@ -151,10 +151,14 @@ export const callerScope = (d: Deps, who: WriteCtx | undefined): string[] => (d.
 /** The notice for this result, or nothing. Never throws and never delays a call by more than NOTICE_BUDGET_MS: any problem means no notice and an unchanged answer. */
 export async function attachNotice(d: Deps, who: WriteCtx | undefined, tool: Pick<ToolDef, "name" | "isWrite">, args: unknown, r: ToolResult): Promise<Attached | undefined> {
   const store = d.noticeStore, refresher = d.noticeRefresher;
-  if (!store?.enabled || !refresher || !d.markers || excluded(d, tool, r)) return undefined;
+  if (!store?.enabled || !refresher || !d.markers) return undefined;
   try {
+    const ambient = d.ambient?.eligible(who?.principal ?? who?.client) ? d.ambient : undefined;
+    ambient?.touch();   // every result is part of the call, whether or not it may carry a notice
+    if (excluded(d, tool, r)) return undefined;
     const scope = callerScope(d, who);
     if (!scope.length) return undefined;
+    ambient?.kick(d);   // not awaited: the call never waits for it, and a line may come one call late
     await Promise.race([refresher.refresh(d, who, scope), (d.clock ?? realClock).sleep(NOTICE_BUDGET_MS)]);
     // One synchronous block, so overlapping calls in this process announce an item once: pick, mark, save.
     const newest = new Map<string, string>();
@@ -162,7 +166,11 @@ export async function attachNotice(d: Deps, who: WriteCtx | undefined, tool: Pic
     const waiting = store.unannounced().filter((i) => newest.get(i.session) === i.handle);   // this scope's, under each agent's newest send
     const target = targetOf(d, scope, args, r);
     const pick = waiting.find((i) => i.session !== target);
-    if (!pick || !store.announce(pick.id)) return undefined;
+    if (!pick) {
+      const line = ambient?.pick(d, scope, target, tool.isWrite === true);
+      return line ? { text: redactText(`Attention: ${line.text}`), structured: { ...r.structured, ...line.structured } } : undefined;
+    }
+    if (!store.announce(pick.id)) return undefined;
     const others = speakable(d, waiting.filter((i) => i.id !== pick.id));
     const more = others.length;
     const write = tool.isWrite === true;

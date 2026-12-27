@@ -25,6 +25,7 @@ import type { Deps } from "./tools.js";
 import { ownerScope, SharedTurnCache } from "./anything-back.js";
 import { NoticeStore } from "./notice-state.js";
 import { NoticeRefresher } from "./notices.js";
+import { AmbientNotices, deniedAgents } from "./notice-ambient.js";
 
 // requireBearerAuth sets req.auth; SDK v1 declared that on Express's Request, server-legacy does not.
 declare module "express-serve-static-core" {
@@ -84,6 +85,14 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     const noticeStore = new NoticeStore({ file: o.noticeStateFile!, now }), sharedTurns = new SharedTurnCache();
     return { noticeStore, sharedTurns, noticeRefresher: new NoticeRefresher({ store: noticeStore, shared: sharedTurns, now }), noticesMidWait: o.deps.noticesMidWait === true };
   })() : {};
+  // Ambient notices ride the attention notices, only for the owner's static clients, and only for agents the read deny list allows; with no agent listed nothing is built.
+  const ambientAgents = o.deps.ambientAgents ?? [];
+  const ambient = noticesOn && o.deps.ambientNotices === true && ambientAgents.length ? (() => {
+    const denied = deniedAgents({ ...o.deps, readDeny } as Deps, ambientAgents);
+    for (const n of denied) console.error(`gc-mcp: ambient agent ${n} is on the read deny list: dropped`);
+    const agents = ambientAgents.filter((n) => !denied.includes(n));
+    return agents.length ? { ambient: new AmbientNotices({ ownerIds: [o.staticClientId, o.chatgpt?.clientId].filter((x): x is string => !!x), agents, now }) } : {};
+  })() : {};
   // "You" for anything-back: the owner's own static apps (Claude, ChatGPT) see each other's sends; a dynamically registered client sees only its own.
   const scopeOf = ownerScope([o.staticClientId, o.chatgpt?.clientId]);
   if (o.stepup && !writesOn) throw new Error("step-up needs writes enabled: it guards the write tools");
@@ -95,8 +104,8 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
   const external = o.external && stepup ? new ExternalGate(new ExternalTmux(o.external), stepup, () => !!writeGate?.active, (e) => audit.write(e)) : undefined;
   const deps = writesOn
-    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), ...(external ? { external } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
-    : { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices };
+    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), ...(external ? { external } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
+    : { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient };
   // MCP tasks follow a reply through wait_for_reply's own logic, one short look per tasks/get, as the client that sent it.
   const replyTool = (t: ReplyTask) => buildTools(deps, { client: t.client, principal: t.principal, scopes: [SCOPE] }).find((x) => x.name === "wait_for_reply")!;
   const tasks = new GcTaskStore({ file: o.tasksFile, now,

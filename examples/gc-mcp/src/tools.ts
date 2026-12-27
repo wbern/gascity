@@ -26,6 +26,7 @@ import type { NoticeStore } from "./notice-state.js";
 import { withSeenMarking } from "./notice-seen.js";
 import type { SharedTurnCache } from "./anything-back.js";
 import type { NoticeRefresher } from "./notices.js";
+import type { AmbientNotices } from "./notice-ambient.js";
 import { buildWhosNextTool } from "./whos-next.js";
 
 export interface ToolDef {
@@ -79,6 +80,9 @@ export interface Deps {
   voiceQuietFollow?: boolean;   // GC_MCP_VOICE_QUIET_FOLLOW (legacy era only): a keep_following result says to wait again without speaking, instead of carrying no text
   noticesMidWait?: boolean;     // GC_MCP_NOTICES_MID_WAIT (needs the main flag): a notice may ride a keep_following result and the wait goes on
   sharedTurns?: SharedTurnCache;   // the notice refresher's process-wide cache of successful turn reads (passed only by that refresher, never by anything-back)
+  ambientNotices?: boolean;     // GC_MCP_AMBIENT_NOTICES (default off; needs attention notices): news about listed agents the person has not messaged rides a result (src/notice-ambient.ts)
+  ambientAgents?: string[];     // GC_MCP_AMBIENT_AGENTS: the exact qualified agent names that count
+  ambient?: AmbientNotices;     // GC_MCP_AMBIENT_NOTICES (needs the main flag and a non-empty GC_MCP_AMBIENT_AGENTS): set by createApp only then (src/notice-ambient.ts)
   scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
 }
 
