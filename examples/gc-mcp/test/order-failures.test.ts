@@ -76,15 +76,16 @@ describe("checkRecovered", () => {
     const r = await checkRecovered(fakeCity([], h), [group("x", "2026-12-27T12:00:00Z")], T);
     expect(r.recovered.map((g) => g.subject)).toEqual(["x"]);
   });
-  it("does not count a success that started before the last failure, nor a cancel", async () => {
+  it("does not count a success that started before the last failure, nor a canceled or failed wisp run (which carry the wisp label too)", async () => {
     const h: Record<string, HistoryRow[]> = {
       early: [{ created_at: "2026-12-27T11:00:00Z", labels: ["exec"] }],
-      canceled: [{ created_at: "2026-12-27T13:00:00Z", labels: ["wisp-canceled"] }],
+      canceled: [{ created_at: "2026-12-27T13:00:00Z", labels: ["wisp", "wisp-canceled"] }],
+      wispFailed: [{ created_at: "2026-12-27T13:00:00Z", labels: ["wisp", "wisp-failed"] }],
       none: [],
     };
-    const r = await checkRecovered(fakeCity([], h), ["early", "canceled", "none"].map((s) => group(s, "2026-12-27T12:00:00Z")), T);
+    const r = await checkRecovered(fakeCity([], h), ["early", "canceled", "wispFailed", "none"].map((s) => group(s, "2026-12-27T12:00:00Z")), T);
     expect(r.recovered).toEqual([]);
-    expect(r.failing.map((g) => [g.subject, g.success_checked])).toEqual([["early", true], ["canceled", true], ["none", true]]);
+    expect(r.failing.map((g) => [g.subject, g.success_checked])).toEqual([["early", true], ["canceled", true], ["wispFailed", true], ["none", true]]);
   });
   it("keeps a group whose history could not be read, marked unchecked", async () => {
     const r = await checkRecovered(fakeCity([], { x: "fail" }), [group("x", "2026-12-27T12:00:00Z")], T);

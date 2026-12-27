@@ -21,7 +21,9 @@ const HISTORY_PARALLEL = 4;
 
 /** Outcome labels of an order run (internal/orders/store.go): a run with none of these is still in flight. */
 const SUCCESS_LABELS = ["exec", "wisp"];
-const OUTCOME_LABELS = [...SUCCESS_LABELS, "exec-failed", "exec-env-failed", "wisp-failed", "trigger-env-failed", "wisp-canceled"];
+/** Failed and canceled wisp runs carry "wisp" too (["wisp", "wisp-failed"]), so a failure label outranks a success one, as in outcomeFromLabels. */
+const FAILURE_LABELS = ["exec-failed", "exec-env-failed", "wisp-failed", "trigger-env-failed", "wisp-canceled"];
+const OUTCOME_LABELS = [...SUCCESS_LABELS, ...FAILURE_LABELS];
 
 export interface WindowRead {
   events: WindowEvent[];           // newest first
@@ -131,7 +133,7 @@ export async function checkRecovered(gc: GcClient, groups: readonly FailureGroup
       try {
         const r = await gc.get<{ entries?: HistoryEntry[] | null }>("/orders/history", { scoped_name: g.subject, limit: HISTORY_ENTRIES, before: before.toISOString() });
         const decided = (r.entries ?? []).find((en) => (en.labels ?? []).some((l) => OUTCOME_LABELS.includes(l)));
-        const ok = !!decided && (decided.labels ?? []).some((l) => SUCCESS_LABELS.includes(l)) && Date.parse(decided.created_at) > Date.parse(g.last);
+        const ok = !!decided && (decided.labels ?? []).some((l) => SUCCESS_LABELS.includes(l)) && !(decided.labels ?? []).some((l) => FAILURE_LABELS.includes(l)) && Date.parse(decided.created_at) > Date.parse(g.last);
         verdicts.set(g.subject, ok);
       } catch { verdicts.set(g.subject, undefined); }
     }));
