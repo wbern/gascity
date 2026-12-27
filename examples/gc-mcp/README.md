@@ -180,6 +180,9 @@ Env uses `GC_MCP_*` names on purpose: agent sessions export `GC_CITY` as a path.
 Security model, residual risks, hostname decision and phone setup: `docs/runbook.md`. Samples: `docs/oauth-demo.txt`, `docs/discovery-e2e.txt` (path-prefixed OAuth discovery through a real nginx),
 `docs/recorded-run.txt` (scrubbed).
 
+### Honest `whats_new` (`GC_MCP_WHATS_NEW_FULL`, off by default)
+With `GC_MCP_WHATS_NEW_FULL=1`, `whats_new` counts the whole window (at most 10,000 events or 5 seconds) and never speaks the API's total; past the cap it says how far back it counted. Routine order and wisp events are one count, and each failing order is named with its count and reason; an order whose latest finished run succeeded after its last failure is left out. Unset, `whats_new` is unchanged. Details: `docs/runbook.md`.
+
 ### Skills catalog (`GC_MCP_CATALOG`, on by default)
 
 `list_skills(agent?)` answers "which skills exist?" and "which skills does builder get?": a spoken count naming a few, and in structuredContent

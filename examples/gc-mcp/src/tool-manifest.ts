@@ -65,7 +65,7 @@ export const TOOL_MANIFEST: Readonly<Record<string, ToolManifestEntry>> = {
   unlock_status: { cli: null, reason: "step-up state of this server's own write access, not a gc object", api: [] },
   wait_for_reply: { cli: "gc session logs {session} --follow", api: [SESSIONS, SESSION, PENDING, TRANSCRIPT], spoken: true },
   what_is_working_on: { cli: "gc session peek {session}", api: [SESSIONS, SESSION, PENDING, BEAD], spoken: true },
-  whats_new: { cli: "gc events --since {since}", api: [g("events")], args: (a) => ({ since: whatsNewWindow(a.since) }) },
+  whats_new: { cli: "gc events --since {since}", api: [g("events"), g("orders-history")], args: (a) => ({ since: whatsNewWindow(a.since) }) },
 };
 
 /** whats_new's window as gc events takes it ("1d" is "24h"); undefined when it is not one. */

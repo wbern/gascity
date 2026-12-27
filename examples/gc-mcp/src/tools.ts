@@ -28,6 +28,7 @@ import type { SharedTurnCache } from "./anything-back.js";
 import type { NoticeRefresher } from "./notices.js";
 import type { AmbientNotices } from "./notice-ambient.js";
 import { buildWhosNextTool } from "./whos-next.js";
+import { whatsNewFull } from "./whats-new-full.js";
 
 export interface ToolDef {
   name: string;
@@ -71,6 +72,7 @@ export interface Deps {
   sendWait?: boolean;           // GC_MCP_SEND_WAIT: send_to_session takes wait (1-20 s) and waits for the answer in the same call
   voiceLine?: boolean;          // GC_MCP_VOICE_LINE: send_to_session takes voice, one standard spoken-conversation line, reply_words 60 by default
   // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
+  whatsNewFull?: boolean;       // GC_MCP_WHATS_NEW_FULL (default OFF): whats_new walks the whole window, counts it honestly and names failing orders (src/whats-new-full.ts)
   catalog?: boolean;            // GC_MCP_CATALOG: the skills catalog and one agent's configuration (src/catalog.ts)
   // GC_MCP_ATTENTION_NOTICES (default OFF; needs anythingBack): agents' answers and questions surface once in a later tool result (src/notices.ts).
   attentionNotices?: boolean;   // GC_MCP_ATTENTION_NOTICES
@@ -230,6 +232,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       inputShape: { since: z.string().max(8).optional() }, annotations: RO,
       handler: guard(async (a) => {
         const since = toGoDuration(a.since ?? "30m");
+        if (d.whatsNewFull) return whatsNewFull(gc, since, a.since ?? "30m", d.now());
         const r = await listPages<any>(gc, "/events", { since }, 3, 100);       // the API pages events at 100; up to 3 pages, and the REAL total is passed through
         const items = r.items;
         const by: Record<string, number> = {};

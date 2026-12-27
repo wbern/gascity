@@ -204,6 +204,12 @@ let catalog: boolean;
 try { catalog = flag("GC_MCP_CATALOG", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: catalog ${catalog ? "ON" : "off"}`);
 
+// whats_new, OFF unless set to 1 (off = whats_new exactly as before): it walks the whole window (at most 10,000 events or 5 s), never speaks the API's total,
+// folds routine order and wisp events into one count, and names failing orders with their count and reason.
+let whatsNewFullOn: boolean;
+try { whatsNewFullOn = flag("GC_MCP_WHATS_NEW_FULL", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: whats_new full window ${whatsNewFullOn ? "ON" : "off"}`);
+
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
 try { city = await resolveCity(apiUrl, process.env.GC_MCP_CITY); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -236,6 +242,7 @@ const { app } = createApp({
     voiceHoldS,
     voiceQuietFollow,
     catalog,
+    whatsNewFull: whatsNewFullOn,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,
