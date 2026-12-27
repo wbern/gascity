@@ -3,12 +3,16 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -23,6 +27,7 @@ var crossRigDepsEnvKeys = map[string]struct{}{
 	"CROSS_RIG_LOOKBACK":      {},
 	"CROSS_RIG_CURSOR_MARGIN": {},
 	"CROSS_RIG_MAX_LOOKBACK":  {},
+	"CROSS_RIG_MAX_WALKS":     {},
 	"GC_CITY_RUNTIME_DIR":     {},
 	"GC_BD_TRACE_JSON":        {},
 	"GC_ORDER_OUTCOME_FILE":   {},
@@ -644,5 +649,641 @@ func TestCrossRigDepsReopenedCloseInOverlapIsRewalked(t *testing.T) {
 	mustSucceed(t, third)
 	if strings.Contains(third.log, "dep list") {
 		t.Fatalf("the same close must not be walked twice, log:\n%s", third.log)
+	}
+}
+
+// closeRow is one bd query row with an explicit dependent_count literal
+// (raw JSON: "0", "2", `"x"`, or "" to omit the field).
+type closeRow struct {
+	id    string
+	at    time.Time
+	count string
+}
+
+// rowsJSON renders a bd query result for the rows, in the given order.
+func rowsJSON(rows ...closeRow) string {
+	parts := make([]string, 0, len(rows))
+	for _, r := range rows {
+		count := ""
+		if r.count != "" {
+			count = `,"dependent_count":` + r.count
+		}
+		parts = append(parts, `{"id":"`+r.id+`","status":"closed","closed_at":"`+stamp(r.at)+`"`+count+`}`)
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// TestCrossRigDepsSkipsZeroDependentCloses pins filter A: a close whose
+// query row proves zero blocks dependents costs no `dep list` fork, while a
+// positive, missing or non-numeric count still walks. Filtered rows still
+// feed the cursor.
+func TestCrossRigDepsSkipsZeroDependentCloses(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	rows := rowsJSON(
+		closeRow{"ga-a", now.Add(-time.Minute), "0"},
+		closeRow{"ga-b", now.Add(-4 * time.Minute), "2"},
+		closeRow{"ga-c", now.Add(-3 * time.Minute), ""},
+		closeRow{"ga-d", now.Add(-2 * time.Minute), `"x"`},
+	)
+	run := runCrossRigDepsWithState(t, crossRigDepsGC(rows, ""), stateDir)
+	mustSucceed(t, run)
+	if strings.Contains(run.log, "dep list ga-a") {
+		t.Fatalf("a zero-dependent close must not be walked, log:\n%s", run.log)
+	}
+	for _, id := range []string{"ga-b", "ga-c", "ga-d"} {
+		if !strings.Contains(run.log, "dep list "+id+" ") {
+			t.Fatalf("%s must still be walked, log:\n%s", id, run.log)
+		}
+	}
+	st, _ := readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != now.Add(-time.Minute).Unix() {
+		t.Fatalf("filtered rows must still feed the cursor, state = %+v", st)
+	}
+	if _, ok := st.Done["ga-a"]; ok {
+		t.Fatalf("a filtered close must not be recorded as done, state = %+v", st)
+	}
+}
+
+// TestCrossRigDepsPendingWalksDespiteZeroDependentCount pins that a pending
+// retry is always walked: its row's count says nothing about a failed
+// conversion in flight.
+func TestCrossRigDepsPendingWalksDespiteZeroDependentCount(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	at := now.Add(-time.Minute)
+	seedCrossRigDepsState(t, stateDir, `{"cursor":`+strconv.FormatInt(now.Add(-5*time.Minute).Unix(), 10)+
+		`,"done":{},"pending":{"ga-p":`+strconv.FormatInt(at.Unix(), 10)+`}}`)
+	run := runCrossRigDepsWithState(t, crossRigDepsGC(rowsJSON(closeRow{"ga-p", at, "0"}), ""), stateDir)
+	mustSucceed(t, run)
+	if !strings.Contains(run.log, "dep list ga-p ") {
+		t.Fatalf("a pending close must be walked despite count 0, log:\n%s", run.log)
+	}
+}
+
+// TestCrossRigDepsStaleCursorAllZeroRowsMakesNoForks pins the spiral
+// breaker: a stale cursor with a window full of zero-dependent closes
+// makes no `dep list` and no `rig list` call, and the cursor catches up.
+func TestCrossRigDepsStaleCursorAllZeroRowsMakesNoForks(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	seedCrossRigDepsCursor(t, stateDir, now.Add(-25*time.Hour))
+	newest := now.Add(-time.Minute)
+	run := runCrossRigDepsWithState(t, crossRigDepsGC(rowsJSON(
+		closeRow{"ga-x", now.Add(-2 * time.Hour), "0"},
+		closeRow{"ga-y", newest, "0"},
+	), ""), stateDir)
+	mustSucceed(t, run)
+	if strings.Contains(run.log, "dep list") || strings.Contains(run.log, "rig list") {
+		t.Fatalf("an all-zero window must fork nothing, log:\n%s", run.log)
+	}
+	st, _ := readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != newest.Unix() {
+		t.Fatalf("cursor = %v, want newest %d", st.Cursor, newest.Unix())
+	}
+}
+
+// fixtureRow is one row of the since-honoring fake's backing store. A nil
+// ClosedAt renders as JSON null (bd gave no closed_at).
+type fixtureRow struct {
+	ID         string  `json:"id"`
+	Status     string  `json:"status"`
+	ClosedAt   *string `json:"closed_at"`
+	Dependents int     `json:"dependent_count"`
+}
+
+func datedRow(id string, at time.Time, dependents int) fixtureRow {
+	s := stamp(at)
+	return fixtureRow{ID: id, Status: "closed", ClosedAt: &s, Dependents: dependents}
+}
+
+func undatedRow(id string) fixtureRow {
+	return fixtureRow{ID: id, Status: "closed", Dependents: 1}
+}
+
+// writeFixture stores the rows the since-honoring fake serves.
+func writeFixture(t *testing.T, rows []fixtureRow) string {
+	t.Helper()
+	if rows == nil {
+		rows = []fixtureRow{}
+	}
+	data, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatalf("encode fixture: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "closed.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	return path
+}
+
+// crossRigDepsFixtureGC builds a fake gc whose closed-issue query honors
+// the window: it returns the fixture rows with closed_at strictly after the
+// queried since (and rows with no closed_at). extraArms (shell `case` syntax)
+// come first; dep list answers [] and rig list answers no rigs.
+func crossRigDepsFixtureGC(fixture, extraArms string) string {
+	return "case \"$*\" in\n" +
+		extraArms +
+		"bd\\ query\\ status=closed*)\n" +
+		"    since=$(printf '%s' \"$*\" | sed 's/.*closed>\"\\([^\"]*\\)\".*/\\1/')\n" +
+		"    jq -c --arg s \"$since\" '[.[] | select(.closed_at == null or .closed_at > $s)]' " + fixture + " ;;\n" +
+		"rig\\ list*) printf '{\"rigs\":[]}\\n' ;;\n" +
+		"bd\\ dep\\ list\\ *) printf '[]\\n' ;;\n" +
+		"esac\nexit 0\n"
+}
+
+var walkedPattern = regexp.MustCompile(`(?m)^gc bd dep list (\S+) `)
+
+// walkedIDs lists the ids the run asked `dep list` about, in order.
+func walkedIDs(log string) []string {
+	var ids []string
+	for _, m := range walkedPattern.FindAllStringSubmatch(log, -1) {
+		ids = append(ids, m[1])
+	}
+	return ids
+}
+
+// walkCounts tallies how often each id was walked across runs.
+func walkCounts(runs ...crossRigDepsRun) map[string]int {
+	counts := map[string]int{}
+	for _, run := range runs {
+		for _, id := range walkedIDs(run.log) {
+			counts[id]++
+		}
+	}
+	return counts
+}
+
+func seedCrossRigDepsStatePending(t *testing.T, stateDir string, cursor *time.Time, pending map[string]time.Time) {
+	t.Helper()
+	cur := "null"
+	if cursor != nil {
+		cur = strconv.FormatInt(cursor.Unix(), 10)
+	}
+	parts := make([]string, 0, len(pending))
+	for id, at := range pending {
+		parts = append(parts, `"`+id+`":`+strconv.FormatInt(at.Unix(), 10))
+	}
+	sort.Strings(parts)
+	seedCrossRigDepsState(t, stateDir, `{"cursor":`+cur+`,"done":{},"pending":{`+strings.Join(parts, ",")+`}}`)
+}
+
+// hoursAgo returns n whole hours before now, truncated to the second.
+func hoursAgo(now time.Time, n int) time.Time { return now.Add(-time.Duration(n) * time.Hour) }
+
+// TestCrossRigDepsWalkCapAdvancesCursor pins walk B's cap: a run walks at
+// most MAX_WALKS oldest closes, exits 0 with a one-line summary, and leaves
+// the cursor just before the first unwalked close, so successive runs walk
+// every close exactly once.
+func TestCrossRigDepsWalkCapAdvancesCursor(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	rows := make([]fixtureRow, 0, 7)
+	var times []time.Time
+	for i := 1; i <= 7; i++ {
+		at := hoursAgo(now, 8-i)
+		times = append(times, at)
+		rows = append(rows, datedRow(fmt.Sprintf("ga-r%d", i), at, 1))
+	}
+	seedCrossRigDepsCursor(t, stateDir, hoursAgo(now, 10))
+	gc := crossRigDepsFixtureGC(writeFixture(t, rows), "")
+	env := []string{"CROSS_RIG_MAX_WALKS=3"}
+	first := runCrossRigDepsWithState(t, gc, stateDir, env...)
+	mustSucceed(t, first)
+	if got := walkedIDs(first.log); strings.Join(got, ",") != "ga-r1,ga-r2,ga-r3" {
+		t.Fatalf("run 1 must walk the 3 oldest, got %v", got)
+	}
+	if !regexp.MustCompile(`walked 3 \(cap\), 4 remaining, cursor at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`).MatchString(first.out) {
+		t.Fatalf("a capped run must print its summary line, got:\n%s", first.out)
+	}
+	st, _ := readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != times[3].Unix()-1 {
+		t.Fatalf("cursor = %v, want t4-1 = %d", st.Cursor, times[3].Unix()-1)
+	}
+	second := runCrossRigDepsWithState(t, gc, stateDir, env...)
+	mustSucceed(t, second)
+	third := runCrossRigDepsWithState(t, gc, stateDir, env...)
+	mustSucceed(t, third)
+	for id, n := range walkCounts(first, second, third) {
+		if n != 1 {
+			t.Fatalf("%s walked %d times, want exactly once", id, n)
+		}
+	}
+	if got := len(walkCounts(first, second, third)); got != 7 {
+		t.Fatalf("walked %d distinct closes, want 7", got)
+	}
+	st, _ = readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != times[6].Unix() {
+		t.Fatalf("after the last run cursor = %v, want newest %d", st.Cursor, times[6].Unix())
+	}
+}
+
+// TestCrossRigDepsWalkCapTiedClosedAt pins the cursor rule for closes that
+// share one second across the cap boundary, under the strict closed> query,
+// for the default margin and for a margin of 0.
+func TestCrossRigDepsWalkCapTiedClosedAt(t *testing.T) {
+	for _, margin := range []string{"10m", "0s"} {
+		t.Run("margin="+margin, func(t *testing.T) {
+			stateDir := t.TempDir()
+			now := time.Now().UTC().Truncate(time.Second)
+			seedCrossRigDepsCursor(t, stateDir, hoursAgo(now, 10))
+			at := hoursAgo(now, 2)
+			rows := []fixtureRow{
+				datedRow("ga-t1", at, 1), datedRow("ga-t2", at, 1),
+				datedRow("ga-t3", at, 1), datedRow("ga-t4", at, 1),
+			}
+			gc := crossRigDepsFixtureGC(writeFixture(t, rows), "")
+			env := []string{"CROSS_RIG_MAX_WALKS=2", "CROSS_RIG_CURSOR_MARGIN=" + margin}
+			first := runCrossRigDepsWithState(t, gc, stateDir, env...)
+			mustSucceed(t, first)
+			second := runCrossRigDepsWithState(t, gc, stateDir, env...)
+			mustSucceed(t, second)
+			third := runCrossRigDepsWithState(t, gc, stateDir, env...)
+			mustSucceed(t, third)
+			counts := walkCounts(first, second, third)
+			if len(counts) != 4 {
+				t.Fatalf("every tied close must be walked, got %v", counts)
+			}
+			for id, n := range counts {
+				if n != 1 {
+					t.Fatalf("%s walked %d times, want exactly once (%v)", id, n, counts)
+				}
+			}
+		})
+	}
+}
+
+// TestCrossRigDepsNullClosedAtNeverMovesCursor pins that closes with no
+// closed_at are walked first and never feed the cursor: after a capped run
+// the cursor sits just before the first unwalked dated close, not at now.
+func TestCrossRigDepsNullClosedAtNeverMovesCursor(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	rows := []fixtureRow{undatedRow("ga-n1"), undatedRow("ga-n2"), undatedRow("ga-n3")}
+	var times []time.Time
+	for i := 1; i <= 5; i++ {
+		at := hoursAgo(now, 7-i)
+		times = append(times, at)
+		rows = append(rows, datedRow(fmt.Sprintf("ga-d%d", i), at, 1))
+	}
+	seedCrossRigDepsCursor(t, stateDir, hoursAgo(now, 10))
+	gc := crossRigDepsFixtureGC(writeFixture(t, rows), "")
+	env := []string{"CROSS_RIG_MAX_WALKS=4"}
+	first := runCrossRigDepsWithState(t, gc, stateDir, env...)
+	mustSucceed(t, first)
+	if got := walkedIDs(first.log); strings.Join(got, ",") != "ga-n1,ga-n2,ga-n3,ga-d1" {
+		t.Fatalf("run 1 must walk the null-dated closes first, got %v", got)
+	}
+	st, _ := readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != times[1].Unix()-1 {
+		t.Fatalf("cursor = %v, want t(d2)-1 = %d", st.Cursor, times[1].Unix()-1)
+	}
+	second := runCrossRigDepsWithState(t, gc, stateDir, env...)
+	mustSucceed(t, second)
+	counts := walkCounts(first, second)
+	if len(counts) != 8 {
+		t.Fatalf("all 8 closes must be walked across runs, got %v", counts)
+	}
+	for id, n := range counts {
+		if n != 1 {
+			t.Fatalf("%s walked %d times, want exactly once", id, n)
+		}
+	}
+}
+
+// TestCrossRigDepsNullClosedAtDeferredWhenCapStopsFirst pins that when the
+// cap stops the walk inside the null-dated closes, the rest are deferred to
+// pending (not lost) and the dated closes are untouched.
+func TestCrossRigDepsNullClosedAtDeferredWhenCapStopsFirst(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	d1 := hoursAgo(now, 2)
+	rows := []fixtureRow{undatedRow("ga-n1"), undatedRow("ga-n2"), undatedRow("ga-n3"), datedRow("ga-d1", d1, 1)}
+	seedCrossRigDepsCursor(t, stateDir, hoursAgo(now, 10))
+	gc := crossRigDepsFixtureGC(writeFixture(t, rows), "")
+	run := runCrossRigDepsWithState(t, gc, stateDir, "CROSS_RIG_MAX_WALKS=1")
+	mustSucceed(t, run)
+	st, _ := readCrossRigDepsState(t, stateDir)
+	for _, id := range []string{"ga-n2", "ga-n3"} {
+		if _, ok := st.Pending[id]; !ok {
+			t.Fatalf("%s must be deferred to pending, state = %+v", id, st)
+		}
+	}
+	if st.Cursor == nil || *st.Cursor != d1.Unix()-1 {
+		t.Fatalf("cursor = %v, want t(d1)-1 = %d", st.Cursor, d1.Unix()-1)
+	}
+}
+
+// TestCrossRigDepsCapKeepsUnretriedPending pins that pending entries a
+// capped run never reached survive with their original closed_at.
+func TestCrossRigDepsCapKeepsUnretriedPending(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	cursor := hoursAgo(now, 5)
+	pending := map[string]time.Time{
+		"ga-p1": hoursAgo(now, 4), "ga-p2": hoursAgo(now, 3), "ga-p3": hoursAgo(now, 2),
+	}
+	seedCrossRigDepsStatePending(t, stateDir, &cursor, pending)
+	rows := make([]fixtureRow, 0, 5)
+	for i := 1; i <= 5; i++ {
+		rows = append(rows, datedRow(fmt.Sprintf("ga-w%d", i), now.Add(-time.Duration(60-i)*time.Minute), 1))
+	}
+	gc := crossRigDepsFixtureGC(writeFixture(t, rows), "")
+	run := runCrossRigDepsWithState(t, gc, stateDir, "CROSS_RIG_MAX_WALKS=2")
+	mustSucceed(t, run)
+	if got := walkedIDs(run.log); strings.Join(got, ",") != "ga-w1,ga-w2" {
+		t.Fatalf("window closes walk before pending-only entries, got %v", got)
+	}
+	st, _ := readCrossRigDepsState(t, stateDir)
+	for id, at := range pending {
+		if st.Pending[id] != at.Unix() {
+			t.Fatalf("%s must stay pending at %d, state = %+v", id, at.Unix(), st)
+		}
+	}
+}
+
+// TestCrossRigDepsPendingStarvationBound pins the accepted bound: always
+// failing pending entries are tried oldest first and age out at
+// MAX_LOOKBACK with the "giving up" warning, so the next entry gets its turn.
+func TestCrossRigDepsPendingStarvationBound(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	old := now.Add(-24*time.Hour - time.Minute)
+	p3 := now.Add(-time.Hour)
+	seedCrossRigDepsStatePending(t, stateDir, nil, map[string]time.Time{"ga-p1": old, "ga-p2": old, "ga-p3": p3})
+	gc := crossRigDepsFixtureGC(writeFixture(t, nil),
+		"bd\\ dep\\ list\\ ga-p1*) exit 1 ;;\nbd\\ dep\\ list\\ ga-p2*) exit 1 ;;\n")
+	first := runCrossRigDepsWithState(t, gc, stateDir, "CROSS_RIG_MAX_WALKS=2")
+	mustSucceed(t, first)
+	for _, id := range []string{"ga-p1", "ga-p2"} {
+		if !strings.Contains(first.out, "giving up on "+id) {
+			t.Fatalf("run 1 must give up on %s, got:\n%s", id, first.out)
+		}
+	}
+	st, _ := readCrossRigDepsState(t, stateDir)
+	if len(st.Pending) != 1 || st.Pending["ga-p3"] != p3.Unix() {
+		t.Fatalf("only p3 may remain pending, state = %+v", st)
+	}
+	second := runCrossRigDepsWithState(t, gc, stateDir, "CROSS_RIG_MAX_WALKS=2")
+	mustSucceed(t, second)
+	if got := walkedIDs(second.log); strings.Join(got, ",") != "ga-p3" {
+		t.Fatalf("run 2 must resolve p3, got %v", got)
+	}
+	st, _ = readCrossRigDepsState(t, stateDir)
+	if len(st.Pending) != 0 {
+		t.Fatalf("pending must drain, state = %+v", st)
+	}
+}
+
+// killBarrierArm is a fake `dep list` that counts invocations and, on the
+// killAt-th, opens fifo1 for writing (telling the test it is in flight) and
+// then blocks reading fifo2, which nobody writes.
+func killBarrierArm(counter, fifo1, fifo2 string, killAt int) string {
+	return "bd\\ dep\\ list\\ *)\n" +
+		"    n=$(cat " + counter + " 2>/dev/null || echo 0); n=$((n + 1)); echo $n > " + counter + "\n" +
+		"    if [ $n -eq " + strconv.Itoa(killAt) + " ]; then exec 3>" + fifo1 + "; read x < " + fifo2 + "; fi\n" +
+		"    printf '[]\\n' ;;\n"
+}
+
+// runCrossRigDepsKilled starts the script in its own process group, waits
+// until the fake's killAt-th dep list is in flight (the FIFO handshake, no
+// polling), SIGKILLs the whole group, and returns what the run logged. A
+// script that exits before the barrier fails the test at once.
+func runCrossRigDepsKilled(t *testing.T, gcBody, fifo1, stateDir string, extraEnv ...string) crossRigDepsRun {
+	t.Helper()
+	binDir, logPath := fakeGCBin(t, gcBody)
+	cmd := packScriptCommand(t, crossRigDepsScriptPath, binDir, crossRigDepsEnvKeys,
+		append([]string{"GC_PACK_STATE_DIR=" + stateDir}, extraEnv...))
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start script: %v", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	inFlight := make(chan error, 1)
+	go func() {
+		f, err := os.OpenFile(fifo1, os.O_RDONLY, 0)
+		if err == nil {
+			err = f.Close()
+		}
+		inFlight <- err
+	}()
+	select {
+	case err := <-inFlight:
+		if err != nil {
+			t.Fatalf("wait for barrier: %v", err)
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+			t.Fatalf("kill process group: %v", err)
+		}
+		<-exited
+	case waitErr := <-exited:
+		if rel, err := os.OpenFile(fifo1, os.O_RDWR, 0); err == nil {
+			_ = rel.Close()
+		}
+		t.Fatalf("script exited before reaching the kill barrier (%v):\n%s", waitErr, out.String())
+	}
+	logged, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read gc log: %v", readErr)
+	}
+	run := crossRigDepsRun{out: out.String(), log: string(logged)}
+	if m := regexp.MustCompile(`closed>"([^"]+)"`).FindStringSubmatch(run.log); m != nil {
+		since, err := time.Parse(time.RFC3339, m[1])
+		if err != nil {
+			t.Fatalf("parse since %q: %v", m[1], err)
+		}
+		run.since = since
+	}
+	return run
+}
+
+func makeBarrier(t *testing.T) (counter, fifo1, fifo2 string) {
+	t.Helper()
+	dir := t.TempDir()
+	counter, fifo1, fifo2 = filepath.Join(dir, "count"), filepath.Join(dir, "f1"), filepath.Join(dir, "f2")
+	for _, f := range []string{fifo1, fifo2} {
+		if err := syscall.Mkfifo(f, 0o600); err != nil {
+			t.Fatalf("mkfifo %s: %v", f, err)
+		}
+	}
+	return counter, fifo1, fifo2
+}
+
+// TestCrossRigDepsKilledRunKeepsCompletedWalks pins invariant 1: a run killed
+// mid-walk keeps every completed walk. State is checkpointed after each walk,
+// so the cursor sits just before the in-flight close, finished closes are
+// done, and an unreached pending entry survives.
+func TestCrossRigDepsKilledRunKeepsCompletedWalks(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	cursor := hoursAgo(now, 10)
+	seed := hoursAgo(now, 2).Add(30 * time.Minute)
+	seedCrossRigDepsStatePending(t, stateDir, &cursor, map[string]time.Time{"ga-seed": seed})
+	rows := make([]fixtureRow, 0, 8)
+	var times []time.Time
+	for i := 1; i <= 8; i++ {
+		// A minute apart, so finished closes stay inside the overlap band
+		// and are kept in done.
+		at := now.Add(-time.Duration(10-i) * time.Minute)
+		times = append(times, at)
+		rows = append(rows, datedRow(fmt.Sprintf("ga-r%d", i), at, 1))
+	}
+	counter, fifo1, fifo2 := makeBarrier(t)
+	gc := crossRigDepsFixtureGC(writeFixture(t, rows), killBarrierArm(counter, fifo1, fifo2, 5))
+	run := runCrossRigDepsKilled(t, gc, fifo1, stateDir)
+	st, ok := readCrossRigDepsState(t, stateDir)
+	if !ok || st.Cursor == nil || *st.Cursor != times[4].Unix()-1 {
+		t.Fatalf("cursor = %v, want t5-1 = %d (state %+v)\n%s", st.Cursor, times[4].Unix()-1, st, run.out)
+	}
+	for i := 1; i <= 4; i++ {
+		if _, ok := st.Done[fmt.Sprintf("ga-r%d", i)]; !ok {
+			t.Fatalf("r%d finished before the kill and must be done, state = %+v", i, st)
+		}
+	}
+	if _, ok := st.Done["ga-r5"]; ok {
+		t.Fatalf("the in-flight close must not be done, state = %+v", st)
+	}
+	if st.Pending["ga-seed"] != seed.Unix() {
+		t.Fatalf("an unreached pending entry must survive the kill, state = %+v", st)
+	}
+}
+
+// TestCrossRigDepsInterruptedRunWith24hBacklogConverges is the regression
+// for the 12-23 spiral: an interrupted run once widened the window to ~4700
+// closes and every run after it timed out without saving. A run killed
+// mid-walk must leave a cursor that lets the next runs finish the backlog,
+// walking every close with dependents once, none without, and never moving
+// the window backwards.
+func TestCrossRigDepsInterruptedRunWith24hBacklogConverges(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	seedCrossRigDepsCursor(t, stateDir, now.Add(-25*time.Hour))
+	var rows []fixtureRow
+	var oneTimes []time.Time
+	newest := time.Time{}
+	for i := 0; i < 240; i++ {
+		at := now.Add(-23 * time.Hour).Add(time.Duration(i*346) * time.Second)
+		oneTimes = append(oneTimes, at)
+		rows = append(rows, datedRow(fmt.Sprintf("ga-o%03d", i), at, 1))
+		if at.After(newest) {
+			newest = at
+		}
+	}
+	for j := 0; j < 500; j++ {
+		at := now.Add(-22 * time.Hour).Add(time.Duration(j*150) * time.Second)
+		rows = append(rows, datedRow(fmt.Sprintf("ga-z%03d", j), at, 0))
+		if at.After(newest) {
+			newest = at
+		}
+	}
+	fixture := writeFixture(t, rows)
+	counter, fifo1, fifo2 := makeBarrier(t)
+	env := []string{"CROSS_RIG_MAX_WALKS=100"}
+	run1 := runCrossRigDepsKilled(t, crossRigDepsFixtureGC(fixture, killBarrierArm(counter, fifo1, fifo2, 35)), fifo1, stateDir, env...)
+	st, _ := readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != oneTimes[34].Unix()-1 {
+		t.Fatalf("after the kill cursor = %v, want t35-1 = %d", st.Cursor, oneTimes[34].Unix()-1)
+	}
+	plain := crossRigDepsFixtureGC(fixture, "")
+	runs := []crossRigDepsRun{run1}
+	for i := 0; i < 3; i++ {
+		run := runCrossRigDepsWithState(t, plain, stateDir, env...)
+		mustSucceed(t, run)
+		runs = append(runs, run)
+	}
+	st, _ = readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != newest.Unix() {
+		t.Fatalf("after 3 more runs cursor = %v, want newest %d", st.Cursor, newest.Unix())
+	}
+	last := runCrossRigDepsWithState(t, plain, stateDir, env...)
+	mustSucceed(t, last)
+	if got := walkedIDs(last.log); len(got) != 0 {
+		t.Fatalf("a converged run must walk nothing, got %v", got)
+	}
+	runs = append(runs, last)
+	for id, n := range walkCounts(runs...) {
+		if strings.HasPrefix(id, "ga-z") {
+			t.Fatalf("zero-dependent close %s must never be walked", id)
+		}
+		limit := 1
+		if id == "ga-o034" {
+			limit = 2 // in flight when the first run was killed
+		}
+		if n > limit {
+			t.Fatalf("%s walked %d times, want at most %d", id, n, limit)
+		}
+	}
+	if got := len(walkCounts(runs...)); got != 240 {
+		t.Fatalf("walked %d distinct closes, want all 240", got)
+	}
+	for i := 1; i < len(runs); i++ {
+		if runs[i].since.Before(runs[i-1].since) {
+			t.Fatalf("since moved backwards: run %d at %s, run %d at %s", i, stamp(runs[i-1].since), i+1, stamp(runs[i].since))
+		}
+	}
+}
+
+// TestCrossRigDepsClampWarns pins that a cursor older than MAX_LOOKBACK
+// reports the interval the clamp drops, and a cursor inside it does not.
+func TestCrossRigDepsClampWarns(t *testing.T) {
+	stale := t.TempDir()
+	seedCrossRigDepsCursor(t, stale, time.Now().UTC().Add(-72*time.Hour))
+	run := runCrossRigDepsWithState(t, crossRigDepsGC("[]", ""), stale)
+	mustSucceed(t, run)
+	if got := strings.Count(run.out, "lookback limit"); got != 1 {
+		t.Fatalf("want exactly one clamp warning, got %d:\n%s", got, run.out)
+	}
+	fresh := t.TempDir()
+	seedCrossRigDepsCursor(t, fresh, time.Now().UTC().Add(-5*time.Minute))
+	quiet := runCrossRigDepsWithState(t, crossRigDepsGC("[]", ""), fresh)
+	mustSucceed(t, quiet)
+	if strings.Contains(quiet.out, "lookback limit") {
+		t.Fatalf("an in-range cursor must not warn, got:\n%s", quiet.out)
+	}
+}
+
+// TestCrossRigDepsMalformedMaxWalksFallsBack pins that a malformed or zero
+// CROSS_RIG_MAX_WALKS warns and falls back to the default of 100.
+func TestCrossRigDepsMalformedMaxWalksFallsBack(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	rows := make([]fixtureRow, 0, 101)
+	for i := 0; i < 101; i++ {
+		rows = append(rows, datedRow(fmt.Sprintf("ga-m%03d", i), now.Add(-time.Duration(200-i)*time.Minute), 1))
+	}
+	gc := crossRigDepsFixtureGC(writeFixture(t, rows), "")
+	for _, bad := range []string{"abc", "0"} {
+		stateDir := t.TempDir()
+		seedCrossRigDepsCursor(t, stateDir, hoursAgo(now, 10))
+		run := runCrossRigDepsWithState(t, gc, stateDir, "CROSS_RIG_MAX_WALKS="+bad)
+		mustSucceed(t, run)
+		if !strings.Contains(run.out, `ignoring malformed CROSS_RIG_MAX_WALKS="`+bad+`"; using 100`) {
+			t.Fatalf("%q must warn, got:\n%s", bad, run.out)
+		}
+		if got := len(walkedIDs(run.log)); got != 100 {
+			t.Fatalf("%q must fall back to 100 walks, got %d", bad, got)
+		}
+	}
+}
+
+// TestCrossRigDepsUnwritableStateWarnsOncePerRun pins that checkpointing
+// after every walk does not repeat the write warning on every walk.
+func TestCrossRigDepsUnwritableStateWarnsOncePerRun(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	rows := []fixtureRow{
+		datedRow("ga-u1", now.Add(-3*time.Minute), 1), datedRow("ga-u2", now.Add(-2*time.Minute), 1),
+		datedRow("ga-u3", now.Add(-time.Minute), 1),
+	}
+	run := runCrossRigDepsWithState(t, crossRigDepsFixtureGC(writeFixture(t, rows), ""), filepath.Join(blocker, "state"))
+	mustSucceed(t, run)
+	if got := strings.Count(run.out, "could not write"); got != 1 {
+		t.Fatalf("want one write warning per run, got %d:\n%s", got, run.out)
 	}
 }
