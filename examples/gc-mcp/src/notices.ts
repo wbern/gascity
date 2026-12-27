@@ -20,7 +20,7 @@ export const NOTICE_BUDGET_MS = 750;
 const MAX_HANDLES_READ = 50;
 const MAX_SCOPES = 64;
 /** Tools whose results never carry a notice: the notice queue's own tools, the lock and shell, and the owner's tmux sessions outside Gas City. */
-export const NOTICE_EXCLUDED_TOOLS: ReadonlySet<string> = new Set(["whos_next", "unlock", "lock_now", "unlock_status", "run_command", "list_external_sessions", "peek_external_session", "send_to_external_session"]);
+export const NOTICE_EXCLUDED_TOOLS: ReadonlySet<string> = new Set(["whos_next", "unlock", "lock_now", "unlock_status", "run_command", "list_external_sessions", "peek_external_session", "send_to_external_session", "catch_up"]);
 
 /** A result that says nothing happened, or was not allowed: no notice rides on a refusal. (Unlike tool-manifest's declined(), found:false and wait_stopped results still carry one.) */
 export const isRefusal = (s: Record<string, unknown>): boolean => s.allowed === false || s.sent === false || s.ran === false;

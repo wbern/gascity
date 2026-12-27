@@ -257,3 +257,37 @@ describe("catch-up scope key", () => {
   });
   it("an unset owner id (no ChatGPT client) never matches", () => expect(scopeKey(["claude-static", undefined], "x")).toBe("client:x"));
 });
+
+describe("catch-up store: confirming a recap and an event log reset", () => {
+  it("confirmRecap marks an unconfirmed recap heard, leaves a pending window alone, and does nothing else", () => {
+    const { store, clock } = setup();
+    store.begin("owner", win(10, 50, clock.t));
+    clock.t += PENDING_TTL_MS;                                   // the timer commits it unconfirmed
+    store.begin("owner", win(50, 80, clock.t));                  // a newer answer is now pending
+    expect(store.get("owner").last_recap).toEqual({ from: m(10), through: m(50), confirmed: false });
+    expect(store.confirmRecap("owner")).toBe(true);
+    expect(store.get("owner")).toMatchObject({ last_recap: { through: m(50), confirmed: true }, committed: m(50), pending: { through: m(80) } });
+    expect(store.confirmRecap("owner")).toBe(false);             // already heard
+    expect(store.confirmRecap("nobody")).toBe(false);
+  });
+
+  it("confirmRecap runs the ten-minute timer first, so an expired pending becomes the recap that is confirmed", () => {
+    const { store, clock } = setup();
+    store.begin("owner", win(10, 50, clock.t));
+    clock.t += PENDING_TTL_MS;
+    expect(store.confirmRecap("owner")).toBe(true);
+    expect(store.get("owner")).toMatchObject({ pending: null, committed: m(50), last_recap: { confirmed: true } });
+  });
+
+  it("an event log reset (a lower seq read strictly later) moves the bookmark to the new head; a lower seq read earlier never lowers it", () => {
+    const { store } = setup();
+    store.begin("owner", { from: m(0, 1), through: m(500, 1000), answered_at: T0 });
+    store.touch("owner", { tool: "briefing", page: false });
+    store.begin("owner", { from: m(0, 1), through: m(40, 2000), answered_at: T0 });   // the log restarted: seq 40, read later
+    store.touch("owner", { tool: "briefing", page: false });
+    expect(store.get("owner").committed).toEqual(m(40, 2000));
+    store.begin("owner", { from: m(0, 1), through: m(30, 1500), answered_at: T0 });   // an older, concurrent answer
+    store.touch("owner", { tool: "briefing", page: false });
+    expect(store.get("owner").committed).toEqual(m(40, 2000));
+  });
+});

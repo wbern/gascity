@@ -27,7 +27,7 @@ function touchCatchUp(deps: Deps, who: WriteCtx | undefined, tool: string, args:
 export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
   // The voice hold and quiet wording are for the legacy era: a Tasks request carries a long wait itself and keeps its tools and results exactly as they were.
   const deps: Deps = tasks ? { ...allDeps, voiceHoldS: undefined, voiceQuietFollow: undefined } : allDeps;
-  const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor(deps.noticeStore?.enabled === true), ...(tasks ? { extensions: [tasks.extension] } : {}) });
+  const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor(deps.noticeStore?.enabled === true, deps.catchUpOn === true), ...(tasks ? { extensions: [tasks.extension] } : {}) });
   for (const t of buildTools(deps, who)) {
     server.registerTool(
       t.name,

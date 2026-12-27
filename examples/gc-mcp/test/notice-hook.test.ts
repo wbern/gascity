@@ -348,7 +348,8 @@ describe("attention notices: exclusions", () => {
       expect((await w.call({ name })).att, name).toBeUndefined();
       expect(w.store.unannounced().length, name).toBeLessThanOrEqual(1);
     }
-    expect(NOTICE_EXCLUDED_TOOLS.size).toBe(8);
+    expect(NOTICE_EXCLUDED_TOOLS.has("catch_up")).toBe(true);   // its needs-you section already covers notices
+    expect(NOTICE_EXCLUDED_TOOLS.size).toBe(9);
   });
 
   it("an error result and a refusal never carry one, but found:false and wait_stopped results do", async () => {
