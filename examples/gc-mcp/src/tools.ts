@@ -30,6 +30,7 @@ import type { AmbientNotices } from "./notice-ambient.js";
 import type { CatchUpStore } from "./catch-up-state.js";
 import { buildWhosNextTool } from "./whos-next.js";
 import { whatsNewFull } from "./whats-new-full.js";
+import { buildCatchUpTools } from "./catch-up.js";
 
 export interface ToolDef {
   name: string;
@@ -112,6 +113,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     ...buildTranscriptTools(d, who),
     ...buildApiReadTools(d, who),
     ...buildBriefingTools(d, who),
+    ...buildCatchUpTools(d, who),
     ...(d.catalog === false ? [] : buildCatalogTools(d, who)),
     {
       name: "city_status", title: "Quick health check of the city",
@@ -231,7 +233,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "whats_new", title: "What happened recently",
-      description: "Use when the person asks what happened or what is new in a window like 30m, 2h or 1d. Summarises the recent changes in the city.",
+      description: d.catchUpOn === true ? "Raw event counts for a window. For what did I miss or how's it going, use catch_up." : "Use when the person asks what happened or what is new in a window like 30m, 2h or 1d. Summarises the recent changes in the city.",
       inputShape: { since: z.string().max(8).optional() }, annotations: RO,
       handler: guard(async (a) => {
         const since = toGoDuration(a.since ?? "30m");

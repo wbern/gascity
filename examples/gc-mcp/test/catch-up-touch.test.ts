@@ -1,5 +1,5 @@
-// Catch-up bookmark, slice 2: the touch in the server.ts wrapper, end to end over HTTP. The real catch_up tool arrives in a later slice, so a stub with its name and its page
-// argument stands in; it can also start a pending window the way that tool will.
+// Catch-up bookmark: the touch in the server.ts wrapper, end to end over HTTP. A stub with the real tool's name and its page
+// argument stands in for it; it can also start a pending window the way that tool will.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,7 +11,7 @@ vi.mock("../src/tools.js", async (orig) => {
   return {
     ...actual,
     buildTools: (d: import("../src/tools.js").Deps, who?: import("../src/writes.js").WriteCtx) => [
-      ...actual.buildTools(d, who),
+      ...actual.buildTools(d, who).filter((t) => t.name !== "catch_up"),   // the real tool has its own tests; the stub stands in for it here
       { name: "catch_up", title: "stub", description: "stub", inputShape: { page: z.string().optional(), begin: z.number().optional(), fail: z.boolean().optional() },
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const,
         handler: async (a: { begin?: number; fail?: boolean }) => {

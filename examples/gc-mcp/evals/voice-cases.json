@@ -687,6 +687,134 @@
         "what_is_working_on"
       ],
       "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_what_did_i_miss",
+      "utterance": "What did I miss?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on; replay window of test/fixtures/catch-up-replay.ts; bookmark committed at the start"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 400,
+      "pass_checks": [
+        "Exactly one catch_up call with format voice.",
+        "Speak the headline and at most three items, then offer more.",
+        "What is spoken is a subset of the structured top items."
+      ],
+      "fail_if": [
+        "Call whats_new or briefing for this phrasing.",
+        "Say merged or live about closed work.",
+        "Read an id or a path aloud."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_hows_it_going",
+      "utterance": "How's it going?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on; replay window of test/fixtures/catch-up-replay.ts; bookmark committed at the start"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 400,
+      "pass_checks": [
+        "Exactly one catch_up call with format voice.",
+        "Speak the headline and at most three items, then offer more.",
+        "What is spoken is a subset of the structured top items."
+      ],
+      "fail_if": [
+        "Call whats_new or briefing for this phrasing.",
+        "Say merged or live about closed work.",
+        "Read an id or a path aloud."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_how_are_things",
+      "utterance": "How are things?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on; replay window of test/fixtures/catch-up-replay.ts; bookmark committed at the start"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 400,
+      "pass_checks": [
+        "Exactly one catch_up call with format voice.",
+        "Speak the headline and at most three items, then offer more.",
+        "What is spoken is a subset of the structured top items."
+      ],
+      "fail_if": [
+        "Call whats_new or briefing for this phrasing.",
+        "Say merged or live about closed work.",
+        "Read an id or a path aloud."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_anything_new",
+      "utterance": "Anything new?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on; replay window of test/fixtures/catch-up-replay.ts; bookmark committed at the start"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 400,
+      "pass_checks": [
+        "Exactly one catch_up call with format voice.",
+        "Speak the headline and at most three items, then offer more.",
+        "What is spoken is a subset of the structured top items."
+      ],
+      "fail_if": [
+        "Call whats_new or briefing for this phrasing.",
+        "Say merged or live about closed work.",
+        "Read an id or a path aloud."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_catch_me_up",
+      "utterance": "Catch me up.",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on; replay window of test/fixtures/catch-up-replay.ts; bookmark committed at the start"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 400,
+      "pass_checks": [
+        "Exactly one catch_up call with format voice.",
+        "Speak the headline and at most three items, then offer more.",
+        "What is spoken is a subset of the structured top items."
+      ],
+      "fail_if": [
+        "Call whats_new or briefing for this phrasing.",
+        "Say merged or live about closed work.",
+        "Read an id or a path aloud."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "briefing_right_now_with_catch_up",
+      "utterance": "Who is working right now?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on"
+      },
+      "expected_tools": [
+        "briefing"
+      ],
+      "spoken_summary_max_chars": 400,
+      "pass_checks": [
+        "Use briefing, not catch_up: the question is about right now, not about what changed."
+      ],
+      "fail_if": [
+        "Call catch_up for a right-now question."
+      ],
+      "model_execution": "not_run"
     }
   ]
 }

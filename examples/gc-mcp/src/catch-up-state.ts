@@ -49,6 +49,8 @@ export function scopeKey(ownerIds: readonly (string | undefined)[], clientId: st
 }
 
 const higher = (a: Mark, b: Mark): Mark => (b.seq > a.seq ? b : a);
+/** The bookmark after a commit: the higher seq, unless the event log was reset (a lower seq that was read strictly later), which restarts it from the new head. */
+const advance = (a: Mark, b: Mark): Mark => (b.seq > a.seq || (b.seq < a.seq && b.at > a.at) ? b : a);
 const lower = (a: Mark, b: Mark): Mark => (b.seq < a.seq ? b : a);
 
 /** Two begins over one pending: the larger window wins, and the gap news merges so that nothing either answer left unread is skipped. */
@@ -77,7 +79,7 @@ function applyGap(gap: Range | null, next: GapNext, now: number): Range | null {
 function commitPending(r: z.infer<typeof scopeRecord>, confirmed: boolean, now: number): z.infer<typeof scopeRecord> {
   const p = r.pending;
   if (!p) return r;
-  return { ...r, committed: r.committed ? higher(r.committed, p.through) : p.through, last_recap: { from: p.from, through: p.through, confirmed },
+  return { ...r, committed: r.committed ? advance(r.committed, p.through) : p.through, last_recap: { from: p.from, through: p.through, confirmed },
     gap: p.gap_next ? applyGap(r.gap, p.gap_next, now) : r.gap, pending: null, updated_at: now };
 }
 
@@ -147,6 +149,14 @@ export class CatchUpStore {
     if (this.off) return false;
     const base = r ?? { key: scope, committed: null, last_recap: null, pending: null, gap: null, updated_at: this.now() };
     return this.save({ ...base, pending: base.pending ? mergePending(base.pending, parsed) : parsed, updated_at: this.now() });
+  }
+
+  /** The newest recap was read out again, so it counts as heard. The only state write a repeat makes; false when there is no unconfirmed recap to mark. */
+  confirmRecap(scope: string): boolean {
+    if (this.off) return false;
+    const r = this.fresh(scope);
+    if (this.off || !r?.last_recap || r.last_recap.confirmed) return false;
+    return this.save({ ...r, last_recap: { ...r.last_recap, confirmed: true }, updated_at: this.now() });
   }
 
   /** A tool result reached the person. It confirms a pending answer unless it is a catch_up call without a page token. Writes only when a pending exists. */

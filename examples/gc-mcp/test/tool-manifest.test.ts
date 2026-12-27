@@ -19,11 +19,11 @@ const dirs: string[] = [];
 let s: Booted | undefined;
 afterEach(() => { s?.close(); s = undefined; dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })); });
 
-/** The names of every tool the server can register with every switch on: writes, step-up, shell, external tmux and attention notices. */
+/** The names of every tool the server can register with every switch on: writes, step-up, shell, external tmux, attention notices and catch-up. */
 async function allRegisteredTools(): Promise<string[]> {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-manifest-")); dirs.push(cwd);
   s = await boot({ writes: { enabled: true }, stepup: { secret: SECRET }, shell: { cwd }, external: { sockets: ["ken"], exec: (async () => ({ stdout: "", stderr: "", code: 0 })) as any, debounceMs: 0 },
-    noticeStateFile: path.join(cwd, "notice-state.json"), deps: { attentionNotices: true } } as any);
+    noticeStateFile: path.join(cwd, "notice-state.json"), catchUpStateFile: path.join(cwd, "catch-up-state.json"), deps: { attentionNotices: true, catchUpOn: true } } as any);
   const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
   return (await s.tools(tok)).map((t) => t.name as string);
 }

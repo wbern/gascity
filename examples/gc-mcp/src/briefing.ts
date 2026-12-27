@@ -15,6 +15,8 @@ import type { WriteCtx } from "./writes.js";
 
 export const BRIEFING_MAX = 400;          // voice only: the text shape is never clipped to this
 export const BRIEFING_FORMATS = ["text", "voice"] as const;
+/** With catch_up listed (GC_MCP_CATCH_UP), briefing keeps only the right-now phrasings; "how's it going" and the while-away ones move to catch_up. */
+const BRIEFING_DESCRIPTION_CATCH_UP = "Use when the person asks how their agents are doing right now, who is working, or who is waiting. A SUMMARY of the current state: what needs them first, who is working on what, mail that matters. For what changed while they were away, use catch_up. Expand each needs-you item with the tool named at the end before you answer. Default text keeps full names and ids; pass format voice only when speaking aloud.";
 const TEXT_LIST_MAX = 50;                   // per list in the text shape; past it, an explicit count says what was not listed
 const TEXT_FIELD_MAX = 300;                 // one untrusted title, question or subject in the text shape
 const FIRST_WINDOW_MS = 12 * 3_600_000;
@@ -118,7 +120,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
   return [
     {
       name: "briefing", title: "Ask how the agents are doing",
-      description: "Use when the person asks how are my agents doing, how are things, or is anything going on. A SUMMARY: what needs them first, who is working on what, what finished, mail that matters. Expand each needs-you item with the tool named at the end before you answer. Default text keeps full names and ids; pass format voice only when speaking aloud.",
+      description: d.catchUpOn === true ? BRIEFING_DESCRIPTION_CATCH_UP : "Use when the person asks how are my agents doing, how are things, or is anything going on. A SUMMARY: what needs them first, who is working on what, what finished, mail that matters. Expand each needs-you item with the tool named at the end before you answer. Default text keeps full names and ids; pass format voice only when speaking aloud.",
       inputShape: { format: z.enum(BRIEFING_FORMATS).optional() }, annotations: RO,
       handler: guard(async (a: { format?: (typeof BRIEFING_FORMATS)[number] }) => {
         const format = a?.format ?? "text";
