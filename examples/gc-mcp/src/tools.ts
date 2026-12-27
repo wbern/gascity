@@ -27,6 +27,7 @@ import { withSeenMarking } from "./notice-seen.js";
 import type { SharedTurnCache } from "./anything-back.js";
 import type { NoticeRefresher } from "./notices.js";
 import type { AmbientNotices } from "./notice-ambient.js";
+import type { CatchUpStore } from "./catch-up-state.js";
 import { buildWhosNextTool } from "./whos-next.js";
 import { whatsNewFull } from "./whats-new-full.js";
 
@@ -73,6 +74,8 @@ export interface Deps {
   voiceLine?: boolean;          // GC_MCP_VOICE_LINE: send_to_session takes voice, one standard spoken-conversation line, reply_words 60 by default
   // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
   whatsNewFull?: boolean;       // GC_MCP_WHATS_NEW_FULL (default OFF): whats_new walks the whole window, counts it honestly and names failing orders (src/whats-new-full.ts)
+  catchUpOn?: boolean;          // GC_MCP_CATCH_UP (default OFF): the per-owner catch-up bookmark (src/catch-up-state.ts)
+  catchUp?: CatchUpStore;       // catch-up-state.json; set by createApp only when the flag is on, so flag off never reads or writes the file
   catalog?: boolean;            // GC_MCP_CATALOG: the skills catalog and one agent's configuration (src/catalog.ts)
   // GC_MCP_ATTENTION_NOTICES (default OFF; needs anythingBack): agents' answers and questions surface once in a later tool result (src/notices.ts).
   attentionNotices?: boolean;   // GC_MCP_ATTENTION_NOTICES

@@ -15,6 +15,14 @@ export function toContent(r: { text: string; structured: Record<string, unknown>
   return contentBlocks(r);
 }
 
+/** A tool result reached the person: confirm the answer a catch_up call left pending in their scope. Only a catch_up call carrying a page token counts as a later call. */
+function touchCatchUp(deps: Deps, who: WriteCtx | undefined, tool: string, args: unknown): void {
+  const scope = deps.catchUp?.scopeOf(who?.principal ?? who?.client);
+  if (!deps.catchUp || !scope) return;
+  const page = (args as { page?: unknown } | null | undefined)?.page;
+  deps.catchUp.touch(scope, { tool, page: typeof page === "string" && page !== "" });
+}
+
 /** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
 export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
   // The voice hold and quiet wording are for the legacy era: a Tasks request carries a long wait itself and keeps its tools and results exactly as they were.
@@ -31,6 +39,7 @@ export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, w
           const r = await runMaybeAsTask(t, (args ?? {}) as Record<string, unknown>, ctx, tasks, who);
           // write tools audit themselves (redacted preview, outcome); their arguments never go through the generic line
           onCall?.({ tool: t.name, args: t.isWrite || t.secretArgs ? undefined : args, ok: true, ms: Date.now() - t0, chars: "task" in r ? 0 : r.text.length, shape });
+          touchCatchUp(deps, who, t.name, args);
           if ("task" in r) return r.task;
           // An attention notice rides as its own first text block AND in structuredContent.notices; the audit line above counted only the tool's own text.
           const notice = await attachNotice(deps, who, t, args, r);

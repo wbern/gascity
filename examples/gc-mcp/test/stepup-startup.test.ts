@@ -37,6 +37,13 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain("GC_MCP_WHATS_NEW_FULL must be 0 or 1");
   });
+  it("catch up: off when unset, ON with 1 naming its state file, and any other value refuses to start naming the variable", () => {
+    expect(startMain({}).err).toContain("gc-mcp: catch up off");
+    expect(startMain({ GC_MCP_CATCH_UP: "1" }).err).toContain("gc-mcp: catch up ON (state catch-up-state.json)");
+    const r = startMain({ GC_MCP_CATCH_UP: "2" });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("GC_MCP_CATCH_UP must be 0 or 1");
+  });
   it("voice hold and quiet follow: off when unset, stated in the log, and a value out of range or a typo refuses to start naming the variable", () => {
     expect(startMain({}).err).toContain("gc-mcp: voice hold off, quiet follow off");
     expect(startMain({ GC_MCP_VOICE_HOLD_S: "90", GC_MCP_VOICE_QUIET_FOLLOW: "1" }).err).toContain("gc-mcp: voice hold 90 s, quiet follow ON");
