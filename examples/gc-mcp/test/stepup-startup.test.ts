@@ -30,6 +30,13 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/GC_MCP_STEPUP_TOTP must be 0 or 1/);
   });
+  it("whats_new full window: off when unset, ON with 1, and any other value refuses to start", () => {
+    expect(startMain({}).err).toContain("gc-mcp: whats_new full window off");
+    expect(startMain({ GC_MCP_WHATS_NEW_FULL: "1" }).err).toContain("gc-mcp: whats_new full window ON");
+    const r = startMain({ GC_MCP_WHATS_NEW_FULL: "2" });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("GC_MCP_WHATS_NEW_FULL must be 0 or 1");
+  });
   it("voice hold and quiet follow: off when unset, stated in the log, and a value out of range or a typo refuses to start naming the variable", () => {
     expect(startMain({}).err).toContain("gc-mcp: voice hold off, quiet follow off");
     expect(startMain({ GC_MCP_VOICE_HOLD_S: "90", GC_MCP_VOICE_QUIET_FOLLOW: "1" }).err).toContain("gc-mcp: voice hold 90 s, quiet follow ON");
