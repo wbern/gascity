@@ -54,6 +54,15 @@ __SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # (which re-forks dep list for every close in it) but by `pending`, so one
 # stuck close costs one retry per run, not a 24h re-scan.
 #
+# Zero-dependent filter: the query rows carry bd's dependent_count (the number
+# of blocks dependents). A close whose count is the number 0 is not walked,
+# which keeps the bulk of a window (mostly wisps with no dependents) free of
+# `dep list` forks. Scope: this is the bd v1.3.4 contract, where count 0
+# implies an empty `dep list` on the store that answered the query. It is not
+# proven when a relocated class binding answers `dep list` in-process, nor
+# for HTTP-backed stores whose client may print 0 without computing counts.
+# A missing or non-numeric count still walks, and pending ids always walk.
+#
 # Durations accept Ns / Nm / Nh; a bare number means minutes (the old
 # CROSS_RIG_LOOKBACK semantics). Malformed values fall back to the default
 # with a warning on stderr.
@@ -181,7 +190,13 @@ fi
 JQ_EPOCH='def epoch: (if type == "string" then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor) catch null) else null end);'
 WORK=$(printf '%s\n%s\n' "$STATE" "$CLOSED" | jq -r -s "$JQ_EPOCH"'
     .[0] as $st
-    | ([.[1][] | {id, t: (.closed_at | epoch)}]
+    | ([.[1][]
+        # Filter A: a row whose dependent_count is the number 0 has no blocks
+        # dependents, so its `dep list` is provably empty. A missing, null or
+        # non-numeric count still walks. Pending ids come back in through the
+        # second list below, so a retry is never filtered.
+        | select(((.dependent_count | type) == "number" and .dependent_count == 0) | not)
+        | {id, t: (.closed_at | epoch)}]
        + [$st.pending | to_entries[] | {id: .key, t: .value}])
     | unique_by(.id)
     # Skip a close only if it was handled at this same closed_at: a bead

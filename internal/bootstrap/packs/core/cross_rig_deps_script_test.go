@@ -646,3 +646,94 @@ func TestCrossRigDepsReopenedCloseInOverlapIsRewalked(t *testing.T) {
 		t.Fatalf("the same close must not be walked twice, log:\n%s", third.log)
 	}
 }
+
+// closeRow is one bd query row with an explicit dependent_count literal
+// (raw JSON: "0", "2", `"x"`, or "" to omit the field).
+type closeRow struct {
+	id    string
+	at    time.Time
+	count string
+}
+
+// rowsJSON renders a bd query result for the rows, in the given order.
+func rowsJSON(rows ...closeRow) string {
+	parts := make([]string, 0, len(rows))
+	for _, r := range rows {
+		count := ""
+		if r.count != "" {
+			count = `,"dependent_count":` + r.count
+		}
+		parts = append(parts, `{"id":"`+r.id+`","status":"closed","closed_at":"`+stamp(r.at)+`"`+count+`}`)
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// TestCrossRigDepsSkipsZeroDependentCloses pins filter A: a close whose
+// query row proves zero blocks dependents costs no `dep list` fork, while a
+// positive, missing or non-numeric count still walks. Filtered rows still
+// feed the cursor.
+func TestCrossRigDepsSkipsZeroDependentCloses(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	rows := rowsJSON(
+		closeRow{"ga-a", now.Add(-time.Minute), "0"},
+		closeRow{"ga-b", now.Add(-4 * time.Minute), "2"},
+		closeRow{"ga-c", now.Add(-3 * time.Minute), ""},
+		closeRow{"ga-d", now.Add(-2 * time.Minute), `"x"`},
+	)
+	run := runCrossRigDepsWithState(t, crossRigDepsGC(rows, ""), stateDir)
+	mustSucceed(t, run)
+	if strings.Contains(run.log, "dep list ga-a") {
+		t.Fatalf("a zero-dependent close must not be walked, log:\n%s", run.log)
+	}
+	for _, id := range []string{"ga-b", "ga-c", "ga-d"} {
+		if !strings.Contains(run.log, "dep list "+id+" ") {
+			t.Fatalf("%s must still be walked, log:\n%s", id, run.log)
+		}
+	}
+	st, _ := readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != now.Add(-time.Minute).Unix() {
+		t.Fatalf("filtered rows must still feed the cursor, state = %+v", st)
+	}
+	if _, ok := st.Done["ga-a"]; ok {
+		t.Fatalf("a filtered close must not be recorded as done, state = %+v", st)
+	}
+}
+
+// TestCrossRigDepsPendingWalksDespiteZeroDependentCount pins that a pending
+// retry is always walked: its row's count says nothing about a failed
+// conversion in flight.
+func TestCrossRigDepsPendingWalksDespiteZeroDependentCount(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	at := now.Add(-time.Minute)
+	seedCrossRigDepsState(t, stateDir, `{"cursor":`+strconv.FormatInt(now.Add(-5*time.Minute).Unix(), 10)+
+		`,"done":{},"pending":{"ga-p":`+strconv.FormatInt(at.Unix(), 10)+`}}`)
+	run := runCrossRigDepsWithState(t, crossRigDepsGC(rowsJSON(closeRow{"ga-p", at, "0"}), ""), stateDir)
+	mustSucceed(t, run)
+	if !strings.Contains(run.log, "dep list ga-p ") {
+		t.Fatalf("a pending close must be walked despite count 0, log:\n%s", run.log)
+	}
+}
+
+// TestCrossRigDepsStaleCursorAllZeroRowsMakesNoForks pins the spiral
+// breaker: a stale cursor with a window full of zero-dependent closes
+// makes no `dep list` and no `rig list` call, and the cursor catches up.
+func TestCrossRigDepsStaleCursorAllZeroRowsMakesNoForks(t *testing.T) {
+	stateDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	seedCrossRigDepsCursor(t, stateDir, now.Add(-25*time.Hour))
+	newest := now.Add(-time.Minute)
+	run := runCrossRigDepsWithState(t, crossRigDepsGC(rowsJSON(
+		closeRow{"ga-x", now.Add(-2 * time.Hour), "0"},
+		closeRow{"ga-y", newest, "0"},
+	), ""), stateDir)
+	mustSucceed(t, run)
+	if strings.Contains(run.log, "dep list") || strings.Contains(run.log, "rig list") {
+		t.Fatalf("an all-zero window must fork nothing, log:\n%s", run.log)
+	}
+	st, _ := readCrossRigDepsState(t, stateDir)
+	if st.Cursor == nil || *st.Cursor != newest.Unix() {
+		t.Fatalf("cursor = %v, want newest %d", st.Cursor, newest.Unix())
+	}
+}
