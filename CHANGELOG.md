@@ -1278,6 +1278,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`cross-rig-deps` converges from a backlog instead of timing out forever.**
+  The order resumes from its last cursor and saved state only at the end of a
+  run, so one interrupted run could leave a window of thousands of closes,
+  each costing a `dep list` fork; every run after it hit the 5m order timeout
+  before saving and the cursor never moved again. The script now skips closes
+  whose query row proves zero blocks dependents (`dependent_count` of `0`),
+  walks at most `CROSS_RIG_MAX_WALKS` closes per run (default 100), oldest
+  first, and saves state after every walk, so a capped or killed run leaves
+  the cursor just before the oldest unhandled close. A capped run exits 0 and
+  prints one summary line. A cursor older than `CROSS_RIG_MAX_LOOKBACK` now
+  warns with the interval it drops.
+
 - **Adopting or restarting with a bd store bound to a loopback Dolt server
   gc does not run works.** A store `bd init --server --external` bound to a
   dolt sql-server on `127.0.0.1`/`localhost`/`::1` was classified as gc's own

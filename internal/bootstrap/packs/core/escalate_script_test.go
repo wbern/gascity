@@ -34,6 +34,16 @@ func fakeGCBin(t *testing.T, body string) (binDir, logPath string) {
 // the fake gc, and then appends extraEnv.
 func runPackScript(t *testing.T, script, binDir string, skipEnv map[string]struct{}, extraEnv []string, args ...string) (string, error) {
 	t.Helper()
+	cmd := packScriptCommand(t, script, binDir, skipEnv, extraEnv, args...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// packScriptCommand builds, without starting, the command runPackScript runs.
+// Tests that need to control the process (its group, signals) start it
+// themselves.
+func packScriptCommand(t *testing.T, script, binDir string, skipEnv map[string]struct{}, extraEnv []string, args ...string) *exec.Cmd {
+	t.Helper()
 	cmd := exec.Command("bash", append([]string{script}, args...)...)
 	inherited := os.Environ()
 	env := make([]string, 0, len(inherited)+2+len(extraEnv))
@@ -52,8 +62,7 @@ func runPackScript(t *testing.T, script, binDir string, skipEnv map[string]struc
 	env = append(env, "GC_PACK_STATE_DIR="+t.TempDir())
 	env = append(env, extraEnv...)
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return cmd
 }
 
 // escalationEnvKeys are the escalate.sh settings each test supplies itself. A
