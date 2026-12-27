@@ -209,6 +209,10 @@ console.error(`gc-mcp: catalog ${catalog ? "ON" : "off"}`);
 let whatsNewFullOn: boolean;
 try { whatsNewFullOn = flag("GC_MCP_WHATS_NEW_FULL", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: whats_new full window ${whatsNewFullOn ? "ON" : "off"}`);
+// Catch-up bookmark, OFF unless set to 1: remembers per owner where the person last caught up with the city (src/catch-up-state.ts). It changes no tool result by itself; the state lives in catch-up-state.json.
+let catchUpOn: boolean;
+try { catchUpOn = flag("GC_MCP_CATCH_UP", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: catch up ${catchUpOn ? "ON (state catch-up-state.json)" : "off"}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -243,6 +247,7 @@ const { app } = createApp({
     voiceQuietFollow,
     catalog,
     whatsNewFull: whatsNewFullOn,
+    catchUpOn,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,
@@ -258,6 +263,7 @@ const { app } = createApp({
   stateFile: path.join(stateDir, "oauth-state.json"),
   replyStateFile: path.join(stateDir, "reply-state.json"),
   noticeStateFile: path.join(stateDir, "notice-state.json"),
+  catchUpStateFile: path.join(stateDir, "catch-up-state.json"),
   tasksFile: path.join(stateDir, "tasks.json"),
   sendJournalFile: path.join(stateDir, "send-journal.json"),
   controlDir: stateDir,

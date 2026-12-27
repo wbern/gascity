@@ -1,0 +1,159 @@
+// Catch-up bookmark (GC_MCP_CATCH_UP): where the person last caught up with the city, kept per owner across apps. An answer does not move the bookmark when it is built:
+// it leaves a pending window, which commits when something later proves the answer was delivered (any later successful tool result in the scope, a page call) or, failing
+// that, ten minutes after the answer (lazily, at the next access, marked unconfirmed). The store is its own file, never reply-state.json or notice-state.json, whose strict
+// parses would make a rolled-back binary refuse new fields. A corrupt or unwritable file turns the store off only. One server process owns the file.
+import { z } from "zod";
+import { loadPrivateJson, savePrivateJson } from "./private-json.js";
+
+/** A pending window that nothing confirmed commits (unconfirmed) this long after it was answered. */
+export const PENDING_TTL_MS = 10 * 60_000;
+/** A gap older than this is cut: nothing older than a week is covered. */
+export const MAX_GAP_AGE_MS = 7 * 86_400_000;
+export const MAX_SCOPES = 32;
+const MAX_KEY_CHARS = 100;
+/** The scope for the owner's static clients (Claude app, Claude desktop, Claude Code, ChatGPT). */
+export const OWNER_SCOPE = "owner";
+
+const mark = z.object({ seq: z.number().int().nonnegative(), at: z.number().int().nonnegative() }).strict();
+/** A position in the event log: its sequence number and the time it was read. */
+export type Mark = z.infer<typeof mark>;
+const range = z.object({ from: mark, to: mark }).strict();
+/** A stretch of the event log: from.seq is the exclusive start, to.seq the inclusive end. */
+export type Range = z.infer<typeof range>;
+const gapNext = z.object({ read_through: mark.optional(), add: range.optional() }).strict();
+/** What an answer says about the stored gap: how far down it read (read_through) and/or a new unread range (add). Applied only when the answer commits. */
+export type GapNext = z.infer<typeof gapNext>;
+const pendingWindow = z.object({ from: mark, through: mark, answered_at: z.number().int().nonnegative(), gap_next: gapNext.optional() }).strict();
+/** An answer given but not yet known to be heard. */
+export type PendingWindow = z.infer<typeof pendingWindow>;
+const lastRecap = z.object({ from: mark, through: mark, confirmed: z.boolean() }).strict();
+/** The newest committed window; confirmed is false when it committed by the timer alone. */
+export type LastRecap = z.infer<typeof lastRecap>;
+const scopeRecord = z.object({
+  key: z.string().min(1).max(MAX_KEY_CHARS),
+  committed: mark.nullable(),
+  last_recap: lastRecap.nullable(),
+  pending: pendingWindow.nullable(),
+  gap: range.nullable(),
+  updated_at: z.number().int().nonnegative(),
+}).strict();
+const snapshot = z.object({ version: z.literal(1), scopes: z.array(scopeRecord).max(MAX_SCOPES) }).strict();
+
+/** One scope's bookmark, as `get` returns it. */
+export interface CatchUpState { committed: Mark | null; pending: PendingWindow | null; last_recap: LastRecap | null; gap: Range | null }
+
+/** The scope a caller's bookmark lives under: the owner's static client ids share one; any other client id is its own; no id (or "?") has none. */
+export function scopeKey(ownerIds: readonly (string | undefined)[], clientId: string | undefined): string | undefined {
+  if (!clientId || clientId === "?") return undefined;
+  return ownerIds.includes(clientId) ? OWNER_SCOPE : `client:${clientId}`;
+}
+
+const higher = (a: Mark, b: Mark): Mark => (b.seq > a.seq ? b : a);
+const lower = (a: Mark, b: Mark): Mark => (b.seq < a.seq ? b : a);
+
+/** Two begins over one pending: the larger window wins, and the gap news merges so that nothing either answer left unread is skipped. */
+function mergePending(old: PendingWindow, next: PendingWindow): PendingWindow {
+  const win = next.through.seq > old.through.seq ? next : old;
+  const [a, b] = [old.gap_next, next.gap_next];
+  const read = a?.read_through && b?.read_through ? higher(a.read_through, b.read_through) : undefined;
+  const add = a?.add && b?.add ? { from: lower(a.add.from, b.add.from), to: higher(a.add.to, b.add.to) } : (a?.add ?? b?.add);
+  const merged: GapNext = { ...(read ? { read_through: read } : {}), ...(add ? { add } : {}) };
+  const { gap_next: _dropped, ...window } = win;
+  return Object.keys(merged).length ? { ...window, gap_next: merged } : window;
+}
+
+/** The stored gap after a commit: shrink or clear, then merge, then cut at seven days. */
+function applyGap(gap: Range | null, next: GapNext, now: number): Range | null {
+  let g = gap;
+  if (next.read_through && g) g = next.read_through.seq <= g.from.seq ? null : { from: g.from, to: next.read_through };
+  if (next.add) g = g ? { from: lower(g.from, next.add.from), to: higher(g.to, next.add.to) } : next.add;
+  if (!g) return null;
+  const limit = now - MAX_GAP_AGE_MS;
+  if (g.to.at < limit) return null;
+  return g.from.at < limit ? { from: { seq: g.from.seq, at: limit }, to: g.to } : g;
+}
+
+/** Commit the scope's pending window; no-op without one. */
+function commitPending(r: z.infer<typeof scopeRecord>, confirmed: boolean, now: number): z.infer<typeof scopeRecord> {
+  const p = r.pending;
+  if (!p) return r;
+  return { ...r, committed: r.committed ? higher(r.committed, p.through) : p.through, last_recap: { from: p.from, through: p.through, confirmed },
+    gap: p.gap_next ? applyGap(r.gap, p.gap_next, now) : r.gap, pending: null, updated_at: now };
+}
+
+export interface CatchUpStoreOptions { file: string; ownerIds?: readonly (string | undefined)[]; now?: () => number; onError?: (message: string) => void }
+
+export class CatchUpStore {
+  private scopes = new Map<string, z.infer<typeof scopeRecord>>();
+  private off = false;
+  private now: () => number;
+  private onError: (message: string) => void;
+
+  constructor(private o: CatchUpStoreOptions) {
+    this.now = o.now ?? Date.now;
+    this.onError = o.onError ?? ((m) => console.error(`gc-mcp: ${m}`));
+    try {
+      const raw = loadPrivateJson(o.file);
+      if (raw !== undefined) for (const r of snapshot.parse(raw).scopes) this.scopes.set(r.key, r);
+    } catch { this.disable("catch up is off: catch-up-state.json is unreadable or invalid and was left untouched"); }
+  }
+
+  /** False once the file proved corrupt or unwritable; the bookmark stays off until restart. */
+  get enabled(): boolean { return !this.off; }
+
+  /** The scope key for a caller's client id or principal; undefined when the caller has no bookmark. */
+  scopeOf(clientId: string | undefined): string | undefined { return scopeKey(this.o.ownerIds ?? [], clientId); }
+
+  private disable(message: string) {
+    if (this.off) return;
+    this.off = true;
+    this.scopes.clear();
+    this.onError(message);
+  }
+
+  /** Replace one scope's record and persist; a failed save rolls back and turns the store off. Returns whether the change stuck. */
+  private save(next: z.infer<typeof scopeRecord>): boolean {
+    const before = new Map(this.scopes);
+    this.scopes.delete(next.key);
+    this.scopes.set(next.key, next);
+    while (this.scopes.size > MAX_SCOPES) {
+      const oldest = [...this.scopes.values()].reduce((a, b) => (b.updated_at < a.updated_at ? b : a));
+      this.scopes.delete(oldest.key);
+    }
+    try { savePrivateJson(this.o.file, { version: 1, scopes: [...this.scopes.values()] }); }
+    catch { this.scopes = before; this.disable("catch up is off: catch-up-state.json could not be saved"); return false; }
+    return true;
+  }
+
+  /** Every access starts here: an expired pending commits unconfirmed before anything else happens. */
+  private fresh(scope: string): z.infer<typeof scopeRecord> | undefined {
+    const r = this.scopes.get(scope);
+    if (!r?.pending || this.now() < r.pending.answered_at + PENDING_TTL_MS) return r;
+    const done = commitPending(r, false, this.now());
+    return this.save(done) ? done : undefined;
+  }
+
+  /** The scope's bookmark, after the timer has run. Empty when the scope is unknown or the store is off. */
+  get(scope: string): CatchUpState {
+    const r = this.off ? undefined : this.fresh(scope);
+    return { committed: r?.committed ?? null, pending: r?.pending ?? null, last_recap: r?.last_recap ?? null, gap: r?.gap ?? null };
+  }
+
+  /** An answer was given: hold its window as pending. Over an existing pending, the larger window is kept and the gap news merges; nothing commits. False when nothing was stored. */
+  begin(scope: string, window: PendingWindow): boolean {
+    if (this.off) return false;
+    const parsed = pendingWindow.parse(window);
+    const r = this.fresh(scope);
+    if (this.off) return false;
+    const base = r ?? { key: scope, committed: null, last_recap: null, pending: null, gap: null, updated_at: this.now() };
+    return this.save({ ...base, pending: base.pending ? mergePending(base.pending, parsed) : parsed, updated_at: this.now() });
+  }
+
+  /** A tool result reached the person. It confirms a pending answer unless it is a catch_up call without a page token. Writes only when a pending exists. */
+  touch(scope: string, call: { tool: string; page: boolean }): void {
+    if (this.off) return;
+    const r = this.fresh(scope);
+    if (!r?.pending || (call.tool === "catch_up" && !call.page)) return;
+    this.save(commitPending(r, true, this.now()));
+  }
+}

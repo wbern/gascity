@@ -24,6 +24,7 @@ import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
 import { ownerScope, SharedTurnCache } from "./anything-back.js";
 import { NoticeStore } from "./notice-state.js";
+import { CatchUpStore } from "./catch-up-state.js";
 import { NoticeRefresher } from "./notices.js";
 import { AmbientNotices, deniedAgents } from "./notice-ambient.js";
 
@@ -48,6 +49,7 @@ export interface AppOpts {
   stateFile?: string;
   sendJournalFile?: string;    // durable session submit/respond guard
   noticeStateFile?: string;    // notice-state.json (GC_MCP_ATTENTION_NOTICES): read and written only while that flag is on and anything-back is not off
+  catchUpStateFile?: string;   // catch-up-state.json (GC_MCP_CATCH_UP): read and written only while that flag is on
   replyStateFile?: string;     // private handle/candidate metadata only; omit for memory-only embedding/tests
   tasksFile?: string;          // private MCP task records (gcw-1j6ex); omit for memory-only embedding/tests
   controlDir?: string;         // holds the DISABLED and REVOKE_ALL flag files
@@ -93,6 +95,8 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     const agents = ambientAgents.filter((n) => !denied.includes(n));
     return agents.length ? { ambient: new AmbientNotices({ ownerIds: [o.staticClientId, o.chatgpt?.clientId].filter((x): x is string => !!x), agents, now }) } : {};
   })() : {};
+  // The catch-up bookmark: with the flag off, nothing is constructed and the state file is never touched.
+  const catchUp = o.deps.catchUpOn === true && o.catchUpStateFile ? { catchUp: new CatchUpStore({ file: o.catchUpStateFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now }) } : {};
   // "You" for anything-back: the owner's own static apps (Claude, ChatGPT) see each other's sends; a dynamically registered client sees only its own.
   const scopeOf = ownerScope([o.staticClientId, o.chatgpt?.clientId]);
   if (o.stepup && !writesOn) throw new Error("step-up needs writes enabled: it guards the write tools");
@@ -104,8 +108,8 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
   const external = o.external && stepup ? new ExternalGate(new ExternalTmux(o.external), stepup, () => !!writeGate?.active, (e) => audit.write(e)) : undefined;
   const deps = writesOn
-    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), ...(external ? { external } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
-    : { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient };
+    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...catchUp, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), ...(external ? { external } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
+    : { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...catchUp };
   // MCP tasks follow a reply through wait_for_reply's own logic, one short look per tasks/get, as the client that sent it.
   const replyTool = (t: ReplyTask) => buildTools(deps, { client: t.client, principal: t.principal, scopes: [SCOPE] }).find((x) => x.name === "wait_for_reply")!;
   const tasks = new GcTaskStore({ file: o.tasksFile, now,
