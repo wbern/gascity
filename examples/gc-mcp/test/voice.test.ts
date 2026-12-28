@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { GcClient } from "../src/gc-client.js";
 import { buildTools, type Deps } from "../src/tools.js";
+import { withCliEquivalent } from "../src/tool-manifest.js";
 import { disambiguation, normalize, resolveIn, type SessionRef } from "../src/sessions.js";
-import { CHAT_PAGE_CHARS, MAX_PAGE_CHARS, MAX_WAIT_S, MIN_PAGE_CHARS, POLL_MS, WAIT_DEFAULT_S, SPOKEN_MAX, chunkAt } from "../src/voice.js";
+import { buildVoiceTools, CHAT_PAGE_CHARS, MAX_PAGE_CHARS, MAX_WAIT_S, MIN_PAGE_CHARS, POLL_MS, VOICE_HOLD_MAX_S, WAIT_DEFAULT_S, SPOKEN_MAX, chunkAt } from "../src/voice.js";
 import { clean } from "../src/text.js";
 import { MAX_WRITE_TEXT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, SendMarkers, WRITE_SCOPE, WriteGate, withReplyWords, type WriteConfig } from "../src/writes.js";
 
@@ -45,7 +46,9 @@ function world(over: { sessions?: SessionRef[]; transcripts?: Record<string, any
     return { gate, d };
   };
   const tool = (d: Deps, who: { client: string; scopes: string[] }, name: string) => buildTools(d, who).find((t) => t.name === name)!;
-  return { clock, calls, posts: () => calls.filter((c) => c.method === "POST"), events, markers, mk, tool, transcripts };
+  /** The voice tool without the cross-handle answer: the no-argument path (the default session since this client's last send) that the wrapper falls back to. */
+  const base = (d: Deps, who: { client: string; scopes: string[] }, name: string) => withCliEquivalent(buildVoiceTools(d, who)).find((t) => t.name === name)!;
+  return { clock, calls, posts: () => calls.filter((c) => c.method === "POST"), events, markers, mk, tool, base, transcripts };
 }
 const W = { client: "ChatGPT (owner client)", scopes: ["gc:read", WRITE_SCOPE] };
 const R = { client: "ChatGPT (owner client)", scopes: ["gc:read"] };
@@ -274,9 +277,8 @@ describe("wait observation boundaries",()=>{
  });
 });
 
-// A send now opens a handle, so a no-argument wait after it answers over all open sends (gcw-lads7, test/anything-back.test.ts). These tests pin the
-// earlier no-argument path (the default session since this client's last send), which GC_MCP_ANYTHING_BACK=0 keeps.
-const LEGACY_NO_ARG: Partial<Deps> = { anythingBack: false };
+// A send opens a handle, so a no-argument wait after it answers over all open sends (gcw-lads7, test/anything-back.test.ts). These tests pin the
+// no-argument path underneath it (the default session since this client's last send), by calling the voice tool without that wrapper.
 describe("wait_for_reply: bounded, since the send, never unbounded", () => {
   it("cancels only the selected handle, persists stop intent, and makes no supervisor call to cancel", async () => {
     const w = world(); const { gate, d } = w.mk();
@@ -435,9 +437,9 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
 
   it("returns the first candidate reply after our own send (not an older one)", async () => {
     const w = world({ transcripts: { "gc2-wisp-www": [asst(T0 - 60_000, "An OLD reply from before the send.")] }, onSleep: (t) => { if (t >= T0 + 3000) w.transcripts["gc2-wisp-www"] = [asst(T0 - 60_000, "An OLD reply from before the send."), asst(T0 + 2500, "Done. All 160 tests pass and I pushed the branch.")]; } });
-    const { gate, d } = w.mk({}, LEGACY_NO_ARG);
+    const { gate, d } = w.mk();
     await gate.submit(W, undefined, "run the tests");
-    const r = await w.tool(d, W, "wait_for_reply").handler({});
+    const r = await w.base(d, W, "wait_for_reply").handler({});
     expect(r.structured).toMatchObject({ complete: false, completion: "not_proven", reply_available: true });
     expect(r.text).toContain("completion unverified");
     expect(r.text).toContain("All 160 tests pass");
@@ -446,22 +448,22 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     expect(r.text.length).toBeLessThanOrEqual(SPOKEN_MAX);
   });
   it("a reply that arrived BEFORE the wait call is still found, because the send left a marker (not 'from now')", async () => {
-    const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
+    const w = world(); const { gate, d } = w.mk();
     await gate.submit(W, undefined, "run the tests");            // sent at T0
     w.clock.t += 8_000;                                          // the voice client took 8 s to call wait_for_reply
     w.transcripts["gc2-wisp-www"] = [asst(T0 + 2_000, "Finished while you were asking: all green.")];
-    const r = await w.tool(d, W, "wait_for_reply").handler({});
+    const r = await w.base(d, W, "wait_for_reply").handler({});
     expect(r.structured).toMatchObject({ complete: false, completion: "not_proven", reply_available: true });
     expect(r.text).toContain("all green");
     // another client has no marker for this session, so for it the same reply is older than "now" and is not returned
-    const other = await w.tool(d, { client: "Claude (owner client)", scopes: ["gc:read"] }, "wait_for_reply").handler({ max_seconds: 2 });
+    const other = await w.base(d, { client: "Claude (owner client)", scopes: ["gc:read"] }, "wait_for_reply").handler({ max_seconds: 2 });
     expect(other.structured).toMatchObject({ complete: false });
   });
-  it("with no reply it says nothing (gcw-nlcd0: no pending-reply line) within the bound (default 10 s; 15 s with the switch off) and polls a bounded number of times", async () => {
-    const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
+  it("with no reply it says nothing (gcw-nlcd0: no pending-reply line) within the bound (default 10 s) and polls a bounded number of times", async () => {
+    const w = world(); const { gate, d } = w.mk();
     await gate.submit(W, undefined, "do something long");
     const before = w.calls.length;
-    const r = await w.tool(d, W, "wait_for_reply").handler({});
+    const r = await w.base(d, W, "wait_for_reply").handler({});
     expect(r.structured).toMatchObject({ complete: false, page: "" });
     expect((r.structured as any).fetches).toBeLessThanOrEqual(3);                        // the transcript is read at most 3 times per wait
     expect(r.text).toBe("");   // gcw-nlcd0: an empty window is silent; continue_wait carries on
@@ -473,7 +475,7 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     expect(during.length).toBeLessThanOrEqual(Math.ceil(15_000 / POLL_MS) + 3 + 3);                       // cheap session reads every tick, plus the lookup and the 3 transcripts
   });
   it("keep_following (gcw-i4rq1): an empty window carries it with elapsed_s; a reply already in hand does not", async () => {
-    const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
+    const w = world(); const { gate, d } = w.mk();
     const sent = await gate.submit(W, undefined, "do something long");
     const empty = await w.tool(d, W, "wait_for_reply").handler({ handle: sent.structured.handle, max_seconds: 2 });
     expect(empty.structured).toMatchObject({ reply_available: false, keep_following: { silent: true, until: "turn_complete", budget_s: 300 } });
@@ -486,7 +488,7 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     expect(inHand.text).toContain("suite passes");
   });
   it("keep_following (gcw-i4rq1): the 300 s budget is enforced by the server, so the chain ends", async () => {
-    const w = world(); const { gate, d } = w.mk({}, LEGACY_NO_ARG);
+    const w = world(); const { gate, d } = w.mk();
     const sent = await gate.submit(W, undefined, "do something long");
     const wait = w.tool(d, W, "wait_for_reply");
     const early = await wait.handler({ handle: sent.structured.handle, max_seconds: 2 });
@@ -497,24 +499,24 @@ describe("wait_for_reply: bounded, since the send, never unbounded", () => {
     expect((late.structured as any).keep_following).toBeUndefined();
     expect(late.text).toBe("");
   });
-  it("max_seconds is clamped to 20 whatever the caller asks, and the tool schema refuses more", async () => {
+  it("max_seconds is clamped to 20 whatever the caller asks, and the schema accepts up to the constant maximum", async () => {
     const w = world(); const { gate, d } = w.mk();
     await gate.submit(W, undefined, "x");
     const t = w.tool(d, W, "wait_for_reply");
     const r = await t.handler({ max_seconds: 9999 });
     expect((r.structured as any).waited_ms).toBeLessThanOrEqual(20_000);
     expect(Object.keys(t.inputShape)).toContain("max_seconds");
-    expect(() => (t.inputShape.max_seconds as any).parse(21)).toThrow();
-    expect(() => (t.inputShape.max_seconds as any).parse(20)).not.toThrow();
+    expect(() => (t.inputShape.max_seconds as any).parse(VOICE_HOLD_MAX_S + 1)).toThrow();
+    expect(() => (t.inputShape.max_seconds as any).parse(VOICE_HOLD_MAX_S)).not.toThrow();
     const short = await t.handler({ max_seconds: 3 });
     expect((short.structured as any).waited_ms).toBeLessThanOrEqual(3_000);
   });
   it("a reply still growing at the deadline is returned as partial: still working, so far", async () => {
     let n = 0;
     const w = world({ detail: { "gc2-wisp-www": { activity: "working" } }, onSleep: (t) => { n++; w.transcripts["gc2-wisp-www"] = [asst(t - 100, "Working on it " + "step ".repeat(n))]; } });
-    const { gate, d } = w.mk({}, LEGACY_NO_ARG);
+    const { gate, d } = w.mk();
     await gate.submit(W, undefined, "go");
-    const r = await w.tool(d, W, "wait_for_reply").handler({ max_seconds: 6 });
+    const r = await w.base(d, W, "wait_for_reply").handler({ max_seconds: 6 });
     expect(r.structured).toMatchObject({ complete: false });
     expect(r.text).toMatch(/untrusted/);
     expect((r.structured as any).page).toContain("Working on it");
@@ -669,32 +671,24 @@ describe("every voice-loop tool: read-only, optional session, speakable", () => 
   expect(first.structured.read_original).toMatchObject({tool:"read_session",arguments:{session:"gc2-wisp-www",reply_id:first.structured.reply_id}});
  });
 
-// gcw-xbixf: chat-sized reads (GC_MCP_CHAT_READS), a 10 s wait default (GC_MCP_WAIT_DEFAULT_10S) and reply_words (GC_MCP_REPLY_WORDS). Each is on unless
-// its Deps switch is false, and with it false the tool is exactly what it was before.
+// gcw-xbixf: chat-sized reads, a 10 s wait default and reply_words. All three are always on (their switches are retired).
 describe("chat-sized reads: latest_reply and read_more take a model-set mode and max_chars", () => {
   const long = Array.from({ length: 200 }, (_, i) => `Sentence number ${i + 1} explains one more detail of the change.`).join(" ");
-  const OFF = { chatReads: false };
   for (const name of ["latest_reply", "read_more"] as const) {
     const args = (extra: Record<string, unknown> = {}) => (name === "read_more" ? { offset: 0, ...extra } : extra);
-    it(`${name}: voice and no mode return exactly what the switch-off tool returns`, async () => {
+    it(`${name}: voice and no mode return the same spoken page`, async () => {
       const w = world({ transcripts: { "gc2-wisp-www": [asst(T0, long)] } });
-      const on = w.mk().d, off = w.mk({}, OFF).d;
-      const old = await w.tool(off, R, name).handler(args());
-      expect(await w.tool(on, R, name).handler(args())).toEqual(old);
-      expect(await w.tool(on, R, name).handler(args({ mode: "voice" }))).toEqual(old);
-      expect(await w.tool(on, R, name).handler(args({ mode: "voice", max_chars: 4000 }))).toEqual(old);   // voice keeps spoken pages; max_chars sizes chat pages only
-      expect(old.text.length).toBeLessThanOrEqual(SPOKEN_MAX);
+      const d = w.mk().d;
+      const spoken = await w.tool(d, R, name).handler(args());
+      expect(await w.tool(d, R, name).handler(args({ mode: "voice" }))).toEqual(spoken);
+      expect(await w.tool(d, R, name).handler(args({ mode: "voice", max_chars: 4000 }))).toEqual(spoken);   // voice keeps spoken pages; max_chars sizes chat pages only
+      expect(spoken.text.length).toBeLessThanOrEqual(SPOKEN_MAX);
     });
-    it(`${name}: switch off ignores mode and max_chars and lists neither`, async () => {
+    it(`${name}: always lists mode and max_chars, described, and says so in its description`, async () => {
       const w = world({ transcripts: { "gc2-wisp-www": [asst(T0, long)] } });
-      const off = w.mk({}, OFF).d, t = w.tool(off, R, name);
-      expect(Object.keys(t.inputShape)).not.toContain("mode");
-      expect(Object.keys(t.inputShape)).not.toContain("max_chars");
-      expect(t.description).not.toMatch(/max_chars/);
-      expect(await t.handler(args({ mode: "chat", max_chars: 4000 }))).toEqual(await t.handler(args()));
       const on = w.tool(w.mk().d, R, name);
-      expect(Object.keys(on.inputShape)).toEqual([...Object.keys(t.inputShape), "mode", "max_chars"]);
-      expect(on.description).toBe(t.description + " Text chats: mode chat, max_chars.");
+      expect(Object.keys(on.inputShape).slice(-2)).toEqual(["mode", "max_chars"]);
+      expect(on.description.endsWith(" Text chats: mode chat, max_chars.")).toBe(true);
       expect((on.inputShape.mode as any).description).toMatch(/^chat: you show the reply as text/);
       expect((on.inputShape.max_chars as any).description).toMatch(/200-8000/);
     });
@@ -762,30 +756,21 @@ describe("chat-sized reads: latest_reply and read_more take a model-set mode and
   });
 });
 
-describe("wait_for_reply default: 10 s (GC_MCP_WAIT_DEFAULT_10S), cap still 20 s", () => {
-  for (const [label, deps, secs] of [["switch on (default)", {}, 10], ["switch off", { waitDefault10s: false }, 15]] as const) {
-    it(`${label}: an omitted max_seconds waits ${secs} s and continues with ${secs}`, async () => {
-      const w = world(); const { gate, d } = w.mk({}, deps);
-      await gate.submit(W, undefined, "do something long");
-      const t = w.tool(d, W, "wait_for_reply");
-      expect(t.description.startsWith(`Use to wait ${secs} s (max 20)`)).toBe(true);
-      const r = await t.handler({});
-      expect((r.structured as any).waited_ms).toBe(secs * 1000);
-      expect((r.structured as any).continue_wait.arguments.max_seconds).toBe(secs);
-      const capped = await t.handler({ max_seconds: 9999 });
-      expect((capped.structured as any).waited_ms).toBe(MAX_WAIT_S * 1000);
-      expect(() => (t.inputShape.max_seconds as any).parse(21)).toThrow();
-    });
-  }
-  it("only the description's number differs between the two switch positions", () => {
-    const w = world();
-    const on = w.tool(w.mk().d, W, "wait_for_reply"), off = w.tool(w.mk({}, { waitDefault10s: false }).d, W, "wait_for_reply");
-    expect(on.description.replace("wait 10 s", "wait 15 s")).toBe(off.description);
-    expect(Object.keys(on.inputShape)).toEqual(Object.keys(off.inputShape));
+describe("wait_for_reply default: 10 s, cap still 20 s", () => {
+  it("an omitted max_seconds waits 10 s and continues with 10, and a larger one is clamped to the cap", async () => {
+    const w = world(); const { gate, d } = w.mk();
+    await gate.submit(W, undefined, "do something long");
+    const t = w.base(d, W, "wait_for_reply");
+    expect(t.description.startsWith("Use to wait for an agent's answer (default 10 s)")).toBe(true);
+    const r = await t.handler({});
+    expect((r.structured as any).waited_ms).toBe(WAIT_DEFAULT_S * 1000);
+    expect((r.structured as any).continue_wait.arguments.max_seconds).toBe(WAIT_DEFAULT_S);
+    const capped = await t.handler({ max_seconds: 9999 });
+    expect((capped.structured as any).waited_ms).toBe(MAX_WAIT_S * 1000);
   });
 });
 
-describe("send_to_session reply_words (GC_MCP_REPLY_WORDS): one plain line asking for a short answer, never truncation", () => {
+describe("send_to_session reply_words: one plain line asking for a short answer, never truncation", () => {
   it("appends exactly one line with the word limit and sends the text otherwise unchanged", async () => {
     const w = world(); const { d } = w.mk();
     const r = await w.tool(d, W, "send_to_session").handler({ text: "How is the build?\nAnd the tests?", reply_words: 50 });
@@ -824,18 +809,12 @@ describe("send_to_session reply_words (GC_MCP_REPLY_WORDS): one plain line askin
     expect(r.structured).toMatchObject({ sent: false, reason: "bad_text" });
     expect(w.posts()).toHaveLength(0);
   });
-  it("switch off: no reply_words in the schema or description, and a stray reply_words is ignored", async () => {
+  it("reply_words is always in the schema, described by the argument itself, not by the tool description", () => {
     const w = world();
-    // The gcw-ijh0a send_to_session switches (wait, voice) are off on both sides: this test isolates reply_words.
-    const others = { sendWait: false, voiceLine: false };
-    const on = w.tool(w.mk({}, others).d, W, "send_to_session"), off = w.tool(w.mk({}, { replyWords: false, ...others }).d, W, "send_to_session");
-    expect(Object.keys(off.inputShape)).toEqual(["session", "text", "intent", "repeat"]);   // repeat: gcw-nlcd0
-    expect(Object.keys(on.inputShape)).toEqual(["session", "text", "intent", "reply_words", "repeat"]);
-    expect(off.description).not.toMatch(/reply_words/);
-    expect(on.description).toBe(off.description);   // already at the 420-character limit: the argument carries its own description
-    expect((on.inputShape.reply_words as any).description).toBe("Adds one line asking the agent to answer in at most this many words (5-500). A request only; nothing is cut.");
-    await off.handler({ text: "hello", reply_words: 50 });
-    expect(w.posts()[0].body.message).toBe("hello");
+    const t = w.tool(w.mk().d, W, "send_to_session");
+    expect(Object.keys(t.inputShape)).toEqual(["session", "text", "intent", "reply_words", "wait", "voice", "repeat"]);
+    expect(t.description).not.toMatch(/reply_words/);   // already at the 420-character limit: the argument carries its own description
+    expect((t.inputShape.reply_words as any).description).toBe("Adds one line asking the agent to answer in at most this many words (5-500). A request only; nothing is cut.");
   });
 });
 

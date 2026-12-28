@@ -120,7 +120,7 @@ export function buildRecapAgentTools(d: Deps, who: WriteCtx | undefined): ToolDe
   return [{
     name: "ask_for_recap", title: "Ask an agent to dig deeper into the recap", isWrite: true, description: ASK_FOR_RECAP_DESCRIPTION,
     inputShape: { agent: z.string().min(1).max(128).optional(), queue: z.boolean().optional(), window: z.string().max(400).optional() },
-    annotations: { destructiveHint: true, openWorldHint: true, idempotentHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
     handler: guard(async (a: { agent?: string; queue?: boolean; window?: string }): Promise<ToolResult> => {
       const win = await windowFor(d, who, a?.window, d.now().getTime());
       if ("text" in win) return win;

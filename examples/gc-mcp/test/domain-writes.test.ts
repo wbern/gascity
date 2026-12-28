@@ -90,11 +90,11 @@ describe('mail notify and dedup (gcw-5vp0x)',()=>{
   expect(r.text).toContain('sent the mail, but could not notify the recipient (the recipient has no session to notify)');
   expect(r.structured.response).toEqual({id:'gc-2',notify_error:'the recipient has no session to notify'});
  });
- it('GC_MCP_MAIL_NOTIFY=0: the mail tools take neither argument and say nothing of them',()=>{
-  const s=setup({},undefined,{mailNotify:false});
+ it('the mail tools always take notify and dedup (mail_send) and notify (mail_reply), and say so',()=>{
+  const s=setup({});
   const send=tool(s,'mail_send'),reply=tool(s,'mail_reply');
-  expect(Object.keys(send.inputShape).sort()).toEqual(['body','rig','subject','to']);
-  expect(Object.keys(reply.inputShape).sort()).toEqual(['body','id','subject']);
-  expect(send.description).not.toContain('notify');expect(reply.description).not.toContain('notify');
+  expect(Object.keys(send.inputShape).sort()).toEqual(['body','dedup','notify','rig','subject','to']);
+  expect(Object.keys(reply.inputShape).sort()).toEqual(['body','id','notify','subject']);
+  expect(send.description).toContain('Set notify');expect(reply.description).toContain('Set notify');
  });
 });

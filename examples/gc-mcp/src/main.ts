@@ -16,6 +16,14 @@ import { stepUpFromEnv, LOCK_FILE } from "./stepup.js";
 import { shellFromEnv } from "./shell.js";
 import { externalFromEnv } from "./external.js";
 import { VOICE_HOLD_MAX_S, VOICE_HOLD_MIN_S } from "./voice.js";
+import { checkRetiredFlags } from "./retired-flags.js";
+
+// Retired switches are checked first and all at once: one refused start names every offender, so a restart loop never has to find them one by one.
+{
+  const retired = checkRetiredFlags(process.env);
+  for (const n of retired.notes) console.error(`gc-mcp: ${n}`);
+  if (retired.refusals.length) { for (const r of retired.refusals) console.error(`gc-mcp: ${r}`); process.exit(2); }
+}
 
 let port: number;
 try { port = resolvePort(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
@@ -151,48 +159,32 @@ if (process.env.GC_MCP_READ_DENY_SESSIONS !== undefined) {
   console.error(`gc-mcp: read deny list: ${show(readDeny ?? writeList)}${readDeny === undefined ? " (same as write)" : ""}`);
 }
 
-// gcw-xbixf, each ON unless set to 0 (0 = that tool exactly as before): chat-sized pages on latest_reply/read_more/read_session (mode, max_chars),
-// wait_for_reply's 10 s default (0 = 15 s), and send_to_session's reply_words.
-let chatReads: boolean, waitDefault10s: boolean, replyWords: boolean;
-try { chatReads = flag("GC_MCP_CHAT_READS", true); waitDefault10s = flag("GC_MCP_WAIT_DEFAULT_10S", true); replyWords = flag("GC_MCP_REPLY_WORDS", true); }
-catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-console.error(`gc-mcp: chat reads ${chatReads ? "ON" : "off"}, wait default ${waitDefault10s ? 10 : 15} s, reply_words ${replyWords ? "ON" : "off"}`);
-// gcw-lads7, ON unless set to 0 (0 = latest_reply and wait_for_reply exactly as before): with no session or handle they answer over all open sends.
-let anythingBack: boolean;
-try { anythingBack = flag("GC_MCP_ANYTHING_BACK", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-console.error(`gc-mcp: anything back ${anythingBack ? "ON" : "off"}`);
-// Attention notices, OFF unless set to 1 (needs GC_MCP_ANYTHING_BACK): agents' answers and questions surface in later tool results. The state lives in notice-state.json; a notice rides the next
+// Attention notices, OFF unless set to 1: agents' answers and questions surface in later tool results. The state lives in notice-state.json; a notice rides the next
 // tool result once (src/notices.ts).
 let attentionNotices: boolean;
 try { attentionNotices = flag("GC_MCP_ATTENTION_NOTICES", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-if (attentionNotices && !anythingBack) console.error("gc-mcp: GC_MCP_ATTENTION_NOTICES=1 has no effect while GC_MCP_ANYTHING_BACK=0");
-console.error(`gc-mcp: attention notices ${attentionNotices && anythingBack ? "ON" : "off"}`);
+console.error(`gc-mcp: attention notices ${attentionNotices ? "ON" : "off"}`);
 // Mid-wait delivery, OFF unless set to 1 (needs GC_MCP_ATTENTION_NOTICES): a notice may ride a wait_for_reply result that keeps following, and the wait goes on.
 // Enable it only once a phone test shows the chain continues after the spoken notice; off, news rides the chain's final result.
 let noticesMidWait: boolean;
 try { noticesMidWait = flag("GC_MCP_NOTICES_MID_WAIT", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-if (noticesMidWait && !(attentionNotices && anythingBack)) console.error("gc-mcp: GC_MCP_NOTICES_MID_WAIT=1 has no effect while attention notices are off");
-console.error(`gc-mcp: notices mid-wait ${noticesMidWait && attentionNotices && anythingBack ? "ON" : "off"}`);
+if (noticesMidWait && !attentionNotices) console.error("gc-mcp: GC_MCP_NOTICES_MID_WAIT=1 has no effect while attention notices are off");
+console.error(`gc-mcp: notices mid-wait ${noticesMidWait && attentionNotices ? "ON" : "off"}`);
 // Ambient notices, OFF unless set to 1 (needs GC_MCP_ATTENTION_NOTICES): one short "Also: <agent> ..." line about a listed agent the person has not messaged, at most one per 3 minutes.
 // GC_MCP_AMBIENT_AGENTS lists the exact qualified names (at most 8); with none listed nothing is announced.
 let ambientNotices: boolean, ambientAgents: string[];
 try { ambientNotices = flag("GC_MCP_AMBIENT_NOTICES", false); ambientAgents = ambientNotices ? parseAmbientAgents(process.env.GC_MCP_AMBIENT_AGENTS, validatePatterns) : []; }
 catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-const ambientActive = ambientNotices && attentionNotices && anythingBack;
-if (ambientNotices && !(attentionNotices && anythingBack)) console.error("gc-mcp: GC_MCP_AMBIENT_NOTICES=1 has no effect while attention notices are off");
+const ambientActive = ambientNotices && attentionNotices;
+if (ambientNotices && !attentionNotices) console.error("gc-mcp: GC_MCP_AMBIENT_NOTICES=1 has no effect while attention notices are off");
 else if (ambientNotices && !ambientAgents.length) console.error("gc-mcp: ambient notices on, no agents listed: nothing is announced");
 console.error(`gc-mcp: ambient notices ${ambientActive ? "ON" : "off"}`);
 console.error(`gc-mcp: ambient agents: ${ambientAgents.length ? ambientAgents.join(", ") : "none"}`);
-// gcw-5vp0x, ON unless set to 0 (0 = mail_send and mail_reply exactly as before): mail_send takes notify and dedup, mail_reply takes notify.
-let mailNotify: boolean;
-try { mailNotify = flag("GC_MCP_MAIL_NOTIFY", true); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-console.error(`gc-mcp: mail notify ${mailNotify ? "ON" : "off"}`);
-// gcw-ijh0a, each ON unless set to 0 (0 = that tool exactly as before): wait_for_reply's whole voice-sized reply for a reply_words send,
-// send_to_session's wait (send, then wait in the same call) and its voice line.
-let voiceReplyBudget: boolean, sendWait: boolean, voiceLine: boolean;
-try { voiceReplyBudget = flag("GC_MCP_VOICE_REPLY_BUDGET", true); sendWait = flag("GC_MCP_SEND_WAIT", true); voiceLine = flag("GC_MCP_VOICE_LINE", true); }
+// gcw-ijh0a, ON unless set to 0 (0 = wait_for_reply returns a reply_words send's reply as the spoken page, not whole). It changes no tool definition.
+let voiceReplyBudget: boolean;
+try { voiceReplyBudget = flag("GC_MCP_VOICE_REPLY_BUDGET", true); }
 catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
-console.error(`gc-mcp: voice reply budget ${voiceReplyBudget ? "ON" : "off"}, send wait ${sendWait ? "ON" : "off"}, voice line ${voiceLine ? "ON" : "off"}`);
+console.error(`gc-mcp: voice reply budget ${voiceReplyBudget ? "ON" : "off"}`);
 // A legacy-era client (no Tasks) chains short waits itself, and each return is a chance for the app to speak a filler. GC_MCP_VOICE_HOLD_S (unset = off) lets one
 // wait_for_reply be held that many seconds instead of 20; GC_MCP_VOICE_QUIET_FOLLOW=1 (default 0) gives a result that keeps following a directive to wait again silently.
 // Both leave a Tasks-era request exactly as it was.
@@ -240,18 +232,11 @@ const { app } = createApp({
     now: () => new Date(),
     peekAllow: list(process.env.GC_MCP_PEEK_ALLOW),
     defaultSession,
-    chatReads,
-    waitDefault10s,
-    replyWords,
-    anythingBack,
     attentionNotices,
     noticesMidWait,
     ambientNotices,
     ambientAgents,
-    mailNotify,
     voiceReplyBudget,
-    sendWait,
-    voiceLine,
     voiceHoldS,
     voiceQuietFollow,
     catalog,

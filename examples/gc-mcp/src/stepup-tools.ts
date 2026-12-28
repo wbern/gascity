@@ -1,6 +1,6 @@
 // The three step-up tools a gc:write token sees when GC_MCP_STEPUP_TOTP=1: unlock(code), lock_now(), unlock_status().
 import { z } from "zod";
-import type { ToolDef } from "./tools.js";
+import type { ToolDef, ToolDefinition } from "./tools.js";
 import { WRITE_SCOPE, type WriteCtx } from "./writes.js";
 import type { Caller, StepUp, UnlockRefusal, UnlockStatus } from "./stepup.js";
 
@@ -12,9 +12,6 @@ export function spokenDuration(seconds: number): string {
   const m = Math.max(1, Math.ceil(seconds / 60));
   return `${m} minute${m === 1 ? "" : "s"}`;
 }
-
-/** Appended to write tool descriptions when step-up applies. */
-export const LOCKED_WRITE_HINT = " Locked? Ask for the unlock code first.";
 
 /** One line saying whether this caller's writes are locked, for read answers (briefing, city_status, list_sessions, city_guide) to carry. Only when step-up is on and the token
  *  can write at all; checking does not keep it unlocked. */
@@ -34,15 +31,31 @@ const REFUSED: Record<UnlockRefusal, (blockedS: number) => string> = {
   no_family: () => "This connection cannot be unlocked. Reconnect the app and try again.",
 };
 
+// Frozen (see src/voice.ts): reads no StepUp, so a changed idle or total duration never changes a definition. The result and unlock_status say how long.
+export const UNLOCK_DEF: ToolDefinition = {
+  name: "unlock", title: "Unlock changes with the owner's code", secretArgs: true,
+  description: "Use when given a 6-digit unlock code. Unlocks changes for this app for a limited time; the result says how long. Pass the code once; never reuse it. If no result, say so and check unlock_status. Confirm writes unlocked on unlocked:true or status unlocked. If status is locked, say writes are locked now and the earlier result is unknown. Only then ask for a new code. Never guess why the result is missing.",
+  inputShape: { code: z.string().min(1).max(16) },
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
+};
+export const LOCK_NOW_DEF: ToolDefinition = {
+  name: "lock_now", title: "Lock changes now",
+  description: "Use when the person says lock, lock now or lock it. Locks changes for every connected app at once; reading still works.",
+  inputShape: {},
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+};
+export const UNLOCK_STATUS_DEF: ToolDefinition = {
+  name: "unlock_status", title: "Are changes unlocked",
+  description: "Use when the person asks whether changes are unlocked, or how long is left. Checking does not keep it unlocked.",
+  inputShape: {}, annotations: RO,
+};
+
 export function buildStepUpTools(stepup: StepUp, who: WriteCtx): ToolDef[] {
   const caller: Caller = { principal: who.principal ?? "", fam: who.fam ?? "", app: who.client };
   const idle = spokenDuration(stepup.idleMs / 1000), max = spokenDuration(stepup.maxMs / 1000);
   return [
     {
-      name: "unlock", title: "Unlock changes with the owner's code", secretArgs: true,
-      description: `Use when given a 6-digit unlock code. Unlocks changes for this app until ${idle} idle or ${max} total. Pass the code once; never reuse it. If no result, say so and check unlock_status. Confirm writes unlocked on unlocked:true or status unlocked. If status is locked, say writes are locked now and the earlier result is unknown. Only then ask for a new code. Never guess why the result is missing.`,
-      inputShape: { code: z.string().min(1).max(16) },
-      annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: false },
+      ...UNLOCK_DEF,
       handler: async (a) => {
         const r = stepup.unlock(caller, String(a.code));
         if (r.ok) return { text: `Unlocked for this app. It locks again after ${idle} without a change, and after ${max} at most.`, structured: { unlocked: true, idle_remaining_s: r.idle_remaining_s, hard_remaining_s: r.hard_remaining_s } };
@@ -50,19 +63,14 @@ export function buildStepUpTools(stepup: StepUp, who: WriteCtx): ToolDef[] {
       },
     },
     {
-      name: "lock_now", title: "Lock changes now",
-      description: "Use when the person says lock, lock now or lock it. Locks changes for every connected app at once; reading still works.",
-      inputShape: {},
-      annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: true },
+      ...LOCK_NOW_DEF,
       handler: async () => {
         const n = stepup.lockNow(caller);
         return { text: "Locked. Every app needs a new code before it can make changes.", structured: { locked: true, closed: n } };
       },
     },
     {
-      name: "unlock_status", title: "Are changes unlocked",
-      description: "Use when the person asks whether changes are unlocked, or how long is left. Checking does not keep it unlocked.",
-      inputShape: {}, annotations: RO,
+      ...UNLOCK_STATUS_DEF,
       handler: async () => {
         const st = stepup.status(caller);
         const blocked = st.unlock_blocked_s ? ` Unlocking is blocked for ${spokenDuration(st.unlock_blocked_s)} after too many wrong codes.` : "";

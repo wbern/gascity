@@ -116,20 +116,17 @@ it('measures the final guarded representation when clipped metadata expands unde
  expect(JSON.stringify(r.structured)).not.toContain('fixture-value');
 });
 
-// gcw-xbixf: chat-sized pages (GC_MCP_CHAT_READS, on unless Deps.chatReads is false). Snapshot ids and refs are random, so compare with them blanked.
+// gcw-xbixf: chat-sized pages (always on: GC_MCP_CHAT_READS is retired). Snapshot ids and refs are random, so compare with them blanked.
 const UUID=/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const same=(r:unknown)=>JSON.parse(JSON.stringify(r).replace(UUID,'<uuid>'));
 const longReport=Array.from({length:300},(_,i)=>`Line ${i+1}: evidence https://example.com/${i} keeps its link.`).join('\n');
-it('chat reads: voice and no mode page exactly like the switch-off reader; switch off lists and honours neither field',async()=>{
- const w=world([row('a','short'),row('e',longReport)]);const off={...w.d,chatReads:false};
- const old=same(await w.tool('a',off).handler({last:2}));
- expect(same(await w.tool().handler({last:2}))).toEqual(old);
- expect(same(await w.tool().handler({last:2,mode:'voice'}))).toEqual(old);
- expect(same(await w.tool().handler({last:2,mode:'voice',max_chars:500}))).toEqual(old);
- expect(same(await w.tool('a',off).handler({last:2,mode:'chat',max_chars:500}))).toEqual(old);
- const on=w.tool(),t=w.tool('a',off);
- expect(Object.keys(t.inputShape)).not.toContain('mode');expect(Object.keys(t.inputShape)).not.toContain('max_chars');expect(t.description).not.toMatch(/max_chars/);
- expect(Object.keys(on.inputShape)).toEqual([...Object.keys(t.inputShape),'mode','max_chars']);expect(on.description.startsWith(t.description)).toBe(true);
+it('chat reads: no mode and mode voice page the same, whatever max_chars says; the tool always lists mode and max_chars',async()=>{
+ const w=world([row('a','short'),row('e',longReport)]);
+ const plain=same(await w.tool().handler({last:2}));
+ expect(same(await w.tool().handler({last:2,mode:'voice'}))).toEqual(plain);
+ expect(same(await w.tool().handler({last:2,mode:'voice',max_chars:500}))).toEqual(plain);
+ const t=w.tool();
+ expect(Object.keys(t.inputShape).slice(-2)).toEqual(['mode','max_chars']);expect(t.description).toMatch(/Text chats: mode chat, max_chars\.$/);
 });
 it('chat reads: chat mode caps each page at 3000 text characters, keeps formatting and the untrusted flag on every page, and covers the text exactly',async()=>{
  const w=world([row('a','short'),row('e',longReport)]);let r=await w.tool().handler({last:2,mode:'chat'});

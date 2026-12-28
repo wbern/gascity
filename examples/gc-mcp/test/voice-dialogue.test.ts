@@ -157,15 +157,6 @@ describe("S2 send_to_session wait: send, then wait for the answer in the same ca
     }
     expect(f.posts).toHaveLength(0);
   });
-
-  it("GC_MCP_SEND_WAIT=0: no wait argument, and a stray one is ignored", async () => {
-    const f = fixture({ endsAt: T0 + 1_000, final: "x", deps: { sendWait: false } });
-    const t = f.tool("send_to_session");
-    expect(Object.keys(t.inputShape)).not.toContain("wait");
-    const r = await t.handler({ text: "status?", wait: 10 });
-    expect(r.structured.turn_complete).toBeUndefined();
-    expect(f.reads()).toBe(0);
-  });
 });
 
 describe("S3 send_to_session voice: one standard line, reply_words 60 by default", () => {
@@ -195,13 +186,5 @@ describe("S3 send_to_session voice: one standard line, reply_words 60 by default
     const r = await f.tool("send_to_session").handler({ text: "how did the deploy go?", voice: true, wait: 10 });
     expect(r.structured).toMatchObject({ sent: true, page: final, speak_as_is: true, voice_budget: 480, turn_complete: true });
     expect(r.text.startsWith(SPEAK_AS_IS)).toBe(true);
-  });
-
-  it("GC_MCP_VOICE_LINE=0: no voice argument, and a stray one is ignored", async () => {
-    const f = fixture({ endsAt: T0 + 1_000, final: "x", deps: { voiceLine: false } });
-    const t = f.tool("send_to_session");
-    expect(Object.keys(t.inputShape)).not.toContain("voice");
-    await t.handler({ text: "hi", voice: true });
-    expect(f.posts[0].body.message).toBe("hi");
   });
 });

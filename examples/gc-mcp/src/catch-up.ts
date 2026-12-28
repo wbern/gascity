@@ -21,7 +21,7 @@ import {
   NO_EARLIER_RECAP, TOP_ITEMS, UNCONFIRMED_SENTENCE, andList, decodePage, encodePage, fitVoice, headlineParts, pageVoice, ranked, relative, textBody, EXPAND_HINT, type Missing,
 } from "./catch-up-shape.js";
 import { recapOffer, type Offer } from "./recap-agent.js";
-import type { Deps, ToolDef } from "./tools.js";
+import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 
 export const CATCH_UP_FORMATS = ["text", "voice"] as const;
@@ -180,15 +180,20 @@ const DERIVED = {
 
 const error = (text: string, kind: string, extra: Record<string, unknown> = {}): ToolResult => ({ text, structured: { error: true, kind, pending_set: false, ...extra } });
 
+/** Frozen (see src/voice.ts): reads no Deps. */
+export const CATCH_UP_DEF: ToolDefinition = {
+  name: "catch_up", title: "Catch up on what happened while the person was away", description: CATCH_UP_DESCRIPTION,
+  inputShape: { format: z.enum(CATCH_UP_FORMATS).optional(), page: z.string().max(400).optional(), since: z.string().max(8).optional(), repeat: z.boolean().optional() },
+  annotations: RO,
+};
+
 /** The tool, or nothing while GC_MCP_CATCH_UP is off, so it is not even listed. */
 export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
   if (d.catchUpOn !== true) return [];
   const store = d.catchUp;
   const scope = store?.scopeOf(who?.principal ?? who?.client);
   return [{
-    name: "catch_up", title: "Catch up on what happened while the person was away", description: CATCH_UP_DESCRIPTION,
-    inputShape: { format: z.enum(CATCH_UP_FORMATS).optional(), page: z.string().max(400).optional(), since: z.string().max(8).optional(), repeat: z.boolean().optional() },
-    annotations: RO,
+    ...CATCH_UP_DEF,
     handler: guard(async (a: { format?: (typeof CATCH_UP_FORMATS)[number]; page?: string; since?: string; repeat?: boolean }): Promise<ToolResult> => {
       const voice = a?.format === "voice";
       const nowMs = d.now().getTime();

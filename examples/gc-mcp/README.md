@@ -76,8 +76,8 @@ names, full titles and ids, lists every working agent with its task id and title
 with the tools that expand it (`bead_show`, `mail_inbox`, `what_is_working_on`, `list_sessions`); nothing is clipped or collapsed into "N more" below 50 lines per list, and past that an
 explicit count says what was left out. structuredContent always carries `decisions[]` `{id, question_full, asker, created_at, refs: {repos, prs, beads}}`, `agents[]`
 `{name, session_id, state, task?}` and `mail_items[]` `{id, from, subject_full, age_s, flagged}`. With step-up on, `briefing` and `city_status` end with the caller's unlock state
-("Writes are locked; say unlock and your 6-digit code before asking for a change." or "Writes unlocked, 25 minutes idle left."), and every write tool's description says to ask
-for the code first. `format: "voice"` is the calm spoken briefing, at most 400 characters: what needs the owner FIRST (open human
+("Writes are locked; say unlock and your 6-digit code before asking for a change." or "Writes unlocked, 25 minutes idle left."), and the server instructions tell the model, when
+step-up is on and the token can write, to check `unlock_status` or a result's lock line before its first change and to ask for the code only if locked. `format: "voice"` is the calm spoken briefing, at most 400 characters: what needs the owner FIRST (open human
 decisions described by their question, never a raw gate title, newest first, with "many look stale, the oldest is N days old" past ten; agents waiting for input; stuck work; mail from the
 mayor or marked for the owner), then who is working and on what (an agent in a turn, or holding a bead, is working; "nobody is working right now" when so), then what finished (real tasks by
 title, never automation), then mail only if useful (a pile of notices is "nothing flagged for you", never a count). Default briefings omit bare identifiers; when requested, pair IDs with an authoritative short title and speak them. A source the supervisor
@@ -124,23 +124,23 @@ including `agent_reported_error`: when the agent's program reports an error (`pr
 
 Chat-sized reads: `latest_reply`, `read_more` and `read_session` take `mode` (`voice`|`chat`, set by the model, never sniffed from the client) and `max_chars` (200 to 8000);
 chat pages default to 3000 characters and every page keeps the untrusted framing; voice or no mode keeps each tool's default page (spoken length; `read_session` its byte budget). `send_to_session` takes `reply_words`
-(5 to 500): one appended line asking the agent to answer in at most that many words, a request only. Each is ON unless switched off with `0`, which restores the tool
-exactly: `GC_MCP_CHAT_READS`, `GC_MCP_WAIT_DEFAULT_10S` (`0` = the 15 s default), `GC_MCP_REPLY_WORDS`.
+(5 to 500): one appended line asking the agent to answer in at most that many words, a request only. These are always on: `GC_MCP_CHAT_READS`, `GC_MCP_WAIT_DEFAULT_10S` and
+`GC_MCP_REPLY_WORDS` are retired (see "Stable tool definitions" below).
 Voice dialogue: a send with `reply_words` gets its final reply whole from `wait_for_reply` when it fits `reply_words`×8 characters (280 to 1200), with
 "Speak this as-is", instead of a spoken page and `read_more`; a longer reply, a send without `reply_words` and interim progress keep the spoken page.
 `send_to_session` takes `wait` (1 to 20 s): it sends, then waits on the new handle in the same call and answers as `wait_for_reply` does (`continue_wait`,
 `turn_complete`, blockers), with the send's own result under `send`; a refused send is returned as it is. `send_to_session` takes `voice: true`: one standard
-line asking for a short spoken answer (no lists, paths, code or markdown) and `reply_words` 60 unless given. Each is ON unless switched off with `0`, which
-restores the tool exactly: `GC_MCP_VOICE_REPLY_BUDGET`, `GC_MCP_SEND_WAIT`, `GC_MCP_VOICE_LINE`.
+line asking for a short spoken answer (no lists, paths, code or markdown) and `reply_words` 60 unless given. `wait` and `voice` are always on (`GC_MCP_SEND_WAIT` and
+`GC_MCP_VOICE_LINE` are retired); `GC_MCP_VOICE_REPLY_BUDGET` stays a switch, ON unless set to `0`, which only changes what `wait_for_reply` returns, never a definition.
 Quiet long waits for a client without Tasks, both off by default: `GC_MCP_VOICE_HOLD_S` (21 to 120) lets one `wait_for_reply` be held that many seconds, and
-the `continue_wait` that follows asks for the same; `GC_MCP_VOICE_QUIET_FOLLOW=1` gives an empty wait window a directive to wait again without speaking.
-A Tasks-era request is never changed by either.
+the `continue_wait` that follows asks for the same (the tool definition never says N: it is a runtime cap, and the schema maximum is the constant 120);
+`GC_MCP_VOICE_QUIET_FOLLOW=1` gives an empty wait window a directive to wait again without speaking. A Tasks-era request is never changed by either.
 Anything back? `wait_for_reply` and `latest_reply` with no `session` and no `handle` answer over every open send handle in the caller's scope: per agent a
 new final reply (turn ended) with a short untrusted preview and `reply_id`, still working, waiting for input, reporting an error, or nothing new, plus one
 spoken summary ("helper answered; builder is still working"). Only session records are polled; a transcript is read only for an agent whose turn is
 over and whose activity moved past the send. The answer carries `next_cursor` (opaque, client-held, at most 2048 characters): passing it back skips
 replies already reported, the same cursor again repeats the same answer, and the server stores nothing about it. With no open handles both tools
-answer exactly as before; `GC_MCP_ANYTHING_BACK=0` restores them. Who counts as "you": the owner's static clients (the Claude client id and, when
+answer exactly as before. This is always on (`GC_MCP_ANYTHING_BACK` is retired). Who counts as "you": the owner's static clients (the Claude client id and, when
 enabled, the ChatGPT one) share one scope, so a send from either is news for both; every dynamically registered client is a scope of its own: it is an app approved once under an
 unverified name, so two registered apps (even with the same name) never see each other's sends, and the owner's apps never see theirs.
 A repeated identical send within 60 seconds from the same client is not sent twice (voice clients retry): the answer says so ("Already sent that ... Ask with
@@ -180,6 +180,18 @@ Env uses `GC_MCP_*` names on purpose: agent sessions export `GC_CITY` as a path.
 Security model, residual risks, hostname decision and phone setup: `docs/runbook.md`. Samples: `docs/oauth-demo.txt`, `docs/discovery-e2e.txt` (path-prefixed OAuth discovery through a real nginx),
 `docs/recorded-run.txt` (scrubbed).
 
+### Stable tool definitions: allow once, re-allow only when told
+Clients ask "allow this tool?", and Claude is reported to reset an "Always allow" when a tool's description or argument descriptions change. So the 16 tools of the voice
+loop are frozen: `briefing`, `session_state`, `what_is_working_on`, `latest_reply`, `read_more`, `wait_for_reply`, `whos_next`, `catch_up`, `send_to_session`,
+`respond_to_session`, `stop_turn`, `unlock`, `lock_now`, `unlock_status`, `list_external_sessions` and `peek_external_session`. Each definition (name, title, description,
+arguments with their descriptions, annotations) is a constant that reads no setting: a server flag, a duration, a redeploy or the protocol era (2025-11-25 or 2026-07-28)
+never changes it, and the same list is served to every client (the MCP spec says a tool list must not vary per connection; presence may vary by the token's scope and by
+which features are switched on). Nothing checks a client name. A release that does change one of them says `re-allow: <tool>@<digest>` in the re-allow log in `docs/runbook.md`,
+and `test/frozen-tools.test.ts` fails until it does. Every tool states `readOnlyHint`, `destructiveHint` and `openWorldHint`; writes say `readOnlyHint: false`.
+Seven switches that changed a definition when set to `0` are retired and always on: `GC_MCP_CHAT_READS`, `GC_MCP_WAIT_DEFAULT_10S`, `GC_MCP_REPLY_WORDS`, `GC_MCP_ANYTHING_BACK`,
+`GC_MCP_SEND_WAIT`, `GC_MCP_VOICE_LINE` and `GC_MCP_MAIL_NOTIFY`. Set to `1` they log `is retired and always on; remove it` and start; set to `0` (or anything else) the service
+refuses to start and names every one it found, so check the env file for those names before deploying. Details and per-client advice: `docs/runbook.md`, "Client permissions".
+
 ### Honest `whats_new` (`GC_MCP_WHATS_NEW_FULL`, off by default)
 With `GC_MCP_WHATS_NEW_FULL=1`, `whats_new` counts the whole window (at most 10,000 events or 5 seconds) and never speaks the API's total; past the cap it says how far back it counted. Routine order and wisp events are one count, and each failing order is named with its count and reason; an order whose latest finished run succeeded after its last failure is left out. Unset, `whats_new` is unchanged. Details: `docs/runbook.md`.
 
@@ -218,7 +230,7 @@ is refused, its private skills are refused, and in `list_skills` its name, priva
 catalog first (the city row, else the only readable row): a name only a protected agent has gets the same answer as a name that does not exist, and
 its files are never read or confirmed; a response without a scope is not read, and is said as such (`scope_unknown`). `rig:<rig>` skills are not an agent's and stay visible even when
 every agent of that rig is protected. A `content_id` also covers the page mode and size, so a continuation in another mode is refused, not spliced.
-`read_skill` takes `mode` and `max_chars` whatever `GC_MCP_CHAT_READS` says: with `GC_MCP_CHAT_READS=0` its pages work as described. `GC_MCP_CATALOG=0` lists none of the three, so tools/list is exactly as before. `gc_api_read` does not admit the skills routes: these
+`read_skill` always takes `mode` and `max_chars`. `GC_MCP_CATALOG=0` lists none of the three, so tools/list is exactly as before. `gc_api_read` does not admit the skills routes: these
 three tools are their interface.
 
 ### Tool manifest: every answer says how to do it with gc (gcw-uut2h.1)
@@ -277,7 +289,7 @@ they are. `notify: true` asks for a recipient turn about the message at the end
 of its current turn, waking it if asleep and never interrupting it; `dedup` skips
 a repeat while an earlier unarchived message with that key sits in the mailbox.
 The result says whether the recipient was notified, or that the send was
-skipped. `GC_MCP_MAIL_NOTIFY=0` restores both tools exactly as before. `bead_create` requires a named rig. `bead_sling` routes an existing bead
+skipped. `GC_MCP_MAIL_NOTIFY` is retired: `notify` and `dedup` are always there. `bead_create` requires a named rig. `bead_sling` routes an existing bead
 to a named target in a named rig, optionally using a formula. Creation and routing
 are separate calls, so a failed route leaves the created bead visible. No force,
 reassign, close, archive, delete, configuration or lifecycle action is exposed.

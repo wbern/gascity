@@ -81,8 +81,8 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const readDeny = o.readDeny ?? o.writes?.deny ?? o.deps.readDeny;   // unset everywhere = the built-in deny list (access.ts)
   const markers = o.deps.markers ?? new SendMarkers({ file: o.replyStateFile, now });
   const briefings = o.deps.briefings ?? new Map<string, number>();
-  // Attention notices need anything-back (their answers come from its reads); with either off nothing is constructed and the state file is never touched.
-  const noticesOn = o.deps.attentionNotices === true && o.deps.anythingBack !== false && !!o.noticeStateFile;
+  // With the flag or the state file missing nothing is constructed and the state file is never touched.
+  const noticesOn = o.deps.attentionNotices === true && !!o.noticeStateFile;
   const notices = noticesOn ? (() => {
     const noticeStore = new NoticeStore({ file: o.noticeStateFile!, now }), sharedTurns = new SharedTurnCache();
     return { noticeStore, sharedTurns, noticeRefresher: new NoticeRefresher({ store: noticeStore, shared: sharedTurns, now }), noticesMidWait: o.deps.noticesMidWait === true };

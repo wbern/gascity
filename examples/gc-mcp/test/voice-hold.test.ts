@@ -5,13 +5,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { GcClient } from "../src/gc-client.js";
 import { buildTools, type Deps } from "../src/tools.js";
 import { MAX_WAIT_S, QUIET_FOLLOW_TEXT, VOICE_HOLD_MAX_S, VOICE_HOLD_MIN_S } from "../src/voice.js";
 import { contentBlocks } from "../src/tasks.js";
 import { SendMarkers, WRITE_SCOPE, WriteGate } from "../src/writes.js";
-import { boot, CB, CLAUDE, digestTools, type Booted } from "./fixtures/e2e.js";
+import { boot, CB, CLAUDE, digestTools, modernTools as modernList, type Booted } from "./fixtures/e2e.js";
 
 const T0 = 1_800_000_000_000;
 const W = { client: "Claude (owner client)", scopes: ["gc:read", WRITE_SCOPE] };
@@ -42,19 +41,25 @@ function world() {
 }
 
 describe("hold flag: wait_for_reply may be held longer, legacy era only", () => {
-  it("unset: max 20, as before", () => {
-    const w = world(); const { d } = w.mk();
-    const t = w.tool(d, "wait_for_reply");
-    expect(t.description).toContain(`max ${MAX_WAIT_S})`);
-    expect(z.object(t.inputShape).safeParse({ max_seconds: 21 }).success).toBe(false);
+  it("the definition never changes with the hold: no maximum in the description, the schema maximum is the constant 120, max_seconds has one constant describe", () => {
+    const w = world();
+    const defs = [undefined, 21, 60, 120].map((voiceHoldS) => w.tool(w.mk({ voiceHoldS }).d, "wait_for_reply"));
+    for (const t of defs) {
+      expect(t.description).not.toMatch(/\bmax\b/i);
+      expect(t.description).toContain("default 10 s");
+      const shape = z.object(t.inputShape);
+      expect(shape.safeParse({ max_seconds: VOICE_HOLD_MAX_S }).success).toBe(true);
+      expect(shape.safeParse({ max_seconds: VOICE_HOLD_MAX_S + 1 }).success).toBe(false);
+      expect((t.inputShape.max_seconds as any).description).toBe("Seconds to wait. The server may cap it lower; continue_wait then says what to ask for.");
+    }
+    for (const t of defs) expect(JSON.stringify(z.toJSONSchema(z.object(t.inputShape)))).toBe(JSON.stringify(z.toJSONSchema(z.object(defs[0]!.inputShape))));
+    expect(defs.map((t) => t.description)).toEqual(defs.map(() => defs[0]!.description));
   });
-  it("set to 60: the schema allows 60 and refuses 61, and the description says max 60", () => {
-    const w = world(); const { d } = w.mk({ voiceHoldS: 60 });
-    const t = w.tool(d, "wait_for_reply");
-    expect(t.description).toContain("(max 60)");
-    const shape = z.object(t.inputShape);
-    expect(shape.safeParse({ max_seconds: 60 }).success).toBe(true);
-    expect(shape.safeParse({ max_seconds: 61 }).success).toBe(false);
+  it("unset: a wait asked for more than the cap is clamped to 20 s, not refused by the schema", async () => {
+    const w = world(); const { gate, d } = w.mk();
+    const sent = await gate.submit(W, undefined, "x");
+    const r = await w.tool(d, "wait_for_reply").handler({ handle: sent.structured.handle, max_seconds: 100 });
+    expect((r.structured as any).waited_ms).toBeLessThanOrEqual(MAX_WAIT_S * 1000);
   });
   it("set to 60: a wait is held for the asked seconds, and an empty window carries on with max_seconds 60", async () => {
     const w = world(); const { gate, d } = w.mk({ voiceHoldS: 60 });
@@ -131,7 +136,6 @@ describe("quiet follow flag: a keep_following result carries a directive, not sp
 });
 
 describe("era gating over the wire", () => {
-  const MODERN = "2026-07-28";
   let b: Booted | undefined;
   const dirs: string[] = [];
   afterEach(() => { b?.close(); b = undefined; dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })); });
@@ -139,29 +143,24 @@ describe("era gating over the wire", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-hold-")); dirs.push(dir);
     return boot({ writes: { enabled: true }, replyStateFile: path.join(dir, "reply-state.json"), sendJournalFile: path.join(dir, "send-journal.json"), tasksFile: path.join(dir, "tasks.json"), noticeStateFile: path.join(dir, "notice-state.json"), callsPerMinute: 1000, deps } as any, dir);
   };
-  const modernTools = async (bb: Booted) => {
-    const tok = (await bb.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
-    const client = new Client({ name: "claude-like", version: "1" }, { versionNegotiation: { mode: { pin: MODERN } } });
-    await client.connect(new StreamableHTTPClientTransport(new URL(bb.res), { requestInit: { headers: { authorization: `Bearer ${tok}` } } }));
-    try { return (await client.listTools()).tools; } finally { await client.close(); }
-  };
-  it("a Tasks-era tools/list is byte-identical with both flags on", async () => {
+  const modernTools = async (bb: Booted) => modernList(bb, (await bb.login(CLAUDE, CB, "gc:read gc:write")).token.access_token);
+  it("a Tasks-era tools/list is byte-identical with both settings on", async () => {
     b = await boot1({}); const off = await modernTools(b); b.close();
     b = await boot1({ voiceHoldS: 60, voiceQuietFollow: true }); const on = await modernTools(b);
     expect(digestTools(on)).toBe(digestTools(off));
     expect(JSON.stringify(on)).not.toContain("max 60");
   });
-  it("a legacy-era tools/list lists the hold, and with the flags unset lists max 20", async () => {
+  it("a legacy-era tools/list is the same with the hold set and unset: the maximum is 120 either way, and no description names a maximum", async () => {
     b = await boot1({ voiceHoldS: 60 });
     const tok = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     const held = (await b.tools(tok)).find((t) => t.name === "wait_for_reply");
-    expect(held.description).toContain("(max 60)");
-    expect(held.inputSchema.properties.max_seconds.maximum).toBe(60);
+    expect(held.inputSchema.properties.max_seconds.maximum).toBe(VOICE_HOLD_MAX_S);
     b.close();
     b = await boot1({});
     const tok2 = (await b.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     const plain = (await b.tools(tok2)).find((t) => t.name === "wait_for_reply");
-    expect(plain.inputSchema.properties.max_seconds.maximum).toBe(MAX_WAIT_S);
+    expect(plain).toEqual(held);
+    expect(held.description).not.toMatch(/\(max /);
   });
 });
 

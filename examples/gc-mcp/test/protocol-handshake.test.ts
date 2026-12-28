@@ -4,7 +4,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { boot, CB, CLAUDE, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
-import { INSTRUCTIONS } from "../src/instructions.js";
+import { instructionsFor } from "../src/instructions.js";
 
 const MODERN = "2026-07-28";
 const LEGACY = "2025-11-25";
@@ -59,7 +59,7 @@ describe("2025-11-25 initialize handshake (ChatGPT and older clients)", () => {
     s = await boot();
     const { token } = await s.login(CLAUDE, CB, "gc:read");
     const r = await s.rpc(token.access_token, "initialize", { protocolVersion: LEGACY, capabilities: {}, clientInfo: { name: "raw", version: "1" } });
-    expect(r.result).toEqual({ protocolVersion: LEGACY, capabilities: { tools: { listChanged: true } }, serverInfo: { name: "gas-city", version: "0.3.0" }, instructions: INSTRUCTIONS });
+    expect(r.result).toEqual({ protocolVersion: LEGACY, capabilities: { tools: { listChanged: true } }, serverInfo: { name: "gas-city", version: "0.3.0" }, instructions: instructionsFor() });
   });
 });
 
@@ -105,7 +105,7 @@ describe("2026-07-28 server/discover handshake (claude.ai)", () => {
     // discover lists the modern revisions only; 2025-era clients negotiate through initialize (first describe block)
     expect(body.result.supportedVersions).toEqual([MODERN]);
     expect(body.result.capabilities).toMatchObject({ tools: {} });
-    expect(body.result.instructions).toBe(INSTRUCTIONS);
+    expect(body.result.instructions).toBe(instructionsFor());
   });
 
   it("a write tool a read-only token was never shown is a JSON-RPC -32602 error in both eras (SDK v2; v1 sent an isError result)", async () => {

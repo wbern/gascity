@@ -10,13 +10,13 @@ import { clean, clip, guard, type ToolResult } from "./text.js";
 import { deriveState, realClock, stateSource, target, type AgentState } from "./voice.js";
 import { unlockState } from "./stepup-tools.js";
 import { isReadDenied } from "./access.js";
-import type { Deps, ToolDef } from "./tools.js";
+import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 
 export const BRIEFING_MAX = 400;          // voice only: the text shape is never clipped to this
 export const BRIEFING_FORMATS = ["text", "voice"] as const;
-/** With catch_up listed (GC_MCP_CATCH_UP), briefing keeps only the right-now phrasings; "how's it going" and the while-away ones move to catch_up. */
-const BRIEFING_DESCRIPTION_CATCH_UP = "Use when the person asks how their agents are doing right now, who is working, or who is waiting. A SUMMARY of the current state: what needs them first, who is working on what, mail that matters. For what changed while they were away, use catch_up. Expand each needs-you item with the tool named at the end before you answer. Default text keeps full names and ids; pass format voice only when speaking aloud.";
+/** Names no tool that might be absent, so it is one definition whether or not catch_up is listed; the routing between them lives in the instructions. */
+const BRIEFING_DESCRIPTION = "Use when the person asks how are my agents doing, who is working or who is waiting. A SUMMARY of right now: what needs them first, who is working on what, what finished, mail that matters. Expand each needs-you item with the tool named at the end before you answer. Default text keeps full names and ids; pass format voice only when speaking aloud.";
 const TEXT_LIST_MAX = 50;                   // per list in the text shape; past it, an explicit count says what was not listed
 const TEXT_FIELD_MAX = 300;                 // one untrusted title, question or subject in the text shape
 const FIRST_WINDOW_MS = 12 * 3_600_000;
@@ -110,6 +110,18 @@ const listed = (lines: string[], rest: (n: number) => string): string[] => lines
 /** The last line of the text shape: the summary is not the answer; these tools expand it. Every name here is a real tool (a test holds it to that). */
 const EXPAND_HINT = "Expand before answering: bead_show <id> for a decision or task, mail_inbox for mail, what_is_working_on <name> for one agent, list_sessions for every session.";
 
+/** Frozen (see src/voice.ts): reads no Deps. */
+export const BRIEFING_DEF: ToolDefinition = {
+  name: "briefing", title: "Ask how the agents are doing", description: BRIEFING_DESCRIPTION,
+  inputShape: { format: z.enum(BRIEFING_FORMATS).optional() }, annotations: RO,
+};
+/** Frozen (see src/voice.ts): reads no Deps. */
+export const WHAT_IS_WORKING_ON_DEF: ToolDefinition = {
+  name: "what_is_working_on", title: "What is an agent working on",
+  description: "Use when the person asks what is Steve working on. Reports observed activity and the active task separately. working_on is the in-progress task title. A missing active task does not rule out queued work. Use read_session for recent activity. Say a name, or leave it out for your own session.",
+  inputShape: { session: z.string().min(1).max(128).optional() }, annotations: RO,
+};
+
 export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const clock = d.clock ?? realClock;
   const memory = d.briefings ?? new Map<string, number>();
@@ -119,9 +131,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
 
   return [
     {
-      name: "briefing", title: "Ask how the agents are doing",
-      description: d.catchUpOn === true ? BRIEFING_DESCRIPTION_CATCH_UP : "Use when the person asks how are my agents doing, how are things, or is anything going on. A SUMMARY: what needs them first, who is working on what, what finished, mail that matters. Expand each needs-you item with the tool named at the end before you answer. Default text keeps full names and ids; pass format voice only when speaking aloud.",
-      inputShape: { format: z.enum(BRIEFING_FORMATS).optional() }, annotations: RO,
+      ...BRIEFING_DEF,
       handler: guard(async (a: { format?: (typeof BRIEFING_FORMATS)[number] }) => {
         const format = a?.format ?? "text";
         const now = clock.now();
@@ -345,9 +355,7 @@ export function buildBriefingTools(d: Deps, who?: WriteCtx): ToolDef[] {
       }),
     },
     {
-      name: "what_is_working_on", title: "What is an agent working on",
-      description: "Use when the person asks what is Steve working on. Reports observed activity and the active task separately. working_on is the in-progress task title. A missing active task does not rule out queued work. Use read_session for recent activity. Say a name, or leave it out for your own session.",
-      inputShape: { session: z.string().min(1).max(128).optional() }, annotations: RO,
+      ...WHAT_IS_WORKING_ON_DEF,
       handler: guard(async (a): Promise<ToolResult> => {
         const f = await target(d, who, a.session);
         if ("say" in f) return f.say;

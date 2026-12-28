@@ -5,9 +5,10 @@ import { describe, it, expect } from "vitest";
 import { GcClient } from "../src/gc-client.js";
 import { SendMarkers } from "../src/reply-state.js";
 import { buildTools } from "../src/tools.js";
+import { withCliEquivalent } from "../src/tool-manifest.js";
 import { redactText } from "../src/redact.js";
 import { CURSOR_MAX_CHARS, MAX_AGENTS, decodeCursor, encodeCursor, ownerScope } from "../src/anything-back.js";
-import { replyId, UNTRUSTED_MARK } from "../src/voice.js";
+import { buildVoiceTools, replyId, UNTRUSTED_MARK } from "../src/voice.js";
 
 const T0 = 1_800_000_000_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -42,8 +43,11 @@ function world(agents: Record<string, Agent>) {
   const d = { gc, markers, mailAgent: "human", now: () => new Date(clock.t), clock, defaultSession: "s1", scopeOf: ownerScope([CLAUDE, GPT]) };
   const tool = (principal: string, name: "wait_for_reply" | "latest_reply", over: Record<string, unknown> = {}) =>
     buildTools({ ...d, ...over } as any, { client: "app", principal, scopes: ["gc:read"] }).find((t) => t.name === name)!;
+  /** The same tool without the cross-handle answer: what a call with a session, a handle or no open send in scope must still give. */
+  const base = (principal: string, name: "wait_for_reply" | "latest_reply") =>
+    withCliEquivalent(buildVoiceTools(d as any, { client: "app", principal, scopes: ["gc:read"] })).find((t) => t.name === name)!;
   const call = async (principal: string, name: "wait_for_reply" | "latest_reply", args: Record<string, unknown> = {}) => (await tool(principal, name).handler(args)).structured as any;
-  return { clock, markers, tool, call, transcripts, details };
+  return { clock, markers, tool, base, call, transcripts, details };
 }
 
 /** helper (s1) answered and ended its turn; builder (s2) is still running. One send to each, from the static Claude client. */
@@ -291,7 +295,6 @@ describe("anything back: scope", () => {
 });
 
 describe("anything back: everything else stays as it was", () => {
-  const legacy = { anythingBack: false };
   it("no open handles in scope: both tools give exactly today's default-session answer", async () => {
     const cases: [string, (w: ReturnType<typeof twoAgents>) => void][] = [
       ["no handles at all", () => {}],
@@ -305,7 +308,7 @@ describe("anything back: everything else stays as it was", () => {
           s2: { alias: "builder", detail: running(T0 + 3_000), turns: [] },
         }); setup(w as any); return w; };
         const now = await fresh().tool(CLAUDE, name).handler({ max_seconds: 2 });
-        const before = await fresh().tool(CLAUDE, name, legacy).handler({ max_seconds: 2 });
+        const before = await fresh().base(CLAUDE, name).handler({ max_seconds: 2 });
         expect(now, `${label}: ${name}`).toEqual(before);
         expect((now.structured as any).aggregate).toBeUndefined();
       }
@@ -320,7 +323,7 @@ describe("anything back: everything else stays as it was", () => {
     for (const [name, argSets] of Object.entries(targeted) as ["latest_reply" | "wait_for_reply", Record<string, unknown>[]][]) {
       for (const args of argSets) {
         const x = twoAgents(), y = twoAgents();
-        expect(await x.tool(CLAUDE, name).handler({ ...args, cursor }), `${name} ${JSON.stringify(args)}`).toEqual(await y.tool(CLAUDE, name, legacy).handler(args));
+        expect(await x.tool(CLAUDE, name).handler({ ...args, cursor }), `${name} ${JSON.stringify(args)}`).toEqual(await y.base(CLAUDE, name).handler(args));
       }
     }
     const withHandle = await a.tool(CLAUDE, "wait_for_reply").handler({ handle: a.h1, cursor, max_seconds: 1 });
@@ -330,14 +333,16 @@ describe("anything back: everything else stays as it was", () => {
     expect(cancelNeedsHandle.structured).toEqual({ found: false, reason: "handle_required" });
   });
 
-  it("switch off (anythingBack: false): no cursor argument, descriptions as before, and open handles do not change the answer", () => {
-    const w = twoAgents();
+  it("the cursor is part of the frozen definition, described and right after session, with or without open handles", () => {
+    const w = twoAgents(), bare = world({});
     for (const name of ["latest_reply", "wait_for_reply"] as const) {
-      const on = w.tool(CLAUDE, name), off = w.tool(CLAUDE, name, legacy);
-      expect(Object.keys(off.inputShape)).not.toContain("cursor");
-      expect(Object.keys(on.inputShape)).toEqual(["session", "cursor", ...Object.keys(off.inputShape).slice(1)]);
-      expect(on.description.length).toBeLessThanOrEqual(420);
-      expect((on.inputShape.cursor as any).description).toMatch(/next_cursor/);
+      for (const tool of [w.tool(CLAUDE, name), bare.tool(CLAUDE, name)]) {
+        expect(Object.keys(tool.inputShape).slice(0, 2)).toEqual(["session", "cursor"]);
+        expect(tool.description.length).toBeLessThanOrEqual(420);
+        expect((tool.inputShape.cursor as any).description).toMatch(/next_cursor/);
+      }
+      expect(w.base(CLAUDE, name).inputShape).toEqual(w.tool(CLAUDE, name).inputShape);
+      expect(w.base(CLAUDE, name).description).toBe(w.tool(CLAUDE, name).description);
     }
   });
 });

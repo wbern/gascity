@@ -71,15 +71,48 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(q.code).toBe(2);
     expect(q.err).toContain("GC_MCP_VOICE_QUIET_FOLLOW must be 0 or 1");
   });
-  it("gcw-xbixf switches: on when unset, 0 turns each off, and anything else refuses to start before the network", () => {
-    expect(startMain({}).err).toContain("gc-mcp: chat reads ON, wait default 10 s, reply_words ON");
-    expect(startMain({ GC_MCP_CHAT_READS: "0", GC_MCP_WAIT_DEFAULT_10S: "0", GC_MCP_REPLY_WORDS: "0" }).err).toContain("gc-mcp: chat reads off, wait default 15 s, reply_words off");
-    for (const name of ["GC_MCP_CHAT_READS", "GC_MCP_WAIT_DEFAULT_10S", "GC_MCP_REPLY_WORDS"]) {
-      const r = startMain({ [name]: "yes" });
-      expect(r.code, name).toBe(2);
-      expect(r.err).toContain(`${name} must be 0 or 1`);
-      expect(r.err).not.toMatch(/city:/);
-    }
+  describe("retired switches (always on since item 9, so no tool definition depends on a setting)", () => {
+    const RETIRED = ["GC_MCP_CHAT_READS", "GC_MCP_WAIT_DEFAULT_10S", "GC_MCP_REPLY_WORDS", "GC_MCP_ANYTHING_BACK", "GC_MCP_SEND_WAIT", "GC_MCP_VOICE_LINE", "GC_MCP_MAIL_NOTIFY"];
+    it("unset: starts with no retired line", () => {
+      const r = startMain({});
+      expect(r.err).not.toContain("is retired");
+      expect(r.err).toContain("gc-mcp: voice reply budget ON");
+    });
+    it("set to 1: starts, and says once that the variable is retired and always on", () => {
+      for (const name of RETIRED) {
+        const r = startMain({ [name]: "1" });
+        expect(r.err, name).toContain(`gc-mcp: ${name} is retired and always on; remove it`);
+        expect(r.err, name).toContain("gc-mcp: voice reply budget ON");
+      }
+    });
+    it("set to 0: refuses to start before the network, naming the variable and what stays on", () => {
+      for (const name of RETIRED) {
+        const r = startMain({ [name]: "0" });
+        expect(r.code, name).toBe(2);
+        expect(r.err, name).toContain(`${name}=0 is no longer supported:`);
+        expect(r.err, name).toContain("is always on");
+        expect(r.err, name).not.toMatch(/city:/);
+      }
+    });
+    it("any other value refuses too, as a typo in a 0/1 switch always has", () => {
+      for (const name of RETIRED) {
+        const r = startMain({ [name]: "yes" });
+        expect(r.code, name).toBe(2);
+        expect(r.err, name).toContain(`${name} is retired and always on, and must be unset or 1`);
+      }
+    });
+    it("reports every offender in one pass, so one refused start is enough", () => {
+      const r = startMain({ GC_MCP_CHAT_READS: "0", GC_MCP_SEND_WAIT: "0", GC_MCP_MAIL_NOTIFY: "0", GC_MCP_VOICE_LINE: "1" });
+      expect(r.code).toBe(2);
+      for (const name of ["GC_MCP_CHAT_READS", "GC_MCP_SEND_WAIT", "GC_MCP_MAIL_NOTIFY"]) expect(r.err).toContain(`${name}=0 is no longer supported`);
+      expect(r.err).toContain("GC_MCP_VOICE_LINE is retired and always on; remove it");
+    });
+    it("the voice reply budget stays a switch: 0 turns it off, anything else refuses", () => {
+      expect(startMain({ GC_MCP_VOICE_REPLY_BUDGET: "0" }).err).toContain("gc-mcp: voice reply budget off");
+      const r = startMain({ GC_MCP_VOICE_REPLY_BUDGET: "yes" });
+      expect(r.code).toBe(2);
+      expect(r.err).toContain("GC_MCP_VOICE_REPLY_BUDGET must be 0 or 1");
+    });
   });
   it("refuses step-up without writes", () => {
     const r = startMain({ GC_MCP_STEPUP_TOTP: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600) });

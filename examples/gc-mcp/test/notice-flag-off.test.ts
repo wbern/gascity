@@ -1,3 +1,5 @@
+// Snapshot re-recorded for gcw-1tnxu (item 9): S1 added readOnlyHint false to the write tools; S2 froze the voice-loop definitions (wait_for_reply and briefing read the same on every
+// host, whats_new has one description, the lock-hint suffix is gone) and moved the guide provenance hash of src/voice.ts. Only the tools/list digest and that hash moved.
 // Attention notices, slices 0 and 2: no user-visible change: flag off nothing differs, flag on adds only whos_next. With every option on (writes, step-up, shell, external tmux, tasks, catalog), the tools/list and the result of
 // every tool are byte-identical to what they were before this work (the snapshot was recorded from the commit this feature branches from), and with
 // GC_MCP_ATTENTION_NOTICES on, byte-identical except for the whos_next tool. Flag off, notice-state.json is neither read nor written; anything-back off means notices off.
@@ -74,13 +76,5 @@ describe("attention notices slice 0: no visible change", () => {
     const tok = await bootAll({ attentionNotices: true }, { noticeStateFile: file });
     await everyTool(tok);
     expect(fs.existsSync(file)).toBe(false);
-  });
-
-  it("anything-back off means notices off: the state file is never read", async () => {
-    const dir = tmp(), file = path.join(dir, "notice-state.json");
-    fs.writeFileSync(file, "garbage", { mode: 0o600 });
-    const tok = await bootAll({ attentionNotices: true, anythingBack: false }, { noticeStateFile: file });
-    await everyTool(tok);
-    expect(fs.readFileSync(file, "utf8")).toBe("garbage");
   });
 });

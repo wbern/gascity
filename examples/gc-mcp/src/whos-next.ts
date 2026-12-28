@@ -6,7 +6,7 @@ import { PREVIEW_CHARS } from "./anything-back.js";
 import { redactText } from "./redact.js";
 import { clean, clip, guard, type ToolResult } from "./text.js";
 import { SPOKEN_MAX } from "./target.js";
-import type { Deps, ToolDef } from "./tools.js";
+import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 
 /** A clipped answer's spoken preview is never shortened below this to make room for names. */
@@ -15,15 +15,20 @@ const MIN_PREVIEW_CHARS = 100;
 export const EMPTY_QUEUE_TEXT = "Nothing is waiting.";
 const UNAVAILABLE_TEXT = "I cannot tell what is waiting: the notice state is unavailable.";
 
+/** Frozen (see src/voice.ts): reads no Deps. */
+export const WHOS_NEXT_DEF: ToolDefinition = {
+  name: "whos_next", title: "Who is next: the next agent waiting for the person",
+  description: "Use when the person asks who's next, what's next, which is the next agent, or just next. Gives the ONE next item waiting for them, the oldest question or answer first, and names who else is waiting; call it again for the one after. Takes no arguments.",
+  inputShape: {},
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },   // like latest_reply: it marks the item seen in this server's own state only
+};
+
 /** The tool, or nothing while attention notices are off, so the tool is not even listed. */
 export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
   const { noticeStore: store, noticeRefresher: refresher, markers } = d;
   if (!store || !refresher || !markers) return [];
   return [{
-    name: "whos_next", title: "Who is next: the next agent waiting for the person",
-    description: "Use when the person asks who's next, what's next, which is the next agent, or just next. Gives the ONE next item waiting for them, the oldest question or answer first, and names who else is waiting; call it again for the one after. Takes no arguments.",
-    inputShape: {},
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },   // like latest_reply: it marks the item seen in this server's own state only
+    ...WHOS_NEXT_DEF,
     handler: guard(async (): Promise<ToolResult> => {
       const scope = callerScope(d, who);
       if (scope.length) await refresher.refresh(d, who, scope);   // never raced against a budget: the person asked for this answer

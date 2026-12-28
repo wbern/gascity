@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CatchUpStore } from "../src/catch-up-state.js";
-import { ATTENTION_LINE, CATCH_UP_LINE, INSTRUCTIONS, instructionsFor } from "../src/instructions.js";
+import { ATTENTION_LINE, CATCH_UP_LINE, INSTRUCTIONS, instructionsFor, NO_CATCH_UP_LINE } from "../src/instructions.js";
 import { CATCH_UP_DESCRIPTION } from "../src/catch-up.js";
 import { BOOKMARK, catchUpCity, NOW } from "./fixtures/catch-up-city.js";
 import { boot, CB, CLAUDE, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
@@ -39,7 +39,7 @@ describe("catch-up flag off", () => {
     expect(JSON.stringify(off.list)).toBe(JSON.stringify(unset.list));
     expect(JSON.stringify(off.out)).toBe(JSON.stringify(unset.out));
     expect(off.list.map((t) => t.name)).not.toContain("catch_up");
-    expect(unsetInstructions).toBe(INSTRUCTIONS);
+    expect(unsetInstructions).toBe(`${INSTRUCTIONS}\n${NO_CATCH_UP_LINE}`);
   });
 
   it("never reads or writes catch-up-state.json, even a corrupt one", async () => {
@@ -51,28 +51,30 @@ describe("catch-up flag off", () => {
     expect(fs.readdirSync(dir)).toEqual(["catch-up-state.json"]);
   });
 
-  it("instructionsFor leaves INSTRUCTIONS alone without the flag, and adds one line with it", () => {
-    expect(instructionsFor(false, false)).toBe(INSTRUCTIONS);
-    expect(instructionsFor(false)).toBe(INSTRUCTIONS);
-    expect(instructionsFor(false, true)).toBe(`${INSTRUCTIONS}\n${CATCH_UP_LINE}`);
-    expect(instructionsFor(true, true)).toBe(`${instructionsFor(true)}\n${CATCH_UP_LINE}`);
-    expect(instructionsFor(true, true)).toContain(ATTENTION_LINE);
+  it("instructionsFor adds the routing line for the flag state: catch-up's with it, the briefing and whats_new one without", () => {
+    expect(instructionsFor({ catchUp: false })).toBe(`${INSTRUCTIONS}\n${NO_CATCH_UP_LINE}`);
+    expect(instructionsFor()).toBe(`${INSTRUCTIONS}\n${NO_CATCH_UP_LINE}`);
+    expect(instructionsFor({ catchUp: true })).toBe(`${INSTRUCTIONS}\n${CATCH_UP_LINE}`);
+    expect(instructionsFor({ notices: true, catchUp: true })).toBe(`${instructionsFor({ notices: true })}`.replace(`\n${NO_CATCH_UP_LINE}`, `\n${CATCH_UP_LINE}`));
+    expect(instructionsFor({ notices: true, catchUp: true })).toContain(ATTENTION_LINE);
+    expect(NO_CATCH_UP_LINE).toBe("For how are things or is anything going on use briefing; for what is new in a window use whats_new.");
     expect(CATCH_UP_LINE).toBe("For what did I miss, how's it going, how are things or anything new use catch_up; for who is working or waiting right now use briefing. Speak its headline and items, then offer more.");
   });
 });
 
 describe("catch-up flag on", () => {
-  it("adds catch_up and changes only the descriptions of briefing and whats_new; no other tool or result differs", async () => {
+  it("adds catch_up and changes no other definition: briefing and whats_new read the same with the flag on and off; no other tool or result differs", async () => {
     const off = await everyTool(await bootAll({}));
     s!.close();
     const on = await everyTool(await bootAll({ catchUpOn: true }, { catchUpStateFile: path.join(tmp(), "catch-up-state.json") }));
     const rest = on.list.filter((t) => t.name !== "catch_up");
     expect(rest.map((t) => t.name)).toEqual(off.list.map((t) => t.name));
-    const changed = rest.filter((t, i) => JSON.stringify(t) !== JSON.stringify(off.list[i])).map((t) => t.name);
-    expect(changed).toEqual(["briefing", "whats_new"]);
-    for (const t of rest) { const o = off.list.find((x) => x.name === t.name); expect({ ...t, description: "" }).toEqual({ ...o, description: "" }); }
-    expect(on.list.find((t) => t.name === "whats_new").description).toBe("Raw event counts for a window. For what did I miss or how's it going, use catch_up.");
-    expect(on.list.find((t) => t.name === "briefing").description).toMatch(/^Use when the person asks how their agents are doing right now, who is working, or who is waiting\..*For what changed while they were away, use catch_up\./);
+    expect(JSON.stringify(rest)).toBe(JSON.stringify(off.list));
+    const text = (l: any[], n: string) => l.find((t) => t.name === n).description as string;
+    for (const n of ["briefing", "whats_new"]) expect(text(on.list, n), n).toBe(text(off.list, n));
+    // The routing between briefing, whats_new and catch_up is in the instructions, so neither description names a tool that may be absent.
+    expect(text(off.list, "briefing")).not.toMatch(/catch_up/);
+    expect(text(off.list, "whats_new")).not.toMatch(/catch_up/);
     expect(on.list.find((t) => t.name === "catch_up").description).toBe(CATCH_UP_DESCRIPTION);
     const { catch_up, ...others } = on.out;
     expect(catch_up).toBeDefined();
@@ -81,8 +83,8 @@ describe("catch-up flag on", () => {
 
   it("serves the extra instruction line over the wire, and INSTRUCTIONS itself is unchanged", async () => {
     const tok = await bootAll({ catchUpOn: true }, { catchUpStateFile: path.join(tmp(), "catch-up-state.json") });
-    expect(await instructions(tok)).toBe(`${INSTRUCTIONS}\n${CATCH_UP_LINE}`);
-    expect(INSTRUCTIONS.length).toBeLessThan(1800);
+    expect(await instructions(tok)).toBe(instructionsFor({ catchUp: true, stepUp: true }));   // this token holds gc:write on a step-up host
+    expect(INSTRUCTIONS.length).toBeLessThan(1900);
   });
 
   it("over the wire: an answer is confirmed by the owner's next call from either app, and the file keeps the window", async () => {
