@@ -87,6 +87,14 @@ describe("the pick and the budget", () => {
     expect(withNotes.text).toContain("I couldn't read mail, so I'll cover this stretch again next time.");
   });
 
+  it("still speaks two items with the unconfirmed sentence and the busy-and-queue offer, the busy line must fit like the idle one", () => {
+    const items = ranked([none("needs_you"), broken(2), none("landed"), moving(2)]);
+    const out = fitVoice({ prefix: UNCONFIRMED_SENTENCE, headline: HEADLINE, notes: [], items, rest: 2, offer: "overseer is busy; queue it?" });
+    expect(out.text.length).toBeLessThanOrEqual(BRIEFING_MAX);
+    expect(out.spoken.length).toBeGreaterThanOrEqual(2);
+    expect(out.text.endsWith("overseer is busy; queue it?")).toBe(true);
+  });
+
   it("keeps the unconfirmed sentence at 45 characters or fewer", () => { expect(UNCONFIRMED_SENTENCE.length).toBeLessThanOrEqual(45); });
 });
 

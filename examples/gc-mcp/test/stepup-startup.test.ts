@@ -44,6 +44,21 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain("GC_MCP_CATCH_UP must be 0 or 1");
   });
+  it("recap agent: none when unset; named when catch-up and writes are on; dropped with the reason when they are not or when it is write-denied; a bad name refuses to start", () => {
+    const on = { GC_MCP_CATCH_UP: "1", GC_MCP_WRITES_ENABLED: "1" };
+    expect(startMain({}).err).toContain("gc-mcp: recap agent: none");
+    expect(startMain({ ...on, GC_MCP_RECAP_AGENT: "overseer" }).err).toContain("gc-mcp: recap agent: overseer");
+    const noWrites = startMain({ GC_MCP_CATCH_UP: "1", GC_MCP_RECAP_AGENT: "overseer" }).err;
+    expect(noWrites).toContain("GC_MCP_RECAP_AGENT overseer has no effect: writes are off");
+    expect(noWrites).toContain("gc-mcp: recap agent: none");
+    expect(startMain({ GC_MCP_WRITES_ENABLED: "1", GC_MCP_RECAP_AGENT: "overseer" }).err).toContain("GC_MCP_RECAP_AGENT overseer has no effect: GC_MCP_CATCH_UP is off");
+    const denied = startMain({ ...on, GC_MCP_WRITE_DENY_SESSIONS: "over*", GC_MCP_RECAP_AGENT: "overseer" }).err;
+    expect(denied).toContain("WARNING: GC_MCP_RECAP_AGENT overseer is on the write deny list, so it is dropped");
+    expect(denied).toContain("gc-mcp: recap agent: none");
+    const bad = startMain({ ...on, GC_MCP_RECAP_AGENT: "bad;name" });
+    expect(bad.code).toBe(2);
+    expect(bad.err).toContain("GC_MCP_RECAP_AGENT must be a plain session name");
+  }, 60_000);
   it("voice hold and quiet follow: off when unset, stated in the log, and a value out of range or a typo refuses to start naming the variable", () => {
     expect(startMain({}).err).toContain("gc-mcp: voice hold off, quiet follow off");
     expect(startMain({ GC_MCP_VOICE_HOLD_S: "90", GC_MCP_VOICE_QUIET_FOLLOW: "1" }).err).toContain("gc-mcp: voice hold 90 s, quiet follow ON");

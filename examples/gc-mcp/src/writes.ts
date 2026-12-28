@@ -42,8 +42,12 @@ export const DEFAULT_WRITE_DENY: string[] = [];
 export const REPLAY_WINDOW_MS = 60_000;
 /** How long a send waits for the session detail that tells whether its turn is running (gcw-nlcd0); unreadable means a plain send. */
 export const TURN_PROBE_TIMEOUT_MS = 2_000;
-/** repeat: send an identical message again within the replay window on purpose (gcw-nlcd0). */
-export interface SubmitOpts { repeat?: boolean }
+/** What a precheck decides about a resolved target: refuse the send (the reason, the words and any extra structured fields), or choose the intent it goes with. */
+export type PrecheckVerdict = { reason: string; say: string; more?: Record<string, unknown> } | { intent: Intent };
+/** A caller's own look at the resolved target, run after every gate of `run` and before the rate spend and the send. Nothing is returned when it has no say. */
+export type Precheck = (hit: SessionRef) => Promise<PrecheckVerdict | undefined>;
+/** repeat: send an identical message again within the replay window on purpose (gcw-nlcd0). precheck: see Precheck. */
+export interface SubmitOpts { repeat?: boolean; precheck?: Precheck }
 const PATTERN = /^[A-Za-z0-9._:/*-]{1,128}$/;
 const ACTION = /^[a-z][a-z0-9_-]{0,31}$/;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -693,7 +697,8 @@ export class WriteGate {
     const text = kind === "submit" ? preview : (extra?.text ?? "");
     const length = text.length;
     const asked = (query ?? "").trim() || (this.cfg.defaultSession ?? "");
-    const log = (result: string, ok: boolean, session: string) => this.audit({ kind: "write", app: ctx.client, client: clientTag(ctx.principal ?? ctx.client), session: clip(session, 64), target: clip(session, 64) || "unknown", intent: intent ?? extra?.action, length, preview, result, ok });
+    let chosen: Intent | undefined;   // the intent a precheck picked for this send
+    const log = (result: string, ok: boolean, session: string) => this.audit({ kind: "write", app: ctx.client, client: clientTag(ctx.principal ?? ctx.client), session: clip(session, 64), target: clip(session, 64) || "unknown", intent: chosen ?? intent ?? extra?.action, length, preview, result, ok });
     const refuse = (result: string, say: string, session = asked, more: Record<string, unknown> = {}): WriteResult => { log(result, false, session); return { text: say, structured: { sent: false, reason: result, ...more } }; };
 
     // 1. input shape (the tool schema already limits these; this is the second wall)
@@ -763,15 +768,26 @@ export class WriteGate {
       // 6. rate limit (a replay or a refusal above never spends it) and 7. the second-factor hook. With a hook installed (the step-up) the
       // hook goes first, so writes it refuses cannot use up the owner's writes; without one the order is as it always was.
       const rate = () => { const full = this.spend(ctx); return full ? refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full }) : undefined; };
-      if (!this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
+      // The caller's precheck sits after the second factor and before the rate spend, so a refusal of any kind never uses a token.
+      const precheck = async (): Promise<WriteResult | undefined> => {
+        if (!opts.precheck) return undefined;
+        let v: PrecheckVerdict | undefined;
+        try { v = await opts.precheck(hit); } catch { return refuse("precheck_failed", `I could not check ${speakName(label)} first, so nothing was sent.`, hit.id); }
+        if (!v) return undefined;
+        if ("reason" in v) return refuse(v.reason, v.say, hit.id, { session: hit.id, name: label, ...v.more });
+        chosen = v.intent;
+        return undefined;
+      };
+      if (!this.cfg.confirm) { const refused = await precheck() ?? rate(); if (refused) return refused; }
       let c: Confirmation;
       try { c = await (this.cfg.confirm ?? confirmWrite)(this.confirmCtx(ctx, String(hit.id), kind, length, intent)); }
       catch { return refuse("confirmation_failed", "Owner confirmation could not be checked, so nothing was sent.", hit.id); }
       if (!c.allow) return refuse(c.code ?? "confirmation_refused", c.say ?? `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);
-      if (this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
-      // 7b. after the gates, a default send to an agent mid-turn goes as follow_up where supported: queued for the turn boundary (gcw-nlcd0)
-      const auto = kind === "submit" && intent === "default" && hit.running !== false ? await this.followUpFor(String(hit.id)) : undefined;
-      const sendIntent: Intent | undefined = auto ?? intent;
+      if (this.cfg.confirm) { const refused = await precheck() ?? rate(); if (refused) return refused; }
+      // 7b. after the gates, a default send to an agent mid-turn goes as follow_up where supported: queued for the turn boundary (gcw-nlcd0).
+      // A precheck that picked the intent has already read the session, so it is not probed again.
+      const auto = kind === "submit" && intent === "default" && !chosen && hit.running !== false ? await this.followUpFor(String(hit.id)) : undefined;
+      const sendIntent: Intent | undefined = chosen ?? auto ?? intent;
       // The kill switch is checked here, the last await before the send: from this point to the POST nothing awaits, so a refusal
       // can never leave a marker or a pending journal intent behind for a send that did not happen.
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
@@ -794,7 +810,7 @@ export class WriteGate {
         const queued = hit.running === false ? " The session is not running; delivery is not confirmed." : "";
         const said = speakName(label);   // "crm/steve" is spoken "crm slash steve"
         const say = kind === "submit"
-          ? (intent === "interrupt_now" ? `Interrupted ${said} and sent your message.` : `Sent to ${said}${intent === "follow_up" ? " as a follow-up" : ""}.`) + queued
+          ? (intent === "interrupt_now" ? `Interrupted ${said} and sent your message.` : `Sent to ${said}${(chosen ?? intent) === "follow_up" ? " as a follow-up" : ""}.`) + queued
             + (auto ? " FYI it looks busy, so this is queued for when its current turn ends; one reply may answer both." : "")
           : kind === "stop" ? `Stopped what ${said} was doing. The session keeps running with its conversation.`
           : `Answered ${said} with "${clip(redactText(extra!.action === QUESTION_SELECT && extra!.text ? extra!.text : extra!.action), 80)}".`;

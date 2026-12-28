@@ -31,6 +31,7 @@ import type { CatchUpStore } from "./catch-up-state.js";
 import { buildWhosNextTool } from "./whos-next.js";
 import { whatsNewFull } from "./whats-new-full.js";
 import { buildCatchUpTools } from "./catch-up.js";
+import { buildRecapAgentTools } from "./recap-agent.js";
 
 export interface ToolDef {
   name: string;
@@ -76,6 +77,7 @@ export interface Deps {
   // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
   whatsNewFull?: boolean;       // GC_MCP_WHATS_NEW_FULL (default OFF): whats_new walks the whole window, counts it honestly and names failing orders (src/whats-new-full.ts)
   catchUpOn?: boolean;          // GC_MCP_CATCH_UP (default OFF): the per-owner catch-up bookmark (src/catch-up-state.ts)
+  recapAgent?: string;          // GC_MCP_RECAP_AGENT (needs catch-up and writes): the agent ask_for_recap and catch_up's offer dig deeper with (src/recap-agent.ts)
   catchUp?: CatchUpStore;       // catch-up-state.json; set by createApp only when the flag is on, so flag off never reads or writes the file
   catalog?: boolean;            // GC_MCP_CATALOG: the skills catalog and one agent's configuration (src/catalog.ts)
   // GC_MCP_ATTENTION_NOTICES (default OFF; needs anythingBack): agents' answers and questions surface once in a later tool result (src/notices.ts).
@@ -322,6 +324,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         resolve: async (said) => { const r = await findTemplate(d, who, said, SPAWN_AGENTS_TIMEOUT_MS); return "hit" in r ? { template: r.hit.id, configured: r.configured, complete: r.complete } : { refusal: r.say }; } }),
     },
   ];
+  writeTools.push(...buildRecapAgentTools(d, who));
   const domainMeta:Record<DomainOp,[string,string]>={
     mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body.'+(d.mailNotify===false?'':' Set notify when the agent should act on it soon, and dedup for a repeating alert; their descriptions say exactly what each does.')],
     mail_reply:['Reply to a mail message','Use when the owner asks you to reply to a particular mail message by id. Sends from human.'+(d.mailNotify===false?'':' Set notify when the agent should act on the reply soon; its description says exactly what it does.')],
