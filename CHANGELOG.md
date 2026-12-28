@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading Notes
 
+- **Fork-only: a formula order's worker can write its own claimed run root.**
+  A root-only formula order (for example `mol-dog-stale-db`) pours one bead
+  that is both its run record and its worker's work item. The bd shim routes
+  `bd update --set-metadata` to the generic bead PATCH, which refused every
+  write on an order run record, so the formula aborted at its first
+  metadata write, never closed, and single-flight blocked every later run.
+  The generic API now takes metadata-only, class-neutral writes on an order's
+  run root while it is claimed and in progress. Its type, labels, status,
+  assignee, parent and `convergence.gate_*` keys, tracking beads and every
+  other owned row stay refused. No wire or OpenAPI change. This patches
+  `refuseGenericWrite` and is carried across upstream syncs; there is no
+  upstream PR. Deploy with the rebuild-bounce: the guard runs in the
+  controller.
+
 - **`gc dolt start|restart|recover` refuse inside agent sessions; stale ENOSPC
   log lines no longer block Dolt recovery.** A Dolt server started from an
   agent session is a descendant of it and dies when the session is stopped
