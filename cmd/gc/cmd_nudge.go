@@ -2902,8 +2902,8 @@ func (g queuedNudgeGate) admit(target nudgeTarget, sp runtime.Provider, delivery
 // stops waiting on that clock and asks the leaf's turn instead
 // (starvedQueuedNudgeBypass): a turn running, on the screen or, for a
 // provider declaring hold_mid_turn under the switch on, in the program's
-// own record, holds the pass before it claims, and admit asks again before
-// it sends.
+// own record (or a record that does not decide), holds the pass before it
+// claims, and admit asks again before it sends.
 func queuedNudgeGateFor(target nudgeTarget, sp runtime.Provider, quiescence time.Duration, obs worker.LiveObservation, now time.Time) (queuedNudgeGate, error) {
 	if pollerSessionIdleEnough(target, sp, quiescence, obs) {
 		return queuedNudgeGate{open: true}, nil
