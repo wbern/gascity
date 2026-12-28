@@ -43,6 +43,13 @@ const (
 	FieldTriggerCondition  = "convergence.trigger_condition"
 )
 
+// GateFieldPrefix is the prefix every gate field above shares. An order's
+// history reads the captured gate output from a run bead by these keys.
+const GateFieldPrefix = "convergence.gate_"
+
+// IsGateField reports whether key is a convergence.gate_* field.
+func IsGateField(key string) bool { return strings.HasPrefix(key, GateFieldPrefix) }
+
 // VarPrefix is the metadata key prefix for template variables.
 const VarPrefix = "var."
 

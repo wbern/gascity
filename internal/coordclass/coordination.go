@@ -31,7 +31,9 @@ const (
 // dispatch), or an external-messaging row (/extmsg/*). The generic bead API
 // writes none, on either side of a write, as with ControllerOwned. Type and
 // label are matched whatever their case and surrounding space. Wisps stay
-// generic: their writes are workflow-step work.
+// generic: their writes are workflow-step work. An order's run root is both:
+// its worker's metadata-only step writes are generic too (the bead API's
+// runRootStepWrite).
 func CoordinationOwned(b beads.Bead) bool {
 	return CoordinationOwnedType(b.Type) || CoordinationOwnedLabel(b.Type, b.Labels, b.Metadata) >= 0
 }

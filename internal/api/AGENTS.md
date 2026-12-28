@@ -40,6 +40,17 @@ Violating any fails the build; full rationale is in the architecture docs.
   `events.NoPayload` for events whose envelope fields alone
   capture the semantics. Enforced by
   `TestEveryKnownEventTypeHasRegisteredPayload`.
+- **Run records stay the order's.** The generic bead API never changes
+  an order run record's run evidence: its type, labels, status, assignee,
+  parent, or any metadata key order code reads from a run record (the
+  classifier keys and the captured `convergence.gate_*` output). Two
+  exceptions apply, both on the run root only: the generic close, and
+  metadata-only, class-neutral writes while the root is claimed and in
+  progress (`runRootStepWrite`). The exceptions exist because on a
+  root-only formula run the root is the claimed work item itself. This is
+  a fork patch to `refuseGenericWrite`: upstream has no bd shim routing
+  `bd update` to the generic PATCH, so it has no repro. Enforced by
+  `TestGenericAPIRefusesRunEvidenceWritesOnARunRoot`.
 - **Nudge queue through State.** The API writes the city's nudge
   queue only through `State.NudgeQueue`; only `seededState` builds a
   `nudgequeue.StateFileQueue`. Enforced by

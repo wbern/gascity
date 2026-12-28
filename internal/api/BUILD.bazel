@@ -375,6 +375,7 @@ go_test(
         "handler_beads_ready_cache_test.go",
         "handler_beads_ready_concurrency_test.go",
         "handler_beads_rig_scope_test.go",
+        "handler_beads_runroot_test.go",
         "handler_beads_test.go",
         "handler_city_test.go",
         "handler_config_test.go",

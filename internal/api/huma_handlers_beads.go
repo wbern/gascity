@@ -7,6 +7,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/gastownhall/gascity/internal/api/apierr"
 	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
+	"github.com/gastownhall/gascity/internal/convergence"
 	"github.com/gastownhall/gascity/internal/coordclass"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/orders"
@@ -1310,7 +1312,7 @@ func (s *Server) humaHandleBeadUpdate(ctx context.Context, input *BeadUpdateInpu
 	// Before the assignee's normalization, which may materialize a named
 	// session: a refused write creates nothing.
 	after := afterUpdate(current, body)
-	if err := refuseGenericWrite(id, &current, after, genericWrite{meta: body.Metadata, labels: body.Labels, removeLabels: body.RemoveLabels}); err != nil {
+	if err := refuseGenericWrite(id, &current, after, genericWrite{meta: body.Metadata, labels: body.Labels, removeLabels: body.RemoveLabels, runRootStep: runRootStepWrite(current, body)}); err != nil {
 		return nil, err
 	}
 	if beadUpdateMutation(body).TouchesClass() {
@@ -1387,8 +1389,8 @@ func refuseOwned(id, verb, where string, b beads.Bead) error {
 // close), which one owned row takes: an order's run root, a wisp or
 // molecule root its run poured carrying the order-run label and nothing
 // else owned (v5.10f, the #7766 review). Closing it ends that run's work, as
-// an operator may; reopening, assigning, updating or relabeling it stays
-// the owner's.
+// an operator may; reopening, assigning, relabeling or updating it stays the
+// owner's, bar its worker's metadata-only step writes (runRootStepWrite).
 func refuseOwnedClose(id, verb string, b beads.Bead) error {
 	if orderRunRoot(b) {
 		return nil
@@ -1408,6 +1410,43 @@ func orderRunRoot(b beads.Bead) bool {
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), "order-run:")
 	})
 	return !coordclass.CoordinationOwned(bare)
+}
+
+// runRootStepWrite reports a generic update as the step write of the worker
+// on an order's run root, the one write refuseGenericWrite lets through on a
+// row genericRefused names besides the close. A root-only formula order pours
+// one bead that is both its run record and its worker's claimed work item,
+// and its worker's stamp, report and outcome are metadata writes to it.
+//
+// It holds only when ALL of these do:
+//   - current is an order run root (orderRunRoot), in progress, with an
+//     assignee: the row a worker is on;
+//   - body is its own metadata-only reduction, so a field added to
+//     beadUpdateBody later is refused until this names it, and its metadata
+//     is not empty;
+//   - the write leaves the row's class alone (!TouchesClass) and writes no
+//     convergence.gate_* key, the two families order code reads from a run
+//     record as its evidence, and the row it would leave is still a run root.
+//
+// The assignee and status conditions scope the exemption to rows a worker is
+// on. They authenticate nobody: POST /claim takes any actor, and the update
+// carries no caller. The run's evidence stays order dispatch's.
+func runRootStepWrite(current beads.Bead, body beadUpdateBody) bool {
+	if !orderRunRoot(current) || current.Status != "in_progress" || strings.TrimSpace(current.Assignee) == "" {
+		return false
+	}
+	if len(body.Metadata) == 0 || !reflect.DeepEqual(body, beadUpdateBody{Metadata: body.Metadata}) {
+		return false
+	}
+	if beadUpdateMutation(body).TouchesClass() {
+		return false
+	}
+	for k := range body.Metadata {
+		if convergence.IsGateField(k) {
+			return false
+		}
+	}
+	return orderRunRoot(afterUpdate(current, body))
 }
 
 // withArticle is kind with its indefinite article.
@@ -1446,7 +1485,7 @@ func ownerOf(b beads.Bead) (kind, owner string) {
 	case strings.HasPrefix(label, "gc:nudge"):
 		return "queued nudge", "the nudge queue (gc nudge, the session message routes)"
 	case label == "order-tracking" || strings.HasPrefix(label, "order-run:"):
-		return "order run record", "order dispatch, and bd (bd update, bd close) or the workflow's teardown (DELETE /v0/city/{cityName}/workflow/{id}, POST /v0/city/{cityName}/runs/{id}/cancel) for an operator; a run's root alone also takes a generic close"
+		return "order run record", "order dispatch, and bd (bd update, bd close) or the workflow's teardown (DELETE /v0/city/{cityName}/workflow/{id}, POST /v0/city/{cityName}/runs/{id}/cancel) for an operator; a run's root alone also takes a generic close and, while claimed and in progress, its worker's metadata-only step writes"
 	case strings.HasPrefix(label, "gc:extmsg-"):
 		return "external-messaging row", "the extmsg routes (/v0/city/{cityName}/extmsg/...)"
 	}
@@ -1461,7 +1500,9 @@ func ownerOf(b beads.Bead) (kind, owner string) {
 //     fails beadmeta.ValidLabel, which bd reads as a CSV record
 //     ("x,gc:session" or "gc:session\n" would add the session label);
 //   - any write to a row genericRefused names (refuseOwned), and any that
-//     would make one, at the type, label or session_id that does.
+//     would make one, at the type, label or session_id that does; except a
+//     run root's worker's step write (w.runRootStep, runRootStepWrite), which
+//     still answers to the key and label checks above.
 //
 // before is the row as read, nil for a create; after is the row with the
 // request's type and labels applied. Each refusal is 422 with an errors[]
@@ -1486,6 +1527,9 @@ func refuseGenericWrite(id string, before *beads.Bead, after beads.Bead, w gener
 	if len(invalid) > 0 {
 		slices.SortFunc(invalid, func(a, b *huma.ErrorDetail) int { return strings.Compare(a.Location, b.Location) })
 		return apierr.ValidationFailed.With("bead "+id+": invalid metadata key or label; nothing was written", invalid...)
+	}
+	if w.runRootStep {
+		return nil
 	}
 	if before != nil {
 		if err := refuseOwned(id, "writes", "path.id", *before); err != nil {
@@ -1514,10 +1558,12 @@ func refuseGenericWrite(id string, before *beads.Bead, after beads.Bead, w gener
 }
 
 // genericWrite is what a generic create or update asks to write: its
-// metadata, and the labels it adds and removes.
+// metadata, and the labels it adds and removes; runRootStep marks an update
+// runRootStepWrite took.
 type genericWrite struct {
 	meta                 map[string]string
 	labels, removeLabels []string
+	runRootStep          bool
 }
 
 // afterUpdate is current with the update's type, label and metadata changes
