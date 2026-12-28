@@ -1372,6 +1372,11 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 // the same ownership/route checks as the generic claim path, and claims only
 // that bead.
 //
+// Before any adoption or claim, a served trigger (open, or held in_progress by
+// this session) whose workflow input is all terminal or proven purged is
+// retired like a pool candidate and the claim falls through to the pool, so the
+// trigger door never hands out a step of a settled workflow.
+//
 // WHEN THE TRIGGER IS UNCLAIMABLE IT NOW FALLS THROUGH to the generic pool query
 // instead of draining (gci-n1u2 / crm-72mmp2). It used to drain, which was safe in
 // isolation and starved a queue in practice: the trigger id is materialized into
@@ -1466,7 +1471,7 @@ func doHookTriggerClaim(triggerID, dir string, opts hookClaimOptions, ops hookCl
 	// The resolve and the claim CAS share one budget bounded by the claim
 	// window, exactly like the generic claim tiers (F-B).
 	ctx, cancel := ops.claimMutationContext()
-	defer cancel()
+	defer func() { cancel() }()
 
 	bead, found, err := ops.ResolveBead(ctx, triggerDir, opts.Env, triggerID)
 	if err != nil {
@@ -1478,7 +1483,18 @@ func doHookTriggerClaim(triggerID, dir string, opts hookClaimOptions, ops hookCl
 		return hookClaimResult{}
 	}
 	status := strings.ToLower(strings.TrimSpace(bead.Status))
-	if hookClaimHasIdentity(bead.Assignee, opts.IdentityCandidates) {
+	own := hookClaimHasIdentity(bead.Assignee, opts.IdentityCandidates)
+	if ops.InputVerdict != nil && ops.RetireWorkflow != nil &&
+		(status == "open" || (own && status == "in_progress")) &&
+		hookClaimServes(bead, opts, ops.nowOrWallClock()) &&
+		hookRetireIfInputSettled(bead, opts, ops, triggerDir, true, stderr) {
+		fmt.Fprintf(stderr, "gc hook --claim: trigger bead %s belongs to a workflow whose input is settled; retired, falling through to the pool\n", triggerID) //nolint:errcheck
+		return hookClaimResult{}
+	}
+	// The verdict's store reads must not spend the claim CAS budget.
+	cancel()
+	ctx, cancel = ops.claimMutationContext()
+	if own {
 		switch status {
 		case "in_progress":
 			result := hookClaimJSONResult{
@@ -2880,15 +2896,20 @@ func retireDoneWorkflowCandidates(candidates []beads.Bead, opts hookClaimOptions
 			kept = append(kept, candidate)
 			continue
 		}
-		now := ops.nowOrWallClock()
-		served := hookClaimHasIdentity(candidate.Assignee, opts.IdentityCandidates) ||
-			hookCandidateClaimable(candidate, opts.RouteTargets, now)
-		if served && hookRetireIfInputSettled(candidate, opts, ops, dir, stderr) {
+		if hookClaimServes(candidate, opts, ops.nowOrWallClock()) && hookRetireIfInputSettled(candidate, opts, ops, dir, false, stderr) {
 			continue
 		}
 		kept = append(kept, candidate)
 	}
 	return kept
+}
+
+// hookClaimServes reports whether this session would serve candidate: an
+// assignment of its own, or a routed row it may claim. Only a served bead is
+// worth a done-check; a peer's bead is the peer's to retire.
+func hookClaimServes(candidate beads.Bead, opts hookClaimOptions, now time.Time) bool {
+	return hookClaimHasIdentity(candidate.Assignee, opts.IdentityCandidates) ||
+		hookCandidateClaimable(candidate, opts.RouteTargets, now)
 }
 
 // hookRetireIfInputSettled reports whether candidate belongs to a workflow
@@ -2897,8 +2918,11 @@ func retireDoneWorkflowCandidates(candidates []beads.Bead, opts hookClaimOptions
 // as a hard failure for purged input). Lookup and close failures, and an
 // absence proof that could not finish (a store that could hold the input left
 // unread), are logged and keep the candidate so a store hiccup can never
-// suppress real work.
-func hookRetireIfInputSettled(candidate beads.Bead, opts hookClaimOptions, ops hookClaimOps, dir string, stderr io.Writer) bool {
+// suppress real work. With requireAllTerminal, a Complete verdict that rests on
+// the handed-off clause (a member still open under another lane) is not
+// retired: the trigger claim path cannot prove such a hand-off at a run's
+// first claim.
+func hookRetireIfInputSettled(candidate beads.Bead, opts hookClaimOptions, ops hookClaimOps, dir string, requireAllTerminal bool, stderr io.Writer) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), hookClaimMutationTimeout)
 	defer cancel()
 	verdict, err := ops.InputVerdict(ctx, dir, opts.Env, candidate, opts.IdentityCandidates, ops.ProveInputAbsent)
@@ -2908,6 +2932,10 @@ func hookRetireIfInputSettled(candidate beads.Bead, opts hookClaimOptions, ops h
 	}
 	switch verdict.State {
 	case workflowInputComplete:
+		if requireAllTerminal && !verdict.AllTerminal {
+			fmt.Fprintf(stderr, "gc hook --claim: trigger bead %s: workflow %s input not all terminal (handed off); not retired\n", candidate.ID, verdict.RootID) //nolint:errcheck
+			return false
+		}
 		if err := ops.RetireWorkflow(ctx, dir, opts.Env, verdict); err != nil {
 			fmt.Fprintf(stderr, "gc hook --claim: retiring workflow %s whose input work is already terminal: %v\n", verdict.RootID, err) //nolint:errcheck
 			return false
@@ -3017,7 +3045,14 @@ func workflowInputDoneAcross(ctx context.Context, graph beads.Store, work beads.
 	if err != nil || !settled {
 		return pending, err
 	}
-	return workflowInputVerdict{RootID: rootID, State: workflowInputComplete}, nil
+	allTerminal := true
+	for _, m := range members {
+		if !convoy.IsTerminalStatus(m.Status) {
+			allTerminal = false
+			break
+		}
+	}
+	return workflowInputVerdict{RootID: rootID, State: workflowInputComplete, AllTerminal: allTerminal}, nil
 }
 
 // workflowInputMembersSettled reports whether every one of members is

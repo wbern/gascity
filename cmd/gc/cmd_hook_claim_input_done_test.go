@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -553,4 +554,297 @@ func TestSkipDoneWorkflowPreservesRecordedOutcomesAndExistingMetadata(t *testing
 	if got, _ := store.Get(root.ID); got.Metadata[beadmeta.InputConvoyIDMetadataKey] == "" {
 		t.Errorf("the root's input convoy id was clobbered by the skip close")
 	}
+}
+
+// triggerDoneHarness drives doHookTriggerClaim over one resolved trigger bead
+// with stubbed done-check seams and records what the claim did.
+type triggerDoneHarness struct {
+	bead        beads.Bead
+	verdict     workflowInputVerdict
+	verdictErr  error
+	retireErr   error
+	verdictRuns int
+	retired     []string
+	claims      []string
+	resolveCtx  context.Context
+	claimCtx    context.Context
+	claimCtxErr error
+}
+
+func (h *triggerDoneHarness) ops(t *testing.T) hookClaimOps {
+	t.Helper()
+	return hookClaimOps{
+		ResolveBead: func(ctx context.Context, _ string, _ []string, _ string) (beads.Bead, bool, error) {
+			h.resolveCtx = ctx
+			return h.bead, true, nil
+		},
+		InputVerdict: func(context.Context, string, []string, beads.Bead, []string, workflowInputAbsenceProver) (workflowInputVerdict, error) {
+			h.verdictRuns++
+			return h.verdict, h.verdictErr
+		},
+		RetireWorkflow: func(_ context.Context, _ string, _ []string, v workflowInputVerdict) error {
+			h.retired = append(h.retired, v.RootID)
+			return h.retireErr
+		},
+		Claim: func(ctx context.Context, _ string, _ []string, id, actor string) (beads.Bead, bool, error) {
+			h.claimCtx = ctx
+			h.claimCtxErr = ctx.Err()
+			h.claims = append(h.claims, id)
+			b := h.bead
+			b.Assignee = actor
+			b.Status = "in_progress"
+			return b, true, nil
+		},
+		EmitClaimRejected: func(string, string, string) {},
+		ResolveWorkBranch: func(hookClaimWorkTree) string { return "" },
+		StampWorkMeta:     func(context.Context, string, []string, string, string, map[string]string) error { return nil },
+	}
+}
+
+func (h *triggerDoneHarness) run(t *testing.T) (hookClaimResult, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	res := doHookTriggerClaim(h.bead.ID, "city", hookClaimOptions{
+		Assignee:           "worker-1",
+		IdentityCandidates: []string{"worker-1"},
+		RouteTargets:       []string{"worker"},
+		JSON:               true,
+	}, h.ops(t), &stdout, &stderr)
+	return res, stdout.String(), stderr.String()
+}
+
+func triggerStep(status, assignee string) beads.Bead {
+	return beads.Bead{ID: "step-1", Status: status, Assignee: assignee, Metadata: map[string]string{
+		beadmeta.RootBeadIDMetadataKey: "root-1",
+		beadmeta.RoutedToMetadataKey:   "worker",
+	}}
+}
+
+var settledVerdict = workflowInputVerdict{RootID: "root-1", State: workflowInputComplete, AllTerminal: true}
+
+func TestDoHookTriggerClaimRetiresSettledWorkflowInsteadOfServingTrigger(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bead beads.Bead
+	}{
+		{"own in_progress", triggerStep("in_progress", "worker-1")},
+		{"own open", triggerStep("open", "worker-1")},
+		{"unassigned open", triggerStep("open", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &triggerDoneHarness{bead: tc.bead, verdict: settledVerdict}
+			res, stdout, stderr := h.run(t)
+			if res.terminal || stdout != "" {
+				t.Fatalf("result=%+v stdout=%q, want fall-through to the pool", res, stdout)
+			}
+			if len(h.retired) != 1 || h.retired[0] != "root-1" {
+				t.Fatalf("retired = %v, want [root-1]", h.retired)
+			}
+			if len(h.claims) != 0 {
+				t.Fatalf("claims = %v, want none", h.claims)
+			}
+			if !strings.Contains(stderr, "input is settled; retired") {
+				t.Fatalf("stderr = %q", stderr)
+			}
+		})
+	}
+}
+
+func TestDoHookTriggerClaimKeepsTodaysBehaviourWhenInputPending(t *testing.T) {
+	h := &triggerDoneHarness{bead: triggerStep("in_progress", "worker-1"), verdict: workflowInputVerdict{RootID: "root-1", State: workflowInputPending}}
+	res, stdout, _ := h.run(t)
+	if !res.terminal || !strings.Contains(stdout, `"reason":"existing_assignment"`) {
+		t.Fatalf("result=%+v stdout=%q, want existing_assignment", res, stdout)
+	}
+	if h.verdictRuns != 1 || len(h.retired) != 0 {
+		t.Fatalf("verdictRuns=%d retired=%v, want 1 and none", h.verdictRuns, h.retired)
+	}
+
+	h = &triggerDoneHarness{bead: triggerStep("open", ""), verdict: workflowInputVerdict{RootID: "root-1", State: workflowInputPending}}
+	res, stdout, _ = h.run(t)
+	if !res.terminal || !strings.Contains(stdout, `"reason":"claimed_trigger"`) || h.verdictRuns != 1 {
+		t.Fatalf("result=%+v stdout=%q verdictRuns=%d, want claimed_trigger after one verdict", res, stdout, h.verdictRuns)
+	}
+}
+
+func TestDoHookTriggerClaimKeepsTriggerOnVerdictOrRetireError(t *testing.T) {
+	h := &triggerDoneHarness{bead: triggerStep("open", ""), verdictErr: errors.New("store down")}
+	res, stdout, stderr := h.run(t)
+	if !res.terminal || !strings.Contains(stdout, `"reason":"claimed_trigger"`) || !strings.Contains(stderr, "checking input convoy") {
+		t.Fatalf("verdict error: result=%+v stdout=%q stderr=%q", res, stdout, stderr)
+	}
+
+	h = &triggerDoneHarness{bead: triggerStep("open", ""), verdict: settledVerdict, retireErr: errors.New("close failed")}
+	res, stdout, stderr = h.run(t)
+	if !res.terminal || !strings.Contains(stdout, `"reason":"claimed_trigger"`) || !strings.Contains(stderr, "retiring workflow") || len(h.retired) != 1 {
+		t.Fatalf("retire error: result=%+v stdout=%q stderr=%q retired=%v", res, stdout, stderr, h.retired)
+	}
+}
+
+func TestDoHookTriggerClaimSkipsDoneCheckForPeersAndNonServedStatuses(t *testing.T) {
+	for _, bead := range []beads.Bead{
+		triggerStep("in_progress", "peer-9"),
+		triggerStep("open", "peer-9"),
+		triggerStep("blocked", ""),
+		triggerStep("closed", "worker-1"),
+		triggerStep("blocked", "worker-1"),
+		triggerStep("in_progress", ""),
+	} {
+		h := &triggerDoneHarness{bead: bead, verdict: settledVerdict}
+		h.run(t)
+		if h.verdictRuns != 0 || len(h.retired) != 0 {
+			t.Fatalf("status=%s assignee=%q: verdictRuns=%d retired=%v, want no done-check", bead.Status, bead.Assignee, h.verdictRuns, h.retired)
+		}
+	}
+}
+
+func TestDoHookTriggerClaimDoesNotRetireHandedOffInput(t *testing.T) {
+	h := &triggerDoneHarness{bead: triggerStep("open", ""), verdict: workflowInputVerdict{RootID: "root-1", State: workflowInputComplete}}
+	res, stdout, stderr := h.run(t)
+	if len(h.retired) != 0 {
+		t.Fatalf("retired = %v, want none for a handed-off (not all terminal) verdict", h.retired)
+	}
+	if !res.terminal || !strings.Contains(stdout, `"reason":"claimed_trigger"`) || !strings.Contains(stderr, "not all terminal (handed off)") {
+		t.Fatalf("result=%+v stdout=%q stderr=%q", res, stdout, stderr)
+	}
+}
+
+func TestDoHookTriggerClaimRetiresPurgedInput(t *testing.T) {
+	h := &triggerDoneHarness{bead: triggerStep("open", ""), verdict: workflowInputVerdict{RootID: "root-1", State: workflowInputPurged, MissingIDs: []string{"gone-1"}}}
+	res, _, _ := h.run(t)
+	if res.terminal || len(h.retired) != 1 {
+		t.Fatalf("result=%+v retired=%v, want purged input retired", res, h.retired)
+	}
+}
+
+func TestDoHookTriggerClaimRetiresBlockedByOpenBlocker(t *testing.T) {
+	bead := triggerStep("open", "")
+	bead.Dependencies = []beads.Dep{{IssueID: "step-1", DependsOnID: "other", Type: "blocks", Status: "open"}}
+	h := &triggerDoneHarness{bead: bead, verdict: settledVerdict}
+	if res, _, _ := h.run(t); res.terminal || len(h.retired) != 1 {
+		t.Fatalf("result=%+v retired=%v, want a dead run retired despite its open blocker", res, h.retired)
+	}
+}
+
+func TestDoHookTriggerClaimRearmsMutationBudgetAfterDoneCheck(t *testing.T) {
+	h := &triggerDoneHarness{bead: triggerStep("open", ""), verdict: workflowInputVerdict{RootID: "root-1", State: workflowInputPending}}
+	if res, _, _ := h.run(t); !res.terminal {
+		t.Fatalf("result=%+v, want claimed trigger", res)
+	}
+	if h.claimCtx == nil || h.resolveCtx == nil || h.claimCtx == h.resolveCtx {
+		t.Fatal("claim must run on a fresh mutation context, not the resolve context")
+	}
+	if err := h.claimCtxErr; err != nil {
+		t.Fatalf("claim ctx err = %v, want live", err)
+	}
+	claimDeadline, _ := h.claimCtx.Deadline()
+	resolveDeadline, _ := h.resolveCtx.Deadline()
+	if claimDeadline.Before(resolveDeadline) {
+		t.Fatalf("claim deadline %v before resolve deadline %v", claimDeadline, resolveDeadline)
+	}
+}
+
+func TestDoHookTriggerClaimNilSeamsSkipDoneCheck(t *testing.T) {
+	h := &triggerDoneHarness{bead: triggerStep("in_progress", "worker-1"), verdict: settledVerdict}
+	ops := h.ops(t)
+	ops.InputVerdict, ops.RetireWorkflow = nil, nil
+	var stdout, stderr bytes.Buffer
+	res := doHookTriggerClaim("step-1", "city", hookClaimOptions{
+		Assignee: "worker-1", IdentityCandidates: []string{"worker-1"}, RouteTargets: []string{"worker"}, JSON: true,
+	}, ops, &stdout, &stderr)
+	if !res.terminal || !strings.Contains(stdout.String(), `"reason":"existing_assignment"`) {
+		t.Fatalf("result=%+v stdout=%q, want existing_assignment", res, stdout.String())
+	}
+}
+
+func TestWorkflowInputDoneAllTerminalOnlyWhenEveryMemberTerminal(t *testing.T) {
+	store, root, _ := seedDoneWorkflow(t, "closed")
+	v, err := workflowInputDone(context.Background(), beadstest.Work(store), root, nil, nil)
+	if err != nil || v.State != workflowInputComplete || !v.AllTerminal {
+		t.Fatalf("closed member: verdict=%+v err=%v, want Complete+AllTerminal", v, err)
+	}
+	store, root, _ = seedDoneWorkflow(t, "handed_off")
+	v, err = workflowInputDone(context.Background(), beadstest.Work(store), root, nil, nil)
+	if err != nil || v.State != workflowInputComplete || v.AllTerminal {
+		t.Fatalf("handed-off member: verdict=%+v err=%v, want Complete without AllTerminal", v, err)
+	}
+}
+
+// triggerRealSeamOps wires doHookTriggerClaim to a real MemStore so the retire
+// is observable in store state rather than through stubs.
+func triggerRealSeamOps(store *beads.MemStore, step beads.Bead) hookClaimOps {
+	return hookClaimOps{
+		ResolveBead: func(context.Context, string, []string, string) (beads.Bead, bool, error) {
+			b, err := store.Get(step.ID)
+			return b, err == nil, err
+		},
+		InputVerdict: func(ctx context.Context, _ string, _ []string, c beads.Bead, ids []string, prove workflowInputAbsenceProver) (workflowInputVerdict, error) {
+			return workflowInputDone(ctx, beadstest.Work(store), c, ids, prove)
+		},
+		RetireWorkflow: func(_ context.Context, _ string, _ []string, v workflowInputVerdict) error {
+			return skipDoneWorkflow(store, v.RootID)
+		},
+		Claim: func(_ context.Context, _ string, _ []string, id, actor string) (beads.Bead, bool, error) {
+			if err := store.Update(id, beads.UpdateOpts{Status: strPtr("in_progress"), Assignee: &actor}); err != nil {
+				return beads.Bead{}, false, err
+			}
+			b, err := store.Get(id)
+			return b, err == nil, err
+		},
+		ListContinuation: func(context.Context, string, []string, string, string) ([]beads.Bead, error) {
+			return nil, nil
+		},
+		EmitClaimRejected: func(string, string, string) {},
+		ResolveWorkBranch: func(hookClaimWorkTree) string { return "" },
+		StampWorkMeta:     func(context.Context, string, []string, string, string, map[string]string) error { return nil },
+	}
+}
+
+func TestDoHookTriggerClaimRealSeams(t *testing.T) {
+	opts := hookClaimOptions{
+		Assignee:           "worker-1",
+		IdentityCandidates: []string{"worker-1"},
+		RouteTargets:       []string{"rig/worker"},
+		JSON:               true,
+	}
+	t.Run("terminal input retires root and step", func(t *testing.T) {
+		store, root, step := seedDoneWorkflow(t, "closed")
+		var stdout, stderr bytes.Buffer
+		res := doHookTriggerClaim(step.ID, "city", opts, triggerRealSeamOps(store, step), &stdout, &stderr)
+		if res.terminal || stdout.Len() != 0 {
+			t.Fatalf("result=%+v stdout=%q, want fall-through with nothing claimed", res, stdout.String())
+		}
+		for _, id := range []string{root.ID, step.ID} {
+			b, err := store.Get(id)
+			if err != nil || b.Status != "closed" {
+				t.Fatalf("bead %s = %+v err=%v, want closed", id, b, err)
+			}
+		}
+		got, _ := store.Get(root.ID)
+		if got.Metadata["gc.outcome"] != "skipped" {
+			t.Fatalf("root outcome = %q, want skipped", got.Metadata["gc.outcome"])
+		}
+	})
+	t.Run("handed-off input is not retired", func(t *testing.T) {
+		store, root, step := seedDoneWorkflow(t, "handed_off")
+		var stdout, stderr bytes.Buffer
+		res := doHookTriggerClaim(step.ID, "city", opts, triggerRealSeamOps(store, step), &stdout, &stderr)
+		if !res.terminal || !strings.Contains(stdout.String(), `"reason":"claimed_trigger"`) {
+			t.Fatalf("result=%+v stdout=%q, want claimed_trigger", res, stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "not all terminal (handed off)") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+		if b, _ := store.Get(root.ID); b.Status == "closed" {
+			t.Fatalf("root was closed despite handed-off input")
+		}
+	})
+	t.Run("open unassigned member is not retired", func(t *testing.T) {
+		store, _, step := seedDoneWorkflow(t, "open")
+		var stdout, stderr bytes.Buffer
+		res := doHookTriggerClaim(step.ID, "city", opts, triggerRealSeamOps(store, step), &stdout, &stderr)
+		if !res.terminal || !strings.Contains(stdout.String(), `"reason":"claimed_trigger"`) {
+			t.Fatalf("result=%+v stdout=%q, want claimed_trigger", res, stdout.String())
+		}
+	})
 }
