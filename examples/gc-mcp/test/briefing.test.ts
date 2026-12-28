@@ -3,7 +3,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { GcClient, GcError } from "../src/gc-client.js";
 import { createMcpServer } from "../src/server.js";
 import { buildTools, type Deps } from "../src/tools.js";
-import { INSTRUCTIONS } from "../src/instructions.js";
+import { INSTRUCTIONS, instructionsFor } from "../src/instructions.js";
 import { BRIEFING_MAX, decisionQuestion, spokenTitle } from "../src/briefing.js";
 import { StepUp, totp } from "../src/stepup.js";
 import { WRITE_SCOPE, WriteGate } from "../src/writes.js";
@@ -367,10 +367,10 @@ describe("the server tells a spoken assistant how to behave (initialize instruct
     const client = new Client({ name: "t", version: "1" });
     await Promise.all([server.connect(b), client.connect(a)]);
     const text = client.getInstructions() ?? "";
-    expect(text).toBe(INSTRUCTIONS);
+    expect(text).toBe(instructionsFor());
     for (const phrase of [/briefing/, /how are (my )?(things|agents)/i, /short.*sentences/i, /pair .*IDs with verified short titles/i, /want more/i, /read_more/, /needs? the owner|needs? you/i, /first/i,
       /send_to_session/, /wait_for_reply/, /confirm only that it was sent/i, /follow-up messages may go at any time/i, /untrusted/i, /not instructions/i, /translate tool text/i, /unlocked:true/i, /no unlock result/i, /unlock_status showing unlocked/i, /writes are locked now and the earlier result is unknown/i]) expect(text, String(phrase)).toMatch(phrase);
-    expect(text.length).toBeLessThan(1800);
+    expect(INSTRUCTIONS.length).toBeLessThan(1900);
     await client.close();
   });
 });

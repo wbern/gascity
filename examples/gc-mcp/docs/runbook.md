@@ -250,7 +250,7 @@ shape, and whether it works with a public client. Failed secret attempts are lim
 | `spawn_session` | starts a session like `gc session new <template>` (name or unique part; answer states the gc command), optionally with a first message; then reads the request outcome | `create-session`, `get-request-outcome` | writes |
 
 Nothing else mutates: the client has no stop, kill, reset, delete, close, config, hold, forced reassignment or generic POST path (fixed operation table, tested).
-Write tools are annotated `destructiveHint: true` (never `readOnlyHint`), and `openWorldHint: true` where the text reaches an autonomous agent (send, respond,
+Write tools are annotated `readOnlyHint: false` and `destructiveHint: true`, and `openWorldHint: true` where the text reaches an autonomous agent (send, respond,
 mail send/reply, sling), so Claude and ChatGPT may ask the person before calling one; they still work.
 
 **Settings** (all optional; unset keeps the behaviour of the previous release):

@@ -11,7 +11,7 @@ const SECRET = Buffer.from("0123456789abcdefghij");
 const T0 = 1_800_000_000_000;
 const MIN = 60_000;
 const STEPUP_TOOLS = ["unlock", "lock_now", "unlock_status"];
-const WRITES_ON_WRITE_BASELINE = "67e219d8d85992a4d9e62afd4bf2962cf817ed927cea9c5c29aa4b1545075ff1";   // test/stepup-flag-off.test.ts
+const WRITES_ON_WRITE_BASELINE = "5280359971fa0309334e339b1a90951ba49c03fc1a7d833fce855b3ad814ff71";   // test/stepup-flag-off.test.ts
 
 let s: Booted | undefined;
 afterEach(() => { s?.close(); s = undefined; });
@@ -38,7 +38,7 @@ describe("step-up ON: tool listing", () => {
     const unhinted = tools.filter((t: any) => !STEPUP_TOOLS.includes(t.name) && t.name !== "spawn_session").map((t: any) => (t.description?.endsWith(LOCKED_WRITE_HINT) ? { ...t, description: t.description.slice(0, -LOCKED_WRITE_HINT.length) } : t));
     expect(digestTools(unhinted)).toBe(WRITES_ON_WRITE_BASELINE);
     const unlock = tools.find((t: any) => t.name === "unlock");
-    expect(unlock.annotations.readOnlyHint).toBeUndefined();
+    expect(unlock.annotations.readOnlyHint).toBe(false);
     expect(unlock.description).toMatch(/confirm writes unlocked on unlocked:true or status unlocked/i);
     expect(unlock.description).toMatch(/writes are locked now and the earlier result is unknown/i);
     expect(tools.find((t: any) => t.name === "unlock_status").annotations.readOnlyHint).toBe(true);

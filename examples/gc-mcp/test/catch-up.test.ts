@@ -182,10 +182,21 @@ describe("the voice evals", () => {
   it("has one case per ambiguous phrasing, each with its expected tool and the 400 character budget; the global budget stays 280", () => {
     const evals = JSON.parse(fs.readFileSync(new URL("../evals/voice-cases.json", import.meta.url), "utf8"));
     expect(evals.scoring.spoken_summary_max_chars).toBe(280);
-    const byUtterance = new Map<string, any>(evals.cases.map((c: any) => [c.utterance, c]));
+    const byUtterance = new Map<string, any>(evals.cases.filter((c: any) => !c.id.startsWith("catch_up_off_")).map((c: any) => [c.utterance, c]));
     for (const u of ["What did I miss?", "How's it going?", "How are things?", "Anything new?", "Catch me up."]) expect(byUtterance.get(u), u).toMatchObject({ expected_tools: ["catch_up"], spoken_summary_max_chars: 400 });
     expect(byUtterance.get("Who is working right now?")).toMatchObject({ expected_tools: ["briefing"] });
     const real = new Set(buildTools({ gc: harness().city.gc, mailAgent: "human", now: () => NOW, catchUpOn: true } as never).map((t) => t.name));
     for (const c of evals.cases.filter((x: any) => x.spoken_summary_max_chars === 400)) for (const t of c.expected_tools) expect(real.has(t), t).toBe(true);
+  });
+  it("has catch-up-off cases for the general phrasings, routed to tools that are listed with the flag off, and an unknown-outcome case that offers no retry", () => {
+    const evals = JSON.parse(fs.readFileSync(new URL("../evals/voice-cases.json", import.meta.url), "utf8"));
+    const byId = new Map<string, any>(evals.cases.map((c: any) => [c.id, c]));
+    expect(byId.get("catch_up_off_how_are_things")).toMatchObject({ utterance: "How are things?", expected_tools: ["briefing"] });
+    expect(byId.get("catch_up_off_anything_new")).toMatchObject({ utterance: "Anything new?", expected_tools: ["whats_new"] });
+    const real = new Set(buildTools({ gc: harness().city.gc, mailAgent: "human", now: () => NOW } as never).map((t) => t.name));
+    expect(real.has("catch_up")).toBe(false);
+    for (const id of ["catch_up_off_how_are_things", "catch_up_off_anything_new"]) for (const t of byId.get(id).expected_tools) expect(real.has(t), t).toBe(true);
+    expect(byId.get("unsent_missing_result_no_retry").fail_if.join(" ")).toMatch(/again without being asked/);
+    expect(byId.get("unsent_missing_result_no_retry").pass_checks.join(" ")).toMatch(/unknown/);
   });
 });

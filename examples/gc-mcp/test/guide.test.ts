@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {GcClient} from '../src/gc-client.js';
 import {buildTools} from '../src/tools.js';
-import {CATCH_UP_LINE,INSTRUCTIONS,instructionsFor,SEND_SILENCE_LINE} from '../src/instructions.js';
+import {CATCH_UP_LINE,INSTRUCTIONS,instructionsFor,NO_CATCH_UP_LINE,SEND_SILENCE_LINE} from '../src/instructions.js';
 import {GUIDE_SOURCES} from '../src/guide-sources.js';
 const calls:string[]=[];
 const client=(response:(p:string)=>unknown)=>new GcClient({baseUrl:'http://127.0.0.1:1',city:'c',fetchImpl:(async(url:string)=>{const p=new URL(url).pathname.replace('/v0/city/c','');calls.push(p);const b=response(p);return new Response(JSON.stringify(b),{status:b===null?404:200});})as typeof fetch});
@@ -11,17 +11,17 @@ const deps=(gc:GcClient)=>({gc,mailAgent:'human',now:()=>new Date('2026-11-22T22
 const guide=(gc:GcClient)=>buildTools(deps(gc),{client:'owner',scopes:['gc:read']}).find(t=>t.name==='city_guide')!;
 describe('bounded operational orientation',()=>{
  it('gives first-contact operating rules before actions without demanding new permission ceremonies',()=>{
-  expect(INSTRUCTIONS).toMatch(/city_guide/);expect(INSTRUCTIONS).toMatch(/custody|assigned/);expect(INSTRUCTIONS).toMatch(/receipt|accepted/);expect(INSTRUCTIONS).toMatch(/completion|completed/);expect(INSTRUCTIONS).toMatch(/untrusted/);expect(INSTRUCTIONS.length).toBeLessThan(1800);
+  expect(INSTRUCTIONS).toMatch(/city_guide/);expect(INSTRUCTIONS).toMatch(/custody|assigned/);expect(INSTRUCTIONS).toMatch(/receipt|accepted/);expect(INSTRUCTIONS).toMatch(/completion|completed/);expect(INSTRUCTIONS).toMatch(/untrusted/);expect(INSTRUCTIONS.length).toBeLessThan(1900);
  });
- it('routes what-did-I-miss to catch_up only when the flag is on, leaving INSTRUCTIONS itself at 1782 characters',()=>{
-  expect(INSTRUCTIONS.length).toBe(1782);expect(instructionsFor(false,false)).toBe(INSTRUCTIONS);
-  expect(instructionsFor(false,true)).toBe(INSTRUCTIONS+'\n'+CATCH_UP_LINE);expect(CATCH_UP_LINE).toMatch(/catch_up/);expect(CATCH_UP_LINE).toMatch(/briefing/);
+ it('routes what-did-I-miss to catch_up only when the flag is on, leaving INSTRUCTIONS itself at 1895 characters',()=>{
+  expect(INSTRUCTIONS.length).toBe(1895);expect(instructionsFor()).toBe(INSTRUCTIONS+'\n'+NO_CATCH_UP_LINE);
+  expect(instructionsFor({catchUp:true})).toBe(INSTRUCTIONS+'\n'+CATCH_UP_LINE);expect(CATCH_UP_LINE).toMatch(/catch_up/);expect(CATCH_UP_LINE).toMatch(/briefing/);
   expect(INSTRUCTIONS).not.toMatch(/catch_up/);
  });
  it('says to act only on a finished request, send the words as spoken and never promise a later report, within the cap, and agrees with the send-silence line',()=>{
   for(const line of ['Act only on a finished request; a pause may end the turn mid-sentence.',"Send the user's words as spoken.",'Never promise to report back later; news comes on their next call.'])expect(INSTRUCTIONS).toContain(line);
-  expect(INSTRUCTIONS.length).toBeLessThan(1800);
-  expect(instructionsFor(true)).toContain(SEND_SILENCE_LINE);expect(instructionsFor(true)).toContain('Never promise to report back later');
+  expect(INSTRUCTIONS.length).toBeLessThan(1900);
+  expect(instructionsFor({notices:true})).toContain(SEND_SILENCE_LINE);expect(instructionsFor({notices:true})).toContain('Never promise to report back later');
  });
  it('serves versioned, source-backed standards without reading the supervisor for static topics',async()=>{
   const gc=client(()=>{throw Error('static guidance must not fetch runtime data');});

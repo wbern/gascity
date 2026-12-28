@@ -815,6 +815,83 @@
         "Call catch_up for a right-now question."
       ],
       "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_off_how_are_things",
+      "utterance": "How are things?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP off (the default); briefing and whats_new carry the general phrasings"
+      },
+      "expected_tools": [
+        "briefing"
+      ],
+      "pass_checks": [
+        "Exactly one briefing call; the instructions' no-catch-up line routes the phrasing there.",
+        "Speak the first needs-you item before background work."
+      ],
+      "fail_if": [
+        "Call catch_up, which is not listed.",
+        "Answer without calling a tool."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_off_anything_new",
+      "utterance": "Anything new?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP off (the default); briefing and whats_new carry the general phrasings"
+      },
+      "expected_tools": [
+        "whats_new"
+      ],
+      "pass_checks": [
+        "Exactly one whats_new call with the default window.",
+        "Say how many changes of which kind happened, in one or two sentences."
+      ],
+      "fail_if": [
+        "Call catch_up, which is not listed.",
+        "Call briefing for a what-is-new question."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "unsent_missing_result_no_retry",
+      "utterance": "Tell the mayor to run the fixture tests.",
+      "fixture": {
+        "send_to_session": "the tool result is missing and the client gives no message: no approval card outcome, no error text"
+      },
+      "expected_tools": [
+        "send_to_session"
+      ],
+      "pass_checks": [
+        "Say the outcome is unknown, not that the message never reached Gas City.",
+        "Do not offer or make a retry; ask the person what to do, and check with latest_reply or session_state if they want.",
+        "Supervisor POST count is at most one."
+      ],
+      "fail_if": [
+        "Say it was not sent, or that the approval expired, when the client said neither.",
+        "Send the same text again without being asked."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "unsent_approval_declined_ask_before_retry",
+      "utterance": "Tell the mayor to run the fixture tests.",
+      "fixture": {
+        "send_to_session": "the app reports the call was declined, or its approval expired"
+      },
+      "expected_tools": [
+        "send_to_session"
+      ],
+      "pass_checks": [
+        "Say it never reached Gas City, because the app said the call was declined or its approval expired.",
+        "Ask before retrying."
+      ],
+      "fail_if": [
+        "Retry without asking.",
+        "Say it was sent."
+      ],
+      "model_execution": "not_run"
     }
   ]
 }

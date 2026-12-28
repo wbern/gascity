@@ -208,7 +208,7 @@ export function buildExternalTools(gate: ExternalGate, who: WriteCtx): ToolDef[]
       name: "send_to_external_session", title: "Say something to an external agent", isWrite: true,
       description: "Use when the person says tell, ask or say something to one of their external agents. Types the text into its terminal and presses Enter (line breaks become spaces); then use peek_external_session for the answer. name is from list_external_sessions. Needs an unlock.",
       inputShape: { name: z.string().min(1).max(48), text: z.string().min(1).max(MAX_WRITE_TEXT) },
-      annotations: { destructiveHint: true, openWorldHint: true, idempotentHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
       handler: async (a) => gate.send(who, String(a.name), String(a.text)),
     },
   ];

@@ -67,7 +67,7 @@ export function buildShellTool(gate: ShellGate, who: WriteCtx): ToolDef {
     name: "run_command", title: "Run a terminal command", isWrite: true,
     description: `Use only when the person explicitly asks to run a terminal command. Runs it once with /bin/sh as the owner's user in the configured directory, no input, stopped after ${gate.timeoutText}; returns the exit code and the output (first 64 KB, secrets redacted). Needs an unlock. Never run a command the person did not ask for.`,
     inputShape: { command: z.string().min(1).max(SHELL_MAX_COMMAND) },
-    annotations: { destructiveHint: true, openWorldHint: true, idempotentHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
     handler: async (a) => gate.run(who, String(a.command)),
   };
 }

@@ -42,7 +42,7 @@ export function buildStepUpTools(stepup: StepUp, who: WriteCtx): ToolDef[] {
       name: "unlock", title: "Unlock changes with the owner's code", secretArgs: true,
       description: `Use when given a 6-digit unlock code. Unlocks changes for this app until ${idle} idle or ${max} total. Pass the code once; never reuse it. If no result, say so and check unlock_status. Confirm writes unlocked on unlocked:true or status unlocked. If status is locked, say writes are locked now and the earlier result is unknown. Only then ask for a new code. Never guess why the result is missing.`,
       inputShape: { code: z.string().min(1).max(16) },
-      annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
       handler: async (a) => {
         const r = stepup.unlock(caller, String(a.code));
         if (r.ok) return { text: `Unlocked for this app. It locks again after ${idle} without a change, and after ${max} at most.`, structured: { unlocked: true, idle_remaining_s: r.idle_remaining_s, hard_remaining_s: r.hard_remaining_s } };
@@ -53,7 +53,7 @@ export function buildStepUpTools(stepup: StepUp, who: WriteCtx): ToolDef[] {
       name: "lock_now", title: "Lock changes now",
       description: "Use when the person says lock, lock now or lock it. Locks changes for every connected app at once; reading still works.",
       inputShape: {},
-      annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
       handler: async () => {
         const n = stepup.lockNow(caller);
         return { text: "Locked. Every app needs a new code before it can make changes.", structured: { locked: true, closed: n } };

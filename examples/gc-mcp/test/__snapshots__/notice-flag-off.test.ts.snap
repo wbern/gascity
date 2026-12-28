@@ -883,4 +883,4 @@ exports[`attention notices slice 0: no visible change > flag off: every tool, wi
 }"
 `;
 
-exports[`attention notices slice 0: no visible change > flag off: every tool, with every option on, answers byte-identically to before this work > tools/list digest 1`] = `"03b7bbdc7f47f5f011c3135186afc850f8850d5b0cf4e364268fafec815a48a4"`;
+exports[`attention notices slice 0: no visible change > flag off: every tool, with every option on, answers byte-identically to before this work > tools/list digest 1`] = `"941a13efec81af6737b2ecd5e161d509f152436b973738b18fae4444ccb4ee0c"`;

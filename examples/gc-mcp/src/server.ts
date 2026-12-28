@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { buildTools, type Deps } from "./tools.js";
-import type { WriteCtx } from "./writes.js";
+import { WRITE_SCOPE, type WriteCtx } from "./writes.js";
 import { instructionsFor } from "./instructions.js";
 import { attachNotice } from "./notices.js";
 import { contentBlocks, runMaybeAsTask, type TaskRuntime } from "./tasks.js";
@@ -23,11 +23,16 @@ function touchCatchUp(deps: Deps, who: WriteCtx | undefined, tool: string, args:
   deps.catchUp.touch(scope, { tool, page: typeof page === "string" && page !== "" });
 }
 
+/** The step-up tools are listed only while step-up is on, writes are active and the token holds gc:write (the same condition buildTools uses), so only then do the instructions mention unlocking. */
+export function stepUpListed(deps: Deps, who: WriteCtx | undefined): boolean {
+  return !!deps.stepup && deps.writes?.active === true && who !== undefined && who.scopes.includes(WRITE_SCOPE);
+}
+
 /** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
 export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
   // The voice hold and quiet wording are for the legacy era: a Tasks request carries a long wait itself and keeps its tools and results exactly as they were.
   const deps: Deps = tasks ? { ...allDeps, voiceHoldS: undefined, voiceQuietFollow: undefined } : allDeps;
-  const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor(deps.noticeStore?.enabled === true, deps.catchUpOn === true), ...(tasks ? { extensions: [tasks.extension] } : {}) });
+  const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor({ notices: deps.noticeStore?.enabled === true, catchUp: deps.catchUpOn === true, stepUp: stepUpListed(deps, who) }), ...(tasks ? { extensions: [tasks.extension] } : {}) });
   for (const t of buildTools(deps, who)) {
     server.registerTool(
       t.name,

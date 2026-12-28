@@ -38,10 +38,11 @@ export interface ToolDef {
   title: string;
   description: string;
   inputShape: z.ZodRawShape;
-  // Read tools say readOnlyHint. Write tools deliberately OMIT it (the MCP default is "not read-only") and say destructiveHint, so clients treat them as
-  // writes and may ask the person first; openWorldHint marks the writes whose text reaches an autonomous agent that can act outside Gas City.
-  annotations: { readOnlyHint: true; destructiveHint: false; openWorldHint: false } | { destructiveHint: true; openWorldHint: boolean; idempotentHint: boolean }
-    | { destructiveHint: false; openWorldHint: false; idempotentHint: boolean };   // changes this server's own state only (unlock, lock_now)
+  // Every tool states all three hints. Reads say readOnlyHint true. Writes say readOnlyHint false and destructiveHint true, so clients treat them as writes
+  // and may ask the person first; openWorldHint marks the writes whose text reaches an autonomous agent that can act outside Gas City. A tool that changes only
+  // this server's own state (unlock, lock_now) says readOnlyHint false, destructiveHint false. The type makes an omission a compile error.
+  annotations: { readOnlyHint: true; destructiveHint: false; openWorldHint: false } | { readOnlyHint: false; destructiveHint: true; openWorldHint: boolean; idempotentHint: boolean }
+    | { readOnlyHint: false; destructiveHint: false; openWorldHint: false; idempotentHint: boolean };
   isWrite?: true;
   secretArgs?: true;   // the arguments are never written to the audit log (unlock's code)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -260,11 +261,11 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const gate = d.writes;
   const replyWords = d.replyWords !== false;
   const sendWait = d.sendWait !== false, voiceLine = d.voiceLine !== false;
-  const WRITE_ANN = { destructiveHint: true, openWorldHint: true, idempotentHint: false } as const;             // text an agent will act on
+  const WRITE_ANN = { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false } as const;             // text an agent will act on
   const DOMAIN_ANN: Record<DomainOp, ToolDef["annotations"]> = {
     mail_send: WRITE_ANN, mail_reply: WRITE_ANN, bead_sling: WRITE_ANN,
-    bead_create: { destructiveHint: true, openWorldHint: false, idempotentHint: false },       // creates a record; routing it is a separate bead_sling
-    mail_mark_read: { destructiveHint: true, openWorldHint: false, idempotentHint: true },     // flips one flag in Gas City
+    bead_create: { readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: false },       // creates a record; routing it is a separate bead_sling
+    mail_mark_read: { readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: true },     // flips one flag in Gas City
   };
   const writeTools: ToolDef[] = [
     {
@@ -309,7 +310,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       name: "stop_turn", title: "Stop what an agent is doing now", isWrite: true,
       description: "Use when the person says stop, cancel or halt what an agent is doing right now. Stops its current turn like pressing Escape; the session keeps running with its conversation and no message is sent. To stop it and say something new, use send_to_session with interrupt_now instead. Cannot kill, reset or delete a session.",
       inputShape: { session: z.string().min(1).max(128).optional() },
-      annotations: { destructiveHint: true, openWorldHint: false, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: true },
       handler: async (a) => gate.stop(who, a.session === undefined ? undefined : String(a.session)),
     },
     // gcw-lfhh4: listed like every other write tool. It starts what gc session new <template> accepts, minus the read policy and GC_MCP_SPAWN_DENY.

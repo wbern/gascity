@@ -480,7 +480,7 @@ describe("writes ON: scope gating end to end", () => {
     const none = await s.login(CLAUDE, CB);   // no scope requested at all: read only, never write by default
     expect(none.token.scope).toBe("gc:read");
   });
-  it("a gc:read token sees only read tools and cannot call a write tool; a gc:write token sees both, and the write tools carry no readOnlyHint", async () => {
+  it("a gc:read token sees only read tools and cannot call a write tool; a gc:write token sees both, and the write tools say readOnlyHint false", async () => {
     const s = await boot(on);
     const ro = (await s.login(CLAUDE, CB, "gc:read")).token.access_token;
     const rw = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
@@ -489,7 +489,7 @@ describe("writes ON: scope gating end to end", () => {
     expect(failed(await s.call(ro, "send_to_session", { session: "mayor", text: "hi" }))).toBe(true);
     expect(rwTools.map((t) => t.name)).toEqual(expect.arrayContaining(["city_status", ...WRITE_NAMES]));
     for (const t of rwTools) {
-      if (WRITE_NAMES.includes(t.name)) { expect(t.annotations?.readOnlyHint).not.toBe(true); expect("readOnlyHint" in (t.annotations ?? {})).toBe(false); }
+      if (WRITE_NAMES.includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(false);
       else expect(t.annotations.readOnlyHint).toBe(true);
     }
     expect(s.sup.posts().length).toBe(0);
