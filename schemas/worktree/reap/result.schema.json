@@ -16,8 +16,8 @@
       "const": "2"
     },
     "ok": {
-      "type": "boolean",
-      "description": "False when a required borrow scope or populated managed namespace could not be inspected."
+      "const": true,
+      "description": "Success discriminator. When a required borrow scope or populated managed namespace could not be inspected, reap exits non-zero and prints this report with ok false; that document is failure-path output."
     },
     "dry_run": {
       "type": "boolean",
