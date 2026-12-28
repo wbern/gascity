@@ -38,6 +38,11 @@ type workflowInputVerdict struct {
 	RootID     string
 	State      workflowInputState
 	MissingIDs []string
+	// AllTerminal is set on a Complete verdict when every member of the input
+	// convoy is itself terminal, as opposed to settled only through the
+	// handed-off clause. The trigger claim path retires on this strict form
+	// alone.
+	AllTerminal bool
 }
 
 // workflowInputAbsenceProver reports whether every one of ids is proven to
