@@ -3249,6 +3249,9 @@ func (s *BdStore) listViaBDListOnce(query, serverQuery ListQuery, limit int, idC
 		args = append(args, "--include-templates")
 	}
 	args = append(args, "--limit", fmt.Sprintf("%d", limit))
+	if limit > 0 && bdPushesCreatedAscPage(query) {
+		args = append(args, bdCreatedAscSortArgs...)
+	}
 	if serverQuery.ParentID != "" {
 		args = append(args, "--parent", serverQuery.ParentID)
 	}
@@ -3287,6 +3290,13 @@ func (s *BdStore) listViaBDListOnce(query, serverQuery ListQuery, limit int, idC
 }
 
 func bdListRequiresClientLimit(query, serverQuery ListQuery, clientFilteredAssignees bool) bool {
+	// An opted-in oldest-first page is safe to bound on every tier: each leg
+	// returns its own oldest Limit rows in the canonical (created_at ASC, id
+	// ASC) order, and the merge's top Limit over those is the top Limit over
+	// the union (see bdPushesCreatedAscPage).
+	if !clientFilteredAssignees && bdPushesCreatedAscPage(query) {
+		return false
+	}
 	// TierWisps always merges two independently-fetched legs (this bd-list
 	// leg plus the ephemeral leg in listWispsTier) and needs full candidates
 	// from both to union/dedupe/sort/limit correctly; TierIssues is the only
@@ -3388,15 +3398,25 @@ func (s *BdStore) listEphemeral(query ListQuery) ([]Bead, error) {
 	clauses, serverFilteredOnly = appendBdQueryClause(clauses, serverFilteredOnly, "assignee", serverQuery.Assignee)
 	clauses, serverFilteredOnly = appendBdQueryClause(clauses, serverFilteredOnly, "parent", serverQuery.ParentID)
 
+	createdAscPage := serverFilteredOnly && bdPushesCreatedAscPage(query)
+	if createdAscPage && !query.CreatedBefore.IsZero() {
+		// Truncated to whole seconds, the cutoff selects a subset of
+		// created < CreatedBefore, so the Go-side filter below never has to
+		// drop a row that took a page slot.
+		clauses = append(clauses, "created<"+query.CreatedBefore.UTC().Truncate(time.Second).Format(time.RFC3339))
+	}
 	args := []string{"query", "--json", strings.Join(clauses, " AND ")}
 	if serverQuery.IncludeClosed || serverQuery.Status == "closed" {
 		args = append(args, "--all")
 	}
 	wispsLimit := 0
-	if query.Limit > 0 && serverFilteredOnly && canApplyWispsServerLimit(query) {
+	if query.Limit > 0 && serverFilteredOnly && (createdAscPage || canApplyWispsServerLimit(query)) {
 		wispsLimit = query.Limit
 	}
 	args = append(args, "--limit", strconv.Itoa(wispsLimit))
+	if createdAscPage {
+		args = append(args, bdCreatedAscSortArgs...)
+	}
 
 	// #3288: route the wisp `bd query` through the retried/deadline-bounded
 	// transient-read path (as listViaBDList already does) so BOTH subprocesses
@@ -3484,6 +3504,39 @@ func isBdQueryUnsupported(err error) bool {
 		strings.Contains(text, "unknown command \"query\"") ||
 		strings.Contains(text, "unknown subcommand query") ||
 		strings.Contains(text, "unknown command query")
+}
+
+// bdCreatedAscSortArgs makes bd answer oldest-first. bd's `--sort created`
+// is newest-first; `--reverse` flips it. Either way bd breaks a created_at tie
+// by id ASC, which is the canonical SortCreatedAsc tie-break.
+var bdCreatedAscSortArgs = []string{"--sort", "created", "--reverse"}
+
+// bdPushesCreatedAscPage reports whether a List is an opted-in oldest-first
+// page (AllowBackingCreatedLimit + SortCreatedAsc + Limit) that both bd legs
+// may answer with their own bounded `--sort created --reverse --limit N` read,
+// with CreatedBefore pushed as --created-before (bd list) and created<T (bd
+// query). Without it a CreatedBefore read fetches every row before the cutoff
+// and cuts the page in Go, which for the order-tracking retention read is the
+// whole aged backlog on every pass (gcw-pujr7).
+//
+// The page is the canonical oldest page, or a subset of it: bd's created-asc
+// order breaks ties by id ASC like the canonical order, every leg returns its
+// own oldest Limit rows (so the merged top Limit is the top Limit of the
+// union), and Go re-applies every filter. The wisp leg's cutoff is truncated
+// to whole seconds, which can only leave out rows of the cutoff's own second.
+// A filter bd does not apply keeps the read unbounded, because a limit pushed
+// before a Go-side filter drops rows that filter needs: UpdatedBefore,
+// Metadata, IDs, plural Assignees and ParentIDs, and SeekAfter.
+func bdPushesCreatedAscPage(query ListQuery) bool {
+	return query.AllowBackingCreatedLimit &&
+		query.Sort == SortCreatedAsc &&
+		query.Limit > 0 &&
+		query.UpdatedBefore.IsZero() &&
+		len(query.Metadata) == 0 &&
+		len(query.IDs) == 0 &&
+		len(query.Assignees) == 0 &&
+		len(query.ParentIDs) == 0 &&
+		query.SeekAfter == nil
 }
 
 // canApplyWispsServerLimit reports whether the wisp-leg bd query may carry the

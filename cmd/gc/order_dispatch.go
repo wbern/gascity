@@ -144,6 +144,25 @@ const (
 	// store still out-runs closed-run inflow, long enough that the orders lane
 	// spends most of its time dispatching rather than pruning.
 	orderTrackingRetentionWatchdogCatchUpInterval = time.Minute
+	// orderTrackingRetentionPageHeadroom is how many candidates a bounded
+	// retention sweep reads beyond its delete limit. The sweep reads only the
+	// oldest limit+headroom aged runs (orders.ClosedRunsForRetentionPage), and
+	// the oldest end of that page holds rows the prune can never delete: the
+	// newest minClosedOrderTrackingRetained runs of every order whose runs are
+	// sparser than the TTL (and of orders removed from config). On top of that,
+	// an order whose floor anchors were skipped holds its newest page rows back.
+	// Both are bounded by orders x minClosedOrderTrackingRetained, about 1,030
+	// for the ~103 orders of the busiest city measured (gcw-pujr7), so 2000
+	// leaves the page a full delete budget behind its head. A page that still
+	// fills with undeletable rows is logged as head-blocked.
+	orderTrackingRetentionPageHeadroom = 2000
+	// orderTrackingRetentionAnchorReadBudget bounds, by real elapsed time, how
+	// long a time-limited sweep spends on per-order floor-anchor reads before
+	// it skips the rest. Each anchor read is a wide backing read of its own,
+	// one per order in the page, so on a large store they alone can outlast
+	// orderTrackingRetentionWatchdogPassTimeBudget and leave no time to delete.
+	// Skipping an anchor is safe (that order deletes less this pass).
+	orderTrackingRetentionAnchorReadBudget = 10 * time.Second
 )
 
 // defaultOrderTrackingDeleteAfterClose is derived from the canonical config
@@ -3926,6 +3945,26 @@ func sweepClosedOrderTrackingRetention(store beads.Store, now time.Time, policy 
 	return deleted, deleteErr
 }
 
+// logRetentionPageRead reports one bounded retention read: how many aged
+// candidates it read, how many floor anchors it read or skipped, how long it
+// took and how many runs it found eligible. A full page with nothing eligible
+// is reported as head-blocked: the page is filled by runs the prune must keep,
+// so the eligible runs behind them are never reached and the backlog grows
+// while every pass prunes 0.
+func logRetentionPageRead(stats orders.RetentionPageStats, page, eligible int, took time.Duration) {
+	if stats.Candidates == 0 {
+		return
+	}
+	skipped := ""
+	if stats.SkippedAnchorOrders > 0 {
+		skipped = fmt.Sprintf(", skipped %d after the %s anchor budget", stats.SkippedAnchorOrders, orderTrackingRetentionAnchorReadBudget)
+	}
+	log.Printf("order-tracking retention: read %d aged candidate(s) (page %d) and floor anchors for %d order(s)%s in %s; %d eligible", stats.Candidates, page, stats.AnchorOrders, skipped, took, eligible)
+	if stats.PageFull && eligible == 0 {
+		log.Printf("order-tracking retention: head-blocked: all %d run(s) of a full page are kept by the retain floor, so the eligible runs behind them cannot be reached; raise orderTrackingRetentionPageHeadroom", stats.Candidates)
+	}
+}
+
 // logRetainedForLiveDescendants reports the candidates the retention prune
 // declined to delete because they still own live work. Retention is a
 // background sweep, so a silent skip reads exactly like "nothing was eligible";
@@ -3944,6 +3983,16 @@ func logRetainedForLiveDescendants(ids []string) {
 // count with a nil error; delete errors are still propagated. A non-nil
 // expired is checked before every delete; once it reports true the sweep stops
 // and returns timedOut, leaving the remaining eligible beads for a later pass.
+//
+// It reads only the oldest limit+orderTrackingRetentionPageHeadroom aged
+// candidates (orders.ClosedRunsForRetentionPage), so the read stays bounded as
+// the backlog grows and successive passes work forward from the backlog's
+// oldest end. With a non-nil expired
+// it also time-boxes the floor-anchor reads to
+// orderTrackingRetentionAnchorReadBudget, so the read cannot use up the pass.
+// Each read is logged with its duration, and a pass that spends its time in the
+// read, or reads a full page it can delete nothing from, says so: both look
+// like "nothing eligible" otherwise (gcw-pujr7).
 func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, policy orderTrackingRetentionPolicy, onlyOrders map[string]struct{}, limit int, expired func() bool) (deleted int, timedOut bool, err error) {
 	if store == nil {
 		return 0, false, fmt.Errorf("bead store unavailable")
@@ -3955,21 +4004,35 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 		policy.retainLast = minClosedOrderTrackingRetained
 	}
 	cutoff := now.Add(-policy.deleteAfterClose)
+	page := limit + orderTrackingRetentionPageHeadroom
+	readStart := time.Now()
+	var stopAnchors func() bool
+	if expired != nil {
+		stopAnchors = func() bool { return time.Since(readStart) >= orderTrackingRetentionAnchorReadBudget }
+	}
 	// A scope leg of the retention sweep reads pre-cutover tracking relics;
 	// see sweepStaleOrderTrackingWithOptionsLimitMode.
 	var runs []orders.OrderRun
+	var stats orders.RetentionPageStats
 	err = beads.RelicRead(func() error {
 		var listErr error
-		runs, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetentionBounded(cutoff, policy.retainLast)
+		runs, stats, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetentionPage(cutoff, policy.retainLast, page, stopAnchors)
 		return listErr
 	})
+	readTook := time.Since(readStart).Round(time.Millisecond)
 	if err != nil {
-		return 0, false, fmt.Errorf("listing closed order-tracking beads: %w", err)
+		return 0, false, fmt.Errorf("listing closed order-tracking beads (after %s): %w", readTook, err)
+	}
+	eligible := closedRetentionDeletable(runs, onlyOrders, policy.retainLast, cutoff)
+	logRetentionPageRead(stats, page, len(eligible), readTook)
+	if len(eligible) > 0 && expired != nil && expired() {
+		log.Printf("order-tracking retention: the pass time budget ran out during the candidate read (%s); %d eligible bead(s) left for a later pass", readTook, len(eligible))
+		return 0, true, nil
 	}
 
 	var retained []string
 	var deleteErr error
-	for _, run := range closedRetentionDeletable(runs, onlyOrders, policy.retainLast, cutoff) {
+	for _, run := range eligible {
 		if deleted >= limit {
 			break
 		}

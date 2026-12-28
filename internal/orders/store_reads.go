@@ -335,38 +335,103 @@ const retentionAnchorOverfetch = 4
 // The floor query reads the order-run:<name> label, which also rides graph and
 // molecule roots, so its result is filtered to tracking beads after the fact.
 func (s *Store) ClosedRunsForRetentionBounded(cutoff time.Time, floor int) ([]OrderRun, error) {
+	runs, _, err := s.ClosedRunsForRetentionPage(cutoff, floor, 0, nil)
+	return runs, err
+}
+
+// RetentionPageStats describes one ClosedRunsForRetentionPage read, so the
+// retention sweep can tell "nothing eligible" from a page wedged by rows it
+// can never delete, and see where a slow read spent its time.
+type RetentionPageStats struct {
+	// Candidates is the number of closed tracking rows created before the
+	// cutoff that the candidate read returned.
+	Candidates int
+	// PageFull reports that a paged read returned a whole page, so more aged
+	// candidates may sit behind it.
+	PageFull bool
+	// AnchorOrders is the number of orders whose floor anchors were read.
+	AnchorOrders int
+	// SkippedAnchorOrders is the number of orders seen in the candidates whose
+	// floor-anchor read was skipped because stopAnchors reported true.
+	SkippedAnchorOrders int
+}
+
+// ClosedRunsForRetentionPage is ClosedRunsForRetentionBounded with two bounds
+// for a time-limited retention pass (gcw-pujr7).
+//
+// page > 0 reads only the page OLDEST closed tracking rows created before
+// cutoff (SortCreatedAsc + Limit, pushed to the backing through
+// AllowBackingCreatedLimit), instead of every aged row. Without it a large
+// backlog makes the read alone outlast the pass budget, so nothing is pruned
+// and the backlog keeps growing. Oldest-first is also the drain order. page <= 0
+// keeps the full newest-first candidate read.
+//
+// stopAnchors, when non-nil, is checked before each per-order floor-anchor
+// read; once it reports true the remaining orders' anchors are skipped. Every
+// anchor read costs a wide backing read of its own, one per order in the page,
+// so a pass can otherwise spend its whole budget there. Orders are visited in
+// name order.
+//
+// Both bounds keep the SAFETY argument of ClosedRunsForRetentionBounded: a page
+// is a subset of the full candidate set, and an order without its anchors is
+// ranked against its page rows alone, so its newest page rows are held back as
+// its floor. Either way a row's rank here is never higher than in the full read
+// and the prune can only delete LESS. A full page whose rows are all held back
+// deletes nothing; the stats let the caller report that as a wedged page.
+func (s *Store) ClosedRunsForRetentionPage(cutoff time.Time, floor, page int, stopAnchors func() bool) ([]OrderRun, RetentionPageStats, error) {
+	var stats RetentionPageStats
 	if s.store == (beads.OrdersStore{}) {
-		return nil, nil
+		return nil, stats, nil
 	}
 	if floor < 1 {
 		floor = 1
 	}
 	live := beads.LiveFor(s.store)
-	candidates, err := live.List(beads.ListQuery{
+	query := beads.ListQuery{
 		Status:        "closed",
 		Label:         labelOrderTracking,
 		CreatedBefore: cutoff,
 		Sort:          beads.SortCreatedDesc,
 		TierMode:      beads.TierBoth,
-	})
-	if err != nil {
-		return nil, err
 	}
+	if page > 0 {
+		// The created-asc backing tie-break (id ASC) matches the canonical
+		// order, so the backing's page is the exact oldest page.
+		query.Sort = beads.SortCreatedAsc
+		query.Limit = page
+		query.AllowBackingCreatedLimit = true
+	}
+	candidates, err := live.List(query)
+	if err != nil {
+		return nil, stats, err
+	}
+	stats.Candidates = len(candidates)
+	stats.PageFull = page > 0 && len(candidates) >= page
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, stats, nil
 	}
 	out := make([]OrderRun, 0, len(candidates)+floor)
 	seen := make(map[string]struct{}, len(candidates))
-	names := make(map[string]struct{})
+	nameSet := make(map[string]struct{})
 	for _, b := range candidates {
 		name, _ := NameFromTrackingBead(b)
 		out = append(out, decodeRun(name, b))
 		seen[b.ID] = struct{}{}
 		if name != "" {
-			names[name] = struct{}{}
+			nameSet[name] = struct{}{}
 		}
 	}
-	for name := range names {
+	names := make([]string, 0, len(nameSet))
+	for name := range nameSet {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for i, name := range names {
+		if stopAnchors != nil && stopAnchors() {
+			stats.SkippedAnchorOrders = len(names) - i
+			break
+		}
+		stats.AnchorOrders++
 		newest, err := live.List(beads.ListQuery{
 			Status: "closed",
 			Label:  labelOrderRunPrefix + name,
@@ -389,7 +454,7 @@ func (s *Store) ClosedRunsForRetentionBounded(cutoff time.Time, floor int) ([]Or
 		if err != nil {
 			// Return the error: a missing anchor would make the pre-delete
 			// count undercount against the fail-closed confirm gate.
-			return nil, fmt.Errorf("reading retention floor anchors for order %q: %w", name, err)
+			return nil, stats, fmt.Errorf("reading retention floor anchors for order %q: %w", name, err)
 		}
 		for _, b := range newest {
 			if !beadLabelsContain(b.Labels, labelOrderTracking) {
@@ -410,7 +475,7 @@ func (s *Store) ClosedRunsForRetentionBounded(cutoff time.Time, floor int) ([]Or
 			out = append(out, decodeRun(own, b))
 		}
 	}
-	return out, nil
+	return out, stats, nil
 }
 
 // CloseRuns closes a batch of tracking beads, stamping close_reason so
