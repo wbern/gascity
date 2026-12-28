@@ -28,9 +28,13 @@ export interface CityOpts {
   gates?: Record<string, unknown>[];
   mail?: { total: number; items: Record<string, unknown>[] };
   onTranscript?: (city: City) => void;
+  detail?: Record<string, Record<string, unknown>>;   // GET /session/{id} by id (state, turn, submission_capabilities...); an id not listed is 404, as before
+  sessionPending?: Record<string, unknown>;           // GET /session/{id}/pending by id: the pending interaction, when one is open
+  failDetail?: string[];                              // ids whose GET /session/{id} answers 503
 }
 export interface Turn { role: string; text: string; timestamp?: string }
-export interface City { events: WindowEvent[]; calls: { path: string; query: Record<string, string> }[]; push: (type: string, extra?: Partial<WindowEvent>) => WindowEvent; gc: GcClient; head: () => number }
+export interface Post { path: string; body: Record<string, unknown>; key: string }
+export interface City { events: WindowEvent[]; posts: Post[]; calls: { path: string; query: Record<string, string> }[]; push: (type: string, extra?: Partial<WindowEvent>) => WindowEvent; gc: GcClient; head: () => number }
 
 const at = (m: number): string => new Date(WINDOW_START + m * MIN).toISOString();
 const turns = (n: number, lastMin: number, lastText: string, stepMin: number): Turn[] => {
@@ -90,13 +94,19 @@ export function catchUpCity(o: CityOpts = {}): City {
   const sessions = o.sessions ?? SESSION_ROWS;
   const calls: City["calls"] = [];
   const failSet = o.fail ?? [], hangSet = o.hang ?? [];
-  const city = { events, calls, head: () => events[0]?.seq ?? 0 } as City;
+  const posts: Post[] = [];
+  const city = { events, calls, posts, head: () => events[0]?.seq ?? 0 } as City;
   city.push = (type, extra = {}) => { const e: WindowEvent = { seq: city.head() + 1, ts: new Date(NOW.getTime() - 1000).toISOString(), type, ...extra }; events.unshift(e); return e; };
 
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     const u = new URL(url), p = u.pathname.replace(/^\/v0\/city\/[^/]+/, ""), q = Object.fromEntries(u.searchParams.entries());
     calls.push({ path: p, query: q });
     const ok = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
+    if (init?.method === "POST") {
+      const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
+      posts.push({ path: p, body: JSON.parse(String(init.body)), key: headers["idempotency-key"] });
+      return new Response(JSON.stringify({ request_id: `req-${posts.length}`, status: "accepted" }), { status: 202, headers: { "content-type": "application/json" } });
+    }
     if (o.hangHead && p === "/events" && q.limit === "1") await new Promise<void>((_, rej) => init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError"))));
     if (hangSet.some((s) => p.endsWith(s))) await new Promise<void>((_, rej) => init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError"))));
     if (failSet.some((s) => p.endsWith(s))) return new Response("{}", { status: 503 });
@@ -114,6 +124,10 @@ export function catchUpCity(o: CityOpts = {}): City {
     if (p === "/pending") return ok({ items: o.pending ?? [], total: (o.pending ?? []).length });
     if (p === "/beads") return ok({ items: q.type === "gate" ? gates : [], total: q.type === "gate" ? gates.length : 0 });
     if (p === "/mail") return ok(mail);
+    const detail = /^\/session\/([^/]+)$/.exec(p), pend = /^\/session\/([^/]+)\/pending$/.exec(p);
+    if (detail && o.failDetail?.includes(detail[1])) return new Response("{}", { status: 503 });
+    if (detail && o.detail?.[detail[1]]) return ok({ id: detail[1], ...o.detail[detail[1]] });
+    if (pend && o.detail?.[pend[1]]) return ok({ pending: o.sessionPending?.[pend[1]] ?? null });
     const m = /^\/session\/([^/]+)\/transcript$/.exec(p);
     if (m) { o.onTranscript?.(city); return ok({ id: m[1], format: "conversation", turns: transcripts[m[1]] ?? [], pagination: { has_older_messages: false } }); }
     return new Response("{}", { status: 404 });

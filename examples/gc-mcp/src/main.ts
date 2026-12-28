@@ -7,7 +7,8 @@ import { GcClient } from "./gc-client.js";
 import { createApp, listen } from "./app.js";
 import { validateChatgptRedirects, type ChatgptClientSpec } from "./oauth.js";
 import { parseAmbientAgents } from "./notice-ambient.js";
-import { DEFAULT_WRITE_DENY, validatePatterns, type WriteConfig } from "./writes.js";
+import { DEFAULT_WRITE_DENY, globMatch, validatePatterns, type WriteConfig } from "./writes.js";
+import { RECAP_AGENT_NAME } from "./recap-agent.js";
 import { validateExtraRedirects } from "./dcr.js";
 import { resolveCity } from "./city.js";
 import { resolveNetwork, resolveMcpPath, resolveIssuerPath, resolvePort } from "./netconfig.js";
@@ -213,6 +214,14 @@ console.error(`gc-mcp: whats_new full window ${whatsNewFullOn ? "ON" : "off"}`);
 let catchUpOn: boolean;
 try { catchUpOn = flag("GC_MCP_CATCH_UP", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: catch up ${catchUpOn ? "ON (state catch-up-state.json)" : "off"}`);
+// Recap agent, unset by default: the agent ask_for_recap and catch_up's "dig deeper" offer ask (src/recap-agent.ts). It needs catch-up and writes, and an agent on the
+// write deny list is dropped, because every request to it would be refused.
+let recapAgent = (process.env.GC_MCP_RECAP_AGENT ?? "").trim() || undefined;
+if (recapAgent && !RECAP_AGENT_NAME.test(recapAgent)) { console.error("gc-mcp: GC_MCP_RECAP_AGENT must be a plain session name"); process.exit(2); }
+const recapNoEffect = recapAgent === undefined ? undefined : !catchUpOn ? "GC_MCP_CATCH_UP is off" : !writes ? "writes are off" : undefined;
+if (recapAgent && recapNoEffect) { console.error(`gc-mcp: GC_MCP_RECAP_AGENT ${recapAgent} has no effect: ${recapNoEffect}`); recapAgent = undefined; }
+else if (recapAgent && (writes?.deny ?? DEFAULT_WRITE_DENY).some((p) => globMatch(p, recapAgent!))) { console.error(`gc-mcp: WARNING: GC_MCP_RECAP_AGENT ${recapAgent} is on the write deny list, so it is dropped`); recapAgent = undefined; }
+console.error(`gc-mcp: recap agent: ${recapAgent ?? "none"}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -248,6 +257,7 @@ const { app } = createApp({
     catalog,
     whatsNewFull: whatsNewFullOn,
     catchUpOn,
+    recapAgent,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,

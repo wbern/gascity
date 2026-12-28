@@ -11,7 +11,7 @@ import { assistantTurnsOf, type Turn } from "./voice.js";
 import { checkRecovered, groupFailures, type FailureGroup } from "./order-failures.js";
 import { type CatchUpStore, type CatchUpState, type GapNext, type Mark, type Range } from "./catch-up-state.js";
 import {
-  CLOSED_BUDGET_MS, CLOSED_MAX_PAGES, FAILED_BUDGET_MS, FAILED_MAX_PAGES, MAX_WINDOW_MS, hardBudget, leg, readEventsBetween, readHead, type Hard, type Leg,
+  CLOSED_BUDGET_MS, CLOSED_MAX_PAGES, FAILED_BUDGET_MS, FAILED_MAX_PAGES, FIRST_WINDOW_MS, MAX_WINDOW_MS, hardBudget, leg, readEventsBetween, readHead, type Hard, type Leg,
 } from "./catch-up-read.js";
 import {
   TRANSCRIPT_PARALLEL, TRANSCRIPT_TIMEOUT_MS, buildBroken, buildLanded, buildMoving, buildNeedsYou, itemsOf, movingCandidates, sectionViews,
@@ -20,12 +20,11 @@ import {
 import {
   NO_EARLIER_RECAP, TOP_ITEMS, UNCONFIRMED_SENTENCE, andList, decodePage, encodePage, fitVoice, headlineParts, pageVoice, ranked, relative, textBody, EXPAND_HINT, type Missing,
 } from "./catch-up-shape.js";
+import { recapOffer, type Offer } from "./recap-agent.js";
 import type { Deps, ToolDef } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 
 export const CATCH_UP_FORMATS = ["text", "voice"] as const;
-/** The window of a first answer, and of any answer whose bookmark cannot be used. */
-export const FIRST_WINDOW_MS = 12 * 3_600_000;
 const MIN_SINCE_MS = 60_000;
 /** The last answer of a scope is kept this long, so a page or a repeat does not read the city again. */
 export const CACHE_TTL_MS = 15 * 60_000;
@@ -260,26 +259,28 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
         bookmarkState = usable ? "first_use" : source === "unavailable" ? "unavailable" : "none";
       }
       const gap = win.source === "bookmark" && !win.logReset ? state?.gap ?? undefined : undefined;
+      const offerRead = recapOffer(d, who);   // 1-2 GETs for the dig-deeper target, in parallel with the window's reads; it never throws and never blocks the pending
       const g = await gatherCached(win, gap);
+      const offer = await offerRead;
 
       // ---- pending: only a default answer, or a since that covers everything since the bookmark, and only when every blocking leg was read
       const covers = win.source === "bookmark" || win.source === "first_use" || (win.source === "since" && (!committed || win.from.at <= committed.at));
       const prefix = win.source === "bookmark" && state?.last_recap && !state.last_recap.confirmed ? UNCONFIRMED_SENTENCE : undefined;
       const pendingSet = usable && covers && !g.blocked.length && !!store!.begin(scope!, { from: win.from, through, answered_at: d.now().getTime(), ...(g.gapNext ? { gap_next: g.gapNext } : {}) });
-      return composeAnswer(voice, win, g, { pendingSet, prefix, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) } });
+      return composeAnswer(voice, win, g, { pendingSet, prefix, offer, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) } });
     }),
   }];
 }
 
 /** The answer for a window that has been read: spoken or text, with the same structuredContent either way. */
-function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; nowMs: number; ms?: number; bookmark: { state: string; reason?: string } }): ToolResult {
+function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; offer?: Offer; nowMs: number; ms?: number; bookmark: { state: string; reason?: string } }): ToolResult {
   const list = ranked(g.sections), rest = Math.max(0, list.length - TOP_ITEMS);
   const headline = `${lead(win, o.nowMs, o.ms)}: ${headlineParts(g.sections, g.missing, { landedAtLeast: g.closed.truncated })}`;
   const notes = notesOf(g, { now: o.nowMs, cappedAtWeek: win.cappedAtWeek });
   const windowLine = `Window: ${iso(win.from.at)} to ${iso(win.through.at)} (events after ${win.from.seq} up to ${win.through.seq}).`;
   const text = voice
-    ? fitVoice({ prefix: o.prefix, headline, notes, items: list, rest }).text
-    : textBody({ prefix: o.prefix, headline, window: windowLine, notes, sections: g.sections, expand: true });
+    ? fitVoice({ prefix: o.prefix, headline, notes, items: list, rest, offer: o.offer?.say }).text
+    : textBody({ prefix: o.prefix, headline, window: windowLine, notes, sections: g.sections, expand: true, offer: o.offer ? `${o.offer.say} Use ask_for_recap.` : undefined });
   const moving = g.sections.find((s) => s.id === "moving")?.extra.unchecked ?? [];
   return {
     text: clip(text, 60_000),
@@ -291,6 +292,7 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
       top_items: list.slice(0, TOP_ITEMS).map((i) => i.id),
       more: rest,
       ...(rest ? { page: encodePage({ v: 1, from: win.from, through: win.through, offset: TOP_ITEMS }) } : {}),
+      ...(o.offer ? { dig_deeper: o.offer.structured } : {}),
       truncated: { closed_work: g.closed.truncated, moving_unchecked: moving, earlier_closed_work: !!g.gap.partialTo },
       unavailable: g.unavailable,
       untrusted: true,

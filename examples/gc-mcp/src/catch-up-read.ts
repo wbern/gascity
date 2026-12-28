@@ -16,6 +16,8 @@ export const FAILED_BUDGET_MS = 10_000;
 /** The API's `since` is the window plus this much, so the server over-reads and the seq bound cuts exactly. */
 export const SINCE_SLACK_MS = 2 * 60_000;
 export const MAX_WINDOW_MS = 7 * 86_400_000;
+/** The window of a first recap, and of any recap whose bookmark cannot be used. */
+export const FIRST_WINDOW_MS = 12 * 3_600_000;
 
 /** The shared deadline of one answer. `expired` rejects when it passes; `signal` aborts every request still in flight. */
 export interface Hard { signal: AbortSignal; expired: Promise<never>; left: () => number; stop: () => void }

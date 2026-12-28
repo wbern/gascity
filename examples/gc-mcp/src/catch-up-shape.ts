@@ -127,6 +127,8 @@ export interface TextInput {
   notes: readonly string[];
   sections: readonly Section[];
   expand: boolean;
+  /** The dig-deeper offer, said last. */
+  offer?: string;
 }
 
 const TITLES: Record<SectionId, [string, string]> = {
@@ -159,6 +161,7 @@ export function textBody(t: TextInput): string {
     if (id === "moving" && s) for (const u of (s.extra.unchecked as { name: string; session_id: string; reason: string }[] | undefined) ?? []) out.push(`Not checked: ${u.name} (${u.session_id}), ${u.reason}.`);
   }
   if (t.expand) out.push(EXPAND_HINT);
+  if (t.offer) out.push(t.offer);
   return out.join("\n");
 }
 

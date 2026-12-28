@@ -4,12 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { CatchUpStore, type Mark } from "../../src/catch-up-state.js";
 import { buildTools, type Deps } from "../../src/tools.js";
-import type { WriteCtx } from "../../src/writes.js";
+import { SendMarkers, WRITE_SCOPE, WriteGate, type WriteConfig, type WriteCtx } from "../../src/writes.js";
+import type { AuditEvent } from "../../src/audit.js";
 import { BOOKMARK, catchUpCity, NOW, type CityOpts } from "./catch-up-city.js";
 
 export const OWNER_CLIENT = "owner-client";
 export const SCOPE = "owner";
 export const OWNER: WriteCtx = { client: OWNER_CLIENT, principal: OWNER_CLIENT, scopes: ["gc:read"] } as WriteCtx;
+/** The owner's token with gc:write: what ask_for_recap needs. */
+export const WRITER: WriteCtx = { client: OWNER_CLIENT, principal: OWNER_CLIENT, scopes: ["gc:read", WRITE_SCOPE] } as WriteCtx;
 const dirs: string[] = [];
 export const cleanup = (): void => { dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })); };
 
@@ -18,6 +21,8 @@ export interface HarnessOpts extends CityOpts {
   bookmark?: "none" | "committed" | "unconfirmed";
   deps?: Partial<Deps>;
   file?: string;
+  /** Writes on, with a WriteGate over the fake city (and its send markers); the config is merged over { enabled: true }. */
+  writes?: Partial<WriteConfig>;
 }
 
 export function harness(o: HarnessOpts = {}) {
@@ -35,7 +40,10 @@ export function harness(o: HarnessOpts = {}) {
   };
   if (o.bookmark === "committed" || o.bookmark === undefined) seed(BOOKMARK, true);
   if (o.bookmark === "unconfirmed") { const t = clock.t; clock.t = t - 11 * 60_000; seed(BOOKMARK, false); clock.t = t; }
-  const deps = (): Deps => ({ gc: city.gc, mailAgent: "human", now: () => new Date(clock.t), catchUpOn: true, catchUp: store, ...o.deps } as Deps);
+  const audit: AuditEvent[] = [];
+  const markers = new SendMarkers();
+  const gate = o.writes ? new WriteGate(city.gc, { enabled: true, controlDir: dir, ...o.writes }, (e) => audit.push(e), () => clock.t, markers) : undefined;
+  const deps = (): Deps => ({ gc: city.gc, mailAgent: "human", now: () => new Date(clock.t), catchUpOn: true, catchUp: store, ...(gate ? { writes: gate, markers } : {}), ...o.deps } as Deps);
   const tool = (who: WriteCtx = OWNER) => buildTools(deps(), who).find((t) => t.name === "catch_up")!;
   /** One call; `touch` plays the server wrapper (every result touches the scope) unless told not to. */
   const call = async (args: Record<string, unknown> = {}, who: WriteCtx = OWNER) => {
@@ -47,5 +55,7 @@ export function harness(o: HarnessOpts = {}) {
   /** A call without the touch: what the tool itself does. */
   const bare = (args: Record<string, unknown> = {}, who: WriteCtx = OWNER) => tool(who).handler(args);
   const touch = (name = "city_status", page = false) => store.touch(SCOPE, { tool: name, page });
-  return { city, store, clock, errors, file, dir, call, bare, touch, tool, deps, state: () => store.get(SCOPE) };
+  /** Any tool of the same build, by name. */
+  const named = (name: string, who: WriteCtx = OWNER) => buildTools(deps(), who).find((t) => t.name === name);
+  return { city, store, clock, errors, file, dir, call, bare, touch, tool, named, deps, gate, audit, markers, state: () => store.get(SCOPE) };
 }
