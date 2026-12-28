@@ -6062,3 +6062,141 @@ func TestBdStoreListByIDsNeverReturnsOpenBlockersAsClosed(t *testing.T) {
 		t.Fatalf("got %+v, want only the closed blocker", got)
 	}
 }
+
+// boundedCreatedAscRunner records every bd call and answers the two legs of a
+// TierBoth read: bd list returns issue-tier rows and bd query returns
+// wisp-tier rows, each already in bd's oldest-first order.
+func boundedCreatedAscRunner(calls *[]string, mu *sync.Mutex) beads.CommandRunner {
+	return func(_, name string, args ...string) ([]byte, error) {
+		full := name + " " + strings.Join(args, " ")
+		mu.Lock()
+		*calls = append(*calls, full)
+		mu.Unlock()
+		switch {
+		case strings.HasPrefix(full, "bd query "):
+			return []byte(`[
+				{"id":"w-1","title":"t","status":"closed","issue_type":"task","created_at":"2026-05-01T00:00:01Z","labels":["order-tracking"]},
+				{"id":"w-3","title":"t","status":"closed","issue_type":"task","created_at":"2026-05-01T00:00:03Z","labels":["order-tracking"]}
+			]`), nil
+		case strings.HasPrefix(full, "bd list "):
+			return []byte(`[
+				{"id":"i-2","title":"t","status":"closed","issue_type":"task","created_at":"2026-05-01T00:00:02Z","labels":["order-tracking"]},
+				{"id":"i-4","title":"t","status":"closed","issue_type":"task","created_at":"2026-05-01T00:00:04Z","labels":["order-tracking"]}
+			]`), nil
+		}
+		return nil, fmt.Errorf("unexpected: %s", full)
+	}
+}
+
+// TestBdStoreListBoundedCreatedAscPushesOldestFirstPageToBothTiers pins the
+// oldest-first page the order-tracking retention read depends on (gcw-pujr7):
+// with AllowBackingCreatedLimit, a SortCreatedAsc + CreatedBefore read pushes
+// the sort, the cutoff and the limit to BOTH bd legs, so bd returns at most
+// Limit rows per leg instead of every closed row before the cutoff. bd's
+// `--sort created` is newest-first; `--reverse` makes it oldest-first.
+func TestBdStoreListBoundedCreatedAscPushesOldestFirstPageToBothTiers(t *testing.T) {
+	before := time.Date(2026, 5, 2, 0, 0, 0, 500_000_000, time.UTC)
+	var mu sync.Mutex
+	var calls []string
+	s := beads.NewBdStore("/city", boundedCreatedAscRunner(&calls, &mu))
+	got, err := s.List(beads.ListQuery{
+		Status:                   "closed",
+		Label:                    "order-tracking",
+		CreatedBefore:            before,
+		Limit:                    3,
+		Sort:                     beads.SortCreatedAsc,
+		TierMode:                 beads.TierBoth,
+		AllowBackingCreatedLimit: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listCmd := firstCommandWithPrefix(calls, "bd list ")
+	for _, want := range []string{"--created-before " + before.Format(time.RFC3339Nano), "--limit 3", "--sort created --reverse"} {
+		if !strings.Contains(listCmd, want) {
+			t.Fatalf("bd list = %q, want it to contain %q", listCmd, want)
+		}
+	}
+	queryCmd := firstCommandWithPrefix(calls, "bd query ")
+	// The cutoff is truncated to whole seconds: created<2026-05-02T00:00:00Z
+	// selects a subset of created<before, never a row the Go-side filter drops.
+	for _, want := range []string{"ephemeral=true AND label=order-tracking AND status=closed AND created<2026-05-02T00:00:00Z", "--all", "--limit 3", "--sort created --reverse"} {
+		if !strings.Contains(queryCmd, want) {
+			t.Fatalf("bd query = %q, want it to contain %q", queryCmd, want)
+		}
+	}
+	var ids []string
+	for _, b := range got {
+		ids = append(ids, b.ID)
+	}
+	if want := []string{"w-1", "i-2", "w-3"}; !slices.Equal(ids, want) {
+		t.Fatalf("merged page = %v, want the oldest three across both legs %v", ids, want)
+	}
+}
+
+// TestBdStoreListCreatedAscWithoutOptInStaysUnbounded pins that the push-down
+// is opt-in: the same read without AllowBackingCreatedLimit keeps fetching
+// every candidate (--limit 0, bd's default order) and cuts the page in Go.
+func TestBdStoreListCreatedAscWithoutOptInStaysUnbounded(t *testing.T) {
+	before := time.Date(2026, 5, 2, 0, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var calls []string
+	s := beads.NewBdStore("/city", boundedCreatedAscRunner(&calls, &mu))
+	got, err := s.List(beads.ListQuery{
+		Status:        "closed",
+		Label:         "order-tracking",
+		CreatedBefore: before,
+		Limit:         3,
+		Sort:          beads.SortCreatedAsc,
+		TierMode:      beads.TierBoth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"bd list ", "bd query "} {
+		cmd := firstCommandWithPrefix(calls, prefix)
+		if !strings.Contains(cmd, "--limit 0") || strings.Contains(cmd, "--sort") || strings.Contains(cmd, "created<") {
+			t.Fatalf("%s= %q, want an unbounded read with no pushed sort or cutoff clause", prefix, cmd)
+		}
+	}
+	if len(got) != 3 || got[0].ID != "w-1" || got[2].ID != "w-3" {
+		t.Fatalf("got = %+v, want the Go-side oldest three", got)
+	}
+}
+
+// TestBdStoreListBoundedCreatedAscKeepsResidualFiltersUnbounded pins that a
+// filter bd cannot apply keeps the read unbounded even with the opt-in: a
+// limit pushed before a Go-side filter would cut rows the filter needs.
+func TestBdStoreListBoundedCreatedAscKeepsResidualFiltersUnbounded(t *testing.T) {
+	before := time.Date(2026, 5, 2, 0, 0, 0, 0, time.UTC)
+	for name, q := range map[string]beads.ListQuery{
+		"updated-before": {UpdatedBefore: before},
+		"metadata":       {Metadata: map[string]string{"k": "v"}},
+		"seek-after":     {SeekAfter: &beads.SeekBoundary{CreatedAt: before, ID: "x"}},
+		"assignees":      {Assignees: []string{"a", "b"}},
+		"parent-ids":     {ParentIDs: []string{"p-1", "p-2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var calls []string
+			s := beads.NewBdStore("/city", boundedCreatedAscRunner(&calls, &mu))
+			q.Status = "closed"
+			q.Label = "order-tracking"
+			q.CreatedBefore = before
+			q.Limit = 3
+			q.Sort = beads.SortCreatedAsc
+			q.TierMode = beads.TierBoth
+			q.AllowBackingCreatedLimit = true
+			if _, err := s.List(q); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, cmd := range calls {
+				if strings.Contains(cmd, "--sort created --reverse") {
+					t.Fatalf("command %q pushed an oldest-first page past a residual filter", cmd)
+				}
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -365,5 +366,283 @@ func TestClosedRetentionBoundedReadPartiallyCrowdedFloorStaysExact(t *testing.T)
 	}
 	if len(got) != 25-floor {
 		t.Fatalf("deletable = %d, want %d", len(got), 25-floor)
+	}
+}
+
+// pageAnchorStops are the floor-anchor stop policies a paged retention read
+// must stay safe under: every anchor read, none, and a cut after a few orders
+// (the watchdog's time box firing mid-way).
+func pageAnchorStops() map[string]func() func() bool {
+	return map[string]func() func() bool{
+		"all-anchors": func() func() bool { return nil },
+		"no-anchors":  func() func() bool { return func() bool { return true } },
+		"two-anchors": func() func() bool {
+			n := 0
+			return func() bool { n++; return n > 2 }
+		},
+	}
+}
+
+// TestClosedRetentionPageNeverDeletesMoreThanFullRead extends the bounded
+// read's safety property to the oldest-first page (gcw-pujr7): whatever the
+// page size and however many floor-anchor reads the time box allows, the page
+// is a subset of the full read, so the prune never deletes a run the full read
+// would keep.
+func TestClosedRetentionPageNeverDeletesMoreThanFullRead(t *testing.T) {
+	const floor = minClosedOrderTrackingRetained
+	for seed := int64(1); seed <= 60; seed++ {
+		for _, o := range []retentionFixtureOpts{
+			{seed: seed, consistentUpdate: true},
+			{seed: seed, consistentUpdate: false, crowd: true, legacy: true},
+		} {
+			fx := newRetentionFixture(t, o)
+			st := orders.NewStore(beads.OrdersStore{Store: fx.store})
+			full, err := st.ClosedRunsForRetention()
+			if err != nil {
+				t.Fatal(err)
+			}
+			fullDel := deletableIDs(full, fx.cutoff)
+			for _, page := range []int{1, 7, 50, 400, 100000} {
+				for stopName, stop := range pageAnchorStops() {
+					runs, stats, err := st.ClosedRunsForRetentionPage(fx.cutoff, floor, page, stop())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if stats.Candidates > page {
+						t.Fatalf("seed %d page %d: read %d candidates, more than the page", seed, page, stats.Candidates)
+					}
+					for id, order := range deletableIDs(runs, fx.cutoff) {
+						if _, ok := fullDel[id]; !ok {
+							t.Fatalf("seed %d opts %+v page %d anchors %s: page read would delete %s (order %q), the full read keeps it",
+								seed, o, page, stopName, id, order)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestClosedRetentionPageReadsOldestCandidatesFirst pins the drain order: the
+// page holds the OLDEST closed tracking runs before the cutoff, so a backlog
+// drains from its oldest end and a full page reports PageFull.
+func TestClosedRetentionPageReadsOldestCandidatesFirst(t *testing.T) {
+	fx := newRetentionFixture(t, retentionFixtureOpts{seed: 7, consistentUpdate: true})
+	st := orders.NewStore(beads.OrdersStore{Store: fx.store})
+	full, err := st.ClosedRunsForRetention()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old []orders.OrderRun
+	for _, run := range full {
+		if run.CreatedAt.Before(fx.cutoff) {
+			old = append(old, run)
+		}
+	}
+	sort.Slice(old, func(i, j int) bool {
+		if old[i].CreatedAt.Equal(old[j].CreatedAt) {
+			return old[i].ID < old[j].ID
+		}
+		return old[i].CreatedAt.Before(old[j].CreatedAt)
+	})
+	const page = 25
+	if len(old) <= page {
+		t.Fatalf("fixture has %d aged runs, need more than %d", len(old), page)
+	}
+	runs, stats, err := st.ClosedRunsForRetentionPage(fx.cutoff, minClosedOrderTrackingRetained, page, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Candidates != page || !stats.PageFull {
+		t.Fatalf("stats = %+v, want a full page of %d candidates", stats, page)
+	}
+	got := map[string]bool{}
+	for _, run := range runs {
+		got[run.ID] = true
+	}
+	for _, run := range old[:page] {
+		if !got[run.ID] {
+			t.Fatalf("oldest aged run %s (created %s) missing from the page", run.ID, run.CreatedAt)
+		}
+	}
+}
+
+// TestClosedRetentionPageSkipsAnchorsOnceStopped pins the time box: once stop
+// reports true no further floor-anchor read is issued, the skipped orders are
+// counted, and the result is still the page's candidates.
+func TestClosedRetentionPageSkipsAnchorsOnceStopped(t *testing.T) {
+	fx := newRetentionFixture(t, retentionFixtureOpts{seed: 11, consistentUpdate: true})
+	st := orders.NewStore(beads.OrdersStore{Store: fx.store})
+	_, all, err := st.ClosedRunsForRetentionPage(fx.cutoff, minClosedOrderTrackingRetained, 100000, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.AnchorOrders < 2 || all.SkippedAnchorOrders != 0 {
+		t.Fatalf("unstopped stats = %+v, want anchors for every order and none skipped", all)
+	}
+	_, stopped, err := st.ClosedRunsForRetentionPage(fx.cutoff, minClosedOrderTrackingRetained, 100000, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped.AnchorOrders != 0 || stopped.SkippedAnchorOrders != all.AnchorOrders || stopped.Candidates != all.Candidates {
+		t.Fatalf("stopped stats = %+v, want 0 anchors, %d skipped, %d candidates", stopped, all.AnchorOrders, all.Candidates)
+	}
+}
+
+// TestClosedRetentionPagedPassesDrainTheBacklog is the liveness half: with a
+// page sized budget + (orders x floor), repeated bounded passes delete
+// everything the full read would, so the oldest-first page is never wedged by
+// its own undeletable floor rows. Like the bounded read's exactness test it
+// covers runs that resolve to an order name: the legacy bucket has no floor
+// anchor in either read.
+func TestClosedRetentionPagedPassesDrainTheBacklog(t *testing.T) {
+	const floor = minClosedOrderTrackingRetained
+	for seed := int64(1); seed <= 40; seed++ {
+		fx := newRetentionFixture(t, retentionFixtureOpts{seed: seed, consistentUpdate: true})
+		st := orders.NewStore(beads.OrdersStore{Store: fx.store})
+		before, err := st.ClosedRunsForRetention()
+		if err != nil {
+			t.Fatal(err)
+		}
+		backlog := len(deletableIDs(before, fx.cutoff))
+		const budget = 5
+		page := budget + 8*floor // the fixture has at most 8 orders
+		passes := 0
+		for pass := 0; ; pass++ {
+			if pass > 2000 {
+				t.Fatalf("seed %d: backlog still draining after %d passes", seed, pass)
+			}
+			runs, _, err := st.ClosedRunsForRetentionPage(fx.cutoff, floor, page, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			del := closedRetentionDeletable(runs, nil, floor, fx.cutoff)
+			if len(del) == 0 {
+				break
+			}
+			passes++
+			for i, run := range del {
+				if i == budget {
+					break
+				}
+				if err := fx.store.Delete(run.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		full, err := st.ClosedRunsForRetention()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left := deletableIDs(full, fx.cutoff); len(left) != 0 {
+			t.Fatalf("seed %d: paged passes stopped with %d run(s) the full read would still delete: %v", seed, len(left), retentionSortedIDs(left))
+		}
+		if backlog > budget && passes < 2 {
+			t.Fatalf("seed %d: a backlog of %d drained in %d pass(es) with budget %d; the fixture did not exercise paging", seed, backlog, passes, budget)
+		}
+	}
+}
+
+func agedTrackingRuns(order string, n int, from time.Time) []beads.Bead {
+	out := make([]beads.Bead, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, beads.Bead{
+			ID:        fmt.Sprintf("%s-%03d", order, i),
+			Title:     "order:" + order,
+			Status:    "closed",
+			Type:      "task",
+			CreatedAt: from.Add(time.Duration(i) * time.Second),
+			Labels:    []string{"order-run:" + order, labelOrderTracking},
+			Ephemeral: true,
+		})
+	}
+	return out
+}
+
+// TestSweepClosedRetentionBoundedLogsTimeoutDuringRead pins the distinct
+// outcome for a pass whose time budget runs out before its first delete: it
+// prunes nothing, reports timedOut, and says the read used the budget instead
+// of looking like a pass with nothing eligible.
+func TestSweepClosedRetentionBoundedLogsTimeoutDuringRead(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	seed := agedTrackingRuns("busy", minClosedOrderTrackingRetained+5, now.Add(-48*time.Hour))
+	store := beads.NewMemStoreFrom(100, seed, nil)
+	logs := captureStdLog(t)
+	deleted, timedOut, err := sweepClosedOrderTrackingRetentionBounded(store, now, orderTrackingRetentionPolicy{
+		deleteAfterClose: 12 * time.Hour,
+		retainLast:       minClosedOrderTrackingRetained,
+	}, nil, 100, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 0 || !timedOut {
+		t.Fatalf("deleted=%d timedOut=%v, want 0 and true", deleted, timedOut)
+	}
+	got := logs.String()
+	for _, want := range []string{
+		"read 15 aged candidate(s) (page 2100) and floor anchors for 1 order(s) in ",
+		"; 5 eligible",
+		"the pass time budget ran out during the candidate read",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("log = %q, want it to contain %q", got, want)
+		}
+	}
+}
+
+// TestSweepClosedRetentionBoundedPagedPassKeepsFloor pins a paged pass end to
+// end: it deletes every eligible run of the page and keeps the order's newest
+// retain-floor runs.
+func TestSweepClosedRetentionBoundedPagedPassKeepsFloor(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	seed := agedTrackingRuns("busy", 40, now.Add(-48*time.Hour))
+	store := beads.NewMemStoreFrom(100, seed, nil)
+	policy := orderTrackingRetentionPolicy{deleteAfterClose: 12 * time.Hour, retainLast: minClosedOrderTrackingRetained}
+	deleted, _, err := sweepClosedOrderTrackingRetentionBounded(store, now, policy, nil, 30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 30 {
+		t.Fatalf("deleted = %d, want 30", deleted)
+	}
+	for i := 0; i < 40; i++ {
+		id := fmt.Sprintf("busy-%03d", i)
+		_, getErr := store.Get(id)
+		if kept := getErr == nil; kept != (i >= 30) {
+			t.Fatalf("%s kept=%v, want only the newest %d kept", id, kept, minClosedOrderTrackingRetained)
+		}
+	}
+}
+
+// TestSweepClosedRetentionBoundedLogsHeadBlockedPage pins the warning for the
+// one way an oldest-first page can wedge: when more never-deletable floor runs
+// sit at the old end than the page has room for, every pass reads a full page,
+// prunes 0, and must say so rather than report nothing eligible.
+func TestSweepClosedRetentionBoundedLogsHeadBlockedPage(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	oldest := now.Add(-30 * 24 * time.Hour)
+	var seed []beads.Bead
+	// Sparse orders: each holds exactly its retain floor, all past the TTL,
+	// so none is deletable and together they fill the page.
+	sparse := orderTrackingRetentionPageHeadroom/minClosedOrderTrackingRetained + 1
+	for k := 0; k < sparse; k++ {
+		seed = append(seed, agedTrackingRuns(fmt.Sprintf("sparse%03d", k), minClosedOrderTrackingRetained, oldest.Add(time.Duration(k)*time.Minute))...)
+	}
+	// A busy order with eligible runs newer than every sparse run.
+	seed = append(seed, agedTrackingRuns("busy", minClosedOrderTrackingRetained+5, now.Add(-48*time.Hour))...)
+	store := beads.NewMemStoreFrom(100000, seed, nil)
+	logs := captureStdLog(t)
+	deleted, _, err := sweepClosedOrderTrackingRetentionBounded(store, now, orderTrackingRetentionPolicy{
+		deleteAfterClose: 12 * time.Hour,
+		retainLast:       minClosedOrderTrackingRetained,
+	}, nil, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 0 {
+		t.Fatalf("deleted = %d, want 0 from a head-blocked page", deleted)
+	}
+	if got := logs.String(); !strings.Contains(got, "head-blocked") {
+		t.Fatalf("log = %q, want the head-blocked warning", got)
 	}
 }

@@ -158,10 +158,16 @@ type ListQuery struct {
 	// it: the order dispatcher's event cursor (Cursor/bdCursor) reduces to max(seq)
 	// via MaxSeqFromLabels, and because seq is forward-only the max-seq run is the
 	// newest largest-id row — exactly the tie member a bounded id-ASC read drops —
-	// so a bounded backing read there would regress the cursor and replay events. It
-	// has no effect on SortCreatedAsc (whose backing id ASC tie-break already
-	// matches the canonical order, so bounded asc reads are exact) or on stores that
-	// always resolve the limit Go-side.
+	// so a bounded backing read there would regress the cursor and replay events.
+	//
+	// For SortCreatedAsc the backing's id ASC tie-break already matches the
+	// canonical order, so a bounded asc read is exact and NativeDoltStore pushes
+	// it without the flag. BdStore pushes a bounded asc read (`--sort created
+	// --reverse --limit N` on both bd legs, CreatedBefore included) only with the
+	// flag, and only when bd applies every filter of the query
+	// (bdPushesCreatedAscPage); that is how the order-tracking retention read
+	// pages its oldest candidates. Stores that always resolve the limit Go-side
+	// ignore the flag.
 	AllowBackingCreatedLimit bool
 	// TierMode selects the storage tier(s) to read from. Zero value
 	// (TierIssues) preserves the legacy single-tier behavior.
