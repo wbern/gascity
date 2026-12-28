@@ -5,7 +5,7 @@ import {GcError,TRANSCRIPT_MAX_BYTES} from './gc-client.js';
 import {connectionIdentity} from './city-policy.js';
 import {redactText,redactDeep,redactDocument,type RedactedDocument} from './redact.js';
 import {clean,clip,guard,type ToolResult} from './text.js';
-import {target,replyId,chatPageChars,pageShape,CHAT_READ_HINT} from './voice.js';
+import {target,replyId,pageChars,pageShape,CHAT_READ_HINT} from './voice.js';
 import {readFreshness,type Freshness} from './freshness.js';
 import {renderCli,TOOL_MANIFEST} from './tool-manifest.js';
 import type {Deps,ToolDef} from './tools.js';
@@ -57,14 +57,14 @@ function render(d:Deps,id:string,s:Snapshot,start:Position):ToolResult{
 }
 
 /** Bounded faithful message reads, independent of how much the host chooses to speak. */
-export function buildTranscriptTools(d:Deps,who?:WriteCtx):ToolDef[]{const chatReads=d.chatReads!==false;return [{
+export function buildTranscriptTools(d:Deps,who?:WriteCtx):ToolDef[]{return [{
  name:'read_session',title:'Read original conversation passages',
- description:'Use for detailed original messages, wording, links and IDs. Preserve text after secret redaction; not raw frames/thinking. last:1 selects latest, reply_id selects an earlier answer. Follow continue_read; retry cursor arguments after a lost response. older_read starts a fresh earlier snapshot. References expire after five minutes/restart. Terminal argv returns to this session.'+(chatReads?CHAT_READ_HINT:''),
- inputShape:{session:z.string().min(1).max(128).optional(),reply_id:z.string().regex(/^[a-f0-9]{12}$/).optional(),last:z.number().int().min(1).max(50).optional(),page_bytes:z.union([z.literal(8192),z.literal(16384),z.literal(32768)]).optional(),cursor:z.string().uuid().optional(),before:z.string().uuid().optional(),...(chatReads?pageShape:{})},annotations:RO,
+ description:'Use for detailed original messages, wording, links and IDs. Preserve text after secret redaction; not raw frames/thinking. last:1 selects latest, reply_id selects an earlier answer. Follow continue_read; retry cursor arguments after a lost response. older_read starts a fresh earlier snapshot. References expire after five minutes/restart. Terminal argv returns to this session.'+CHAT_READ_HINT,
+ inputShape:{session:z.string().min(1).max(128).optional(),reply_id:z.string().regex(/^[a-f0-9]{12}$/).optional(),last:z.number().int().min(1).max(50).optional(),page_bytes:z.union([z.literal(8192),z.literal(16384),z.literal(32768)]).optional(),cursor:z.string().uuid().optional(),before:z.string().uuid().optional(),...pageShape},annotations:RO,
  handler:guard(async(a={})=>{
   const m=cache(d),owner=who?.principal??who?.client??'anonymous';
   // Page sizing is chosen once per snapshot: continuation and older reads keep it, so a new mode or max_chars there is a conflict too.
-  const sizing=chatReads&&(a.mode!==undefined||a.max_chars!==undefined);
+  const sizing=a.mode!==undefined||a.max_chars!==undefined;
   if((a.cursor&&(a.session!==undefined||a.last!==undefined||a.page_bytes!==undefined||a.reply_id!==undefined||a.before||sizing))||(a.before&&(a.session!==undefined||a.last!==undefined||a.page_bytes!==undefined||a.reply_id!==undefined||sizing)))return {text:'Use transcript continuation arguments unchanged.',structured:{found:false,reason:'conflicting_cursor'}};
   let saved:[string,Snapshot]|undefined;
   if(a.cursor||a.before){saved=[...m].find(([,s])=>s.owner===owner&&(a.cursor?s.tokens.has(a.cursor):s.entries.some(e=>e.ref===a.before)));if(!saved)return unavailable();}
@@ -93,7 +93,7 @@ export function buildTranscriptTools(d:Deps,who?:WriteCtx):ToolDef[]{const chatR
   const bytes=Buffer.byteLength(JSON.stringify(entries));if(bytes>TRANSCRIPT_MAX_BYTES)throw new GcError(413,'Transcript snapshot is too large','too_large');
   // Freshness of the session's newest state (gcw-etnyx): read once per fresh read; continuations and older reads keep it.
   const freshness=saved?.[1].freshness??await readFreshness(d.gc,f.hit.id,page,f.hit.last_active,Math.max(1,Math.min(2000,end-Date.now())));
-  const s:Snapshot={freshness,owner,session:f.hit.id,name:clip(clean(f.hit.alias??f.hit.template??f.hit.id),60),observed:d.now().toISOString(),expires:d.now().getTime()+TTL,bytes,budget:saved?.[1].budget??a.page_bytes??16384,chars:saved?saved[1].chars:chatPageChars(d,a),last,omitted:olderOmitted+newerOmitted,olderOmitted,newerOmitted,older:olderOmitted>0||page.pagination?.has_older_messages===true?'available':page.pagination?.has_older_messages===false?'none_reported':'unknown',entries,tokens:new Map(),positions:new Map()};
+  const s:Snapshot={freshness,owner,session:f.hit.id,name:clip(clean(f.hit.alias??f.hit.template??f.hit.id),60),observed:d.now().toISOString(),expires:d.now().getTime()+TTL,bytes,budget:saved?.[1].budget??a.page_bytes??16384,chars:saved?saved[1].chars:pageChars(a),last,omitted:olderOmitted+newerOmitted,olderOmitted,newerOmitted,older:olderOmitted>0||page.pagination?.has_older_messages===true?'available':page.pagination?.has_older_messages===false?'none_reported':'unknown',entries,tokens:new Map(),positions:new Map()};
   const id=crypto.randomUUID();m.set(id,s);
   while(m.size>MAX_SNAPSHOTS||[...m.values()].reduce((n,s)=>n+s.bytes,0)>MAX_CACHE_BYTES)m.delete(m.keys().next().value!);
   return render(d,id,s,{index:0,offset:0});

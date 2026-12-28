@@ -4,14 +4,13 @@ import { describe, it, expect, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
-import { LOCKED_WRITE_HINT } from "../src/stepup-tools.js";
 import { totp, LOCKED_SEND_TEXT } from "../src/stepup.js";
 
 const SECRET = Buffer.from("0123456789abcdefghij");
 const T0 = 1_800_000_000_000;
 const MIN = 60_000;
 const STEPUP_TOOLS = ["unlock", "lock_now", "unlock_status"];
-const WRITES_ON_WRITE_BASELINE = "5280359971fa0309334e339b1a90951ba49c03fc1a7d833fce855b3ad814ff71";   // test/stepup-flag-off.test.ts
+const WRITES_ON_WRITE_BASELINE = "17335de30602dcaf9602ab7471d793c36d170435f2a53c86cf3deb15c771320c";   // test/stepup-flag-off.test.ts
 
 let s: Booted | undefined;
 afterEach(() => { s?.close(); s = undefined; });
@@ -30,15 +29,16 @@ describe("step-up ON: tool listing", () => {
     const tools = await s.tools(token.access_token);
     const names = tools.map((t: any) => t.name);
     for (const n of STEPUP_TOOLS) expect(names).toContain(n);
-    // Eligible write descriptions carry the lock hint when step-up is enabled.
+    // No description changes with step-up: the old "Locked? Ask for the unlock code first." suffix is gone (the instructions carry the line, conditionally).
     const writes = tools.filter((t: any) => t.annotations?.destructiveHint === true);
     expect(writes.length).toBeGreaterThan(0);
-    for (const t of writes) expect(t.description, t.name).toMatch(new RegExp(`${LOCKED_WRITE_HINT.replace(/[.?]/g, "\\$&")}$`));
-    // gcw-lfhh4: spawn_session is a write tool listed whenever writes are on; it carries the hint above, and the baseline predates it.
-    const unhinted = tools.filter((t: any) => !STEPUP_TOOLS.includes(t.name) && t.name !== "spawn_session").map((t: any) => (t.description?.endsWith(LOCKED_WRITE_HINT) ? { ...t, description: t.description.slice(0, -LOCKED_WRITE_HINT.length) } : t));
-    expect(digestTools(unhinted)).toBe(WRITES_ON_WRITE_BASELINE);
+    for (const t of tools) expect(t.description, t.name).not.toMatch(/Locked\? Ask for the unlock code first/);
+    // gcw-lfhh4: spawn_session is a write tool listed whenever writes are on, and the baseline predates it.
+    expect(digestTools(tools.filter((t: any) => !STEPUP_TOOLS.includes(t.name) && t.name !== "spawn_session"))).toBe(WRITES_ON_WRITE_BASELINE);
     const unlock = tools.find((t: any) => t.name === "unlock");
     expect(unlock.annotations.readOnlyHint).toBe(false);
+    expect(unlock.description).toContain("Unlocks changes for this app for a limited time; the result says how long.");
+    expect(unlock.description).not.toMatch(/\d+ (minutes?|hours?)|idle|total/i);
     expect(unlock.description).toMatch(/confirm writes unlocked on unlocked:true or status unlocked/i);
     expect(unlock.description).toMatch(/writes are locked now and the earlier result is unknown/i);
     expect(tools.find((t: any) => t.name === "unlock_status").annotations.readOnlyHint).toBe(true);

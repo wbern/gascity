@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading Notes
 
+- **Fork-only: gc-mcp freezes the voice-loop tool definitions (allow once).**
+  Clients ask "allow this tool?", and Claude is reported to reset an "Always
+  allow" when a tool's description or argument descriptions change. Ours changed
+  with server flags, with the step-up suffix, with the voice hold and with the
+  protocol era. The 16 voice-loop tools (`briefing`, `session_state`,
+  `what_is_working_on`, `latest_reply`, `read_more`, `wait_for_reply`,
+  `whos_next`, `catch_up`, `send_to_session`, `respond_to_session`, `stop_turn`,
+  `unlock`, `lock_now`, `unlock_status`, `list_external_sessions`,
+  `peek_external_session`) are now constants that read no setting, and
+  `test/frozen-tools.test.ts` holds their exact bytes. Every tool states
+  `readOnlyHint`, `destructiveHint` and `openWorldHint` (writes: `readOnlyHint
+  false`). The "Locked? Ask for the unlock code first." suffix is gone from the
+  write descriptions; the instructions carry a conditional line instead, plus a
+  routing line for `catch_up` off and a sharper known-unsent sentence.
+  `wait_for_reply`'s schema maximum is the constant 120 on every host and era
+  (the runtime cap is unchanged, a longer request is clamped).
+  **Re-allow once** (descriptions changed): `wait_for_reply`, `briefing`; with
+  write tools `send_to_session`, `respond_to_session`, `stop_turn`; with step-up
+  `unlock`; with external sessions `list_external_sessions`,
+  `peek_external_session`. ChatGPT needs one app refresh; Codex and Claude Code
+  need nothing. **Before deploying, check the env file for the retired
+  switches:** `GC_MCP_CHAT_READS`, `GC_MCP_WAIT_DEFAULT_10S`,
+  `GC_MCP_REPLY_WORDS`, `GC_MCP_ANYTHING_BACK`, `GC_MCP_SEND_WAIT`,
+  `GC_MCP_VOICE_LINE` and `GC_MCP_MAIL_NOTIFY` are always on; any of them set to
+  `0` now refuses to start (every one found is named in a single pass), and `1`
+  logs that the variable is retired. Rollback is by binary and is itself one more
+  re-allow. See `examples/gc-mcp/docs/runbook.md`, "Client permissions".
+
 - **Fork-only: a formula order's worker can write its own claimed run root.**
   A root-only formula order (for example `mol-dog-stale-db`) pours one bead
   that is both its run record and its worker's work item. The bd shim routes

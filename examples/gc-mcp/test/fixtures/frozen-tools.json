@@ -1,0 +1,474 @@
+{
+  "era": "2025-11-25",
+  "tools": {
+    "briefing": {
+      "name": "briefing",
+      "title": "Ask how the agents are doing",
+      "description": "Use when the person asks how are my agents doing, who is working or who is waiting. A SUMMARY of right now: what needs them first, who is working on what, what finished, mail that matters. Expand each needs-you item with the tool named at the end before you answer. Default text keeps full names and ids; pass format voice only when speaking aloud.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "text",
+              "voice"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "session_state": {
+      "name": "session_state",
+      "title": "Is the agent busy, idle or waiting for me",
+      "description": "Use when the person asks if an agent is busy, free, stuck or waiting for them. One short answer: working, idle, waiting for input (and what it asks) or not running. Say a name, or leave it out for their own session.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "what_is_working_on": {
+      "name": "what_is_working_on",
+      "title": "What is an agent working on",
+      "description": "Use when the person asks what is Steve working on. Reports observed activity and the active task separately. working_on is the in-progress task title. A missing active task does not rule out queued work. Use read_session for recent activity. Say a name, or leave it out for your own session.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "latest_reply": {
+      "name": "latest_reply",
+      "title": "What did the agent last say",
+      "description": "Use when the person asks what an agent last said or answered. Gives the newest thing it said, the first part at spoken length; use read_more for the rest. Say a name. Left out: news from all open sends (who answered, who is still working), else their own session. Text chats: mode chat, max_chars.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cursor": {
+            "description": "Only without session and handle, which answers over ALL open sends (who answered, who is still working). Pass next_cursor from that answer to skip replies already reported; the same cursor again repeats the same answer.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "mode": {
+            "description": "chat: you show the reply as text, so pages are max_chars long (default 3000). voice or omitted: the default page.",
+            "type": "string",
+            "enum": [
+              "voice",
+              "chat"
+            ]
+          },
+          "max_chars": {
+            "description": "Chat page size in characters (200-8000). Without mode it means chat; voice ignores it.",
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8000
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "read_more": {
+      "name": "read_more",
+      "title": "Keep reading the last answer",
+      "description": "Use when the person says yes to 'want more?' after a long answer, or asks about an earlier answer. Reads the selected reply, even if newer output exists; pass next_offset and reply_id from the previous answer, or offset 0 and a reply_id from latest_reply's recent_replies. Without reply_id it reads the newest reply. Text chats: mode chat, max_chars.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "reply_id": {
+            "type": "string",
+            "maxLength": 24
+          },
+          "mode": {
+            "description": "chat: you show the reply as text, so pages are max_chars long (default 3000). voice or omitted: the default page.",
+            "type": "string",
+            "enum": [
+              "voice",
+              "chat"
+            ]
+          },
+          "max_chars": {
+            "description": "Chat page size in characters (200-8000). Without mode it means chat; voice ignores it.",
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8000
+          }
+        },
+        "required": [
+          "offset"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "wait_for_reply": {
+      "name": "wait_for_reply",
+      "title": "Wait for the agent's answer",
+      "description": "Use to wait for an agent's answer (default 10 s); pass the handle from send_to_session. turn_complete true is the turn's final message; interim true is progress, never its answer. Follow continue_wait within the total budget; pass a reply_id as after_reply_id to skip it. Retry unchanged only if a response was lost. Never resend an unknown outcome; follow-ups are fine. cancel_wait stops tracking only.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cursor": {
+            "description": "Only without session and handle, which answers over ALL open sends (who answered, who is still working). Pass next_cursor from that answer to skip replies already reported; the same cursor again repeats the same answer.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "max_seconds": {
+            "description": "Seconds to wait. The server may cap it lower; continue_wait then says what to ask for.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120
+          },
+          "since": {
+            "type": "string",
+            "maxLength": 24
+          },
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "after_reply_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{12}$"
+          },
+          "cancel_wait": {
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "whos_next": {
+      "name": "whos_next",
+      "title": "Who is next: the next agent waiting for the person",
+      "description": "Use when the person asks who's next, what's next, which is the next agent, or just next. Gives the ONE next item waiting for them, the oldest question or answer first, and names who else is waiting; call it again for the one after. Takes no arguments.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "catch_up": {
+      "name": "catch_up",
+      "title": "Catch up on what happened while the person was away",
+      "description": "Use when the person asks what did I miss, how's it going, how are things, how have things been, is anything going on, anything new, what's up, catch me up, or what happened while I was away. Recaps what changed since they last caught up, remembered across their apps: what needs them, what broke, what closed, who worked. Pass format voice when speaking. page from the result gives more; since (like 2h) sets the window; repeat says the last recap again.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "text",
+              "voice"
+            ]
+          },
+          "page": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "since": {
+            "type": "string",
+            "maxLength": 8
+          },
+          "repeat": {
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "send_to_session": {
+      "name": "send_to_session",
+      "title": "Say something to an agent",
+      "description": "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once; follow-ups OK; then wait_for_reply for answers. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "default",
+              "follow_up",
+              "interrupt_now"
+            ]
+          },
+          "reply_words": {
+            "description": "Adds one line asking the agent to answer in at most this many words (5-500). A request only; nothing is cut.",
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 500
+          },
+          "wait": {
+            "description": "Seconds (1-20) to wait for the answer in this same call, as wait_for_reply on the new handle; follow its continue_wait if it has not finished.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "voice": {
+            "description": "true in a spoken conversation: adds one line asking for a short spoken answer (no lists, paths, code or markdown); reply_words defaults to 60.",
+            "type": "boolean"
+          },
+          "repeat": {
+            "description": "Send this exact message again even though it was just sent; without it, an identical send within a minute is not sent twice.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "idempotentHint": false
+      }
+    },
+    "respond_to_session": {
+      "name": "respond_to_session",
+      "title": "Answer an agent that is waiting for you",
+      "description": "Use when an agent is waiting on the person. A permission request takes allow or deny. A question takes select with text set to one option as listed (or its number); dismiss closes the question without choosing (like Esc): the agent gets no answer and accepts messages again. Free text only works in the terminal. Pass request_id from waiting_for_answer or session_state.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "request_id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "idempotentHint": false
+      }
+    },
+    "stop_turn": {
+      "name": "stop_turn",
+      "title": "Stop what an agent is doing now",
+      "description": "Use when the person says stop, cancel or halt what an agent is doing right now. Stops its current turn like pressing Escape; the session keeps running with its conversation and no message is sent. To stop it and say something new, use send_to_session with interrupt_now instead. Cannot kill, reset or delete a session.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "idempotentHint": true
+      }
+    },
+    "unlock": {
+      "name": "unlock",
+      "title": "Unlock changes with the owner's code",
+      "description": "Use when given a 6-digit unlock code. Unlocks changes for this app for a limited time; the result says how long. Pass the code once; never reuse it. If no result, say so and check unlock_status. Confirm writes unlocked on unlocked:true or status unlocked. If status is locked, say writes are locked now and the earlier result is unknown. Only then ask for a new code. Never guess why the result is missing.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "idempotentHint": false
+      }
+    },
+    "lock_now": {
+      "name": "lock_now",
+      "title": "Lock changes now",
+      "description": "Use when the person says lock, lock now or lock it. Locks changes for every connected app at once; reading still works.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "idempotentHint": true
+      }
+    },
+    "unlock_status": {
+      "name": "unlock_status",
+      "title": "Are changes unlocked",
+      "description": "Use when the person asks whether changes are unlocked, or how long is left. Checking does not keep it unlocked.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "list_external_sessions": {
+      "name": "list_external_sessions",
+      "title": "List the owner's own terminal agents",
+      "description": "Use when the person asks about their own agents running outside Gas City (external sessions). Lists the shared ones by name. Needs an unlock.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "peek_external_session": {
+      "name": "peek_external_session",
+      "title": "See an external agent's terminal",
+      "description": "Use when the person asks what one of their external agents is doing or said. Returns the last lines of its terminal (default 30, at most 120; the last 4000 characters, secrets redacted). name is from list_external_sessions. Needs an unlock.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    }
+  }
+}

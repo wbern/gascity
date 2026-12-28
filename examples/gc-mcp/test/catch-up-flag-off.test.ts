@@ -63,17 +63,18 @@ describe("catch-up flag off", () => {
 });
 
 describe("catch-up flag on", () => {
-  it("adds catch_up and changes only the descriptions of briefing and whats_new; no other tool or result differs", async () => {
+  it("adds catch_up and changes no other definition: briefing and whats_new read the same with the flag on and off; no other tool or result differs", async () => {
     const off = await everyTool(await bootAll({}));
     s!.close();
     const on = await everyTool(await bootAll({ catchUpOn: true }, { catchUpStateFile: path.join(tmp(), "catch-up-state.json") }));
     const rest = on.list.filter((t) => t.name !== "catch_up");
     expect(rest.map((t) => t.name)).toEqual(off.list.map((t) => t.name));
-    const changed = rest.filter((t, i) => JSON.stringify(t) !== JSON.stringify(off.list[i])).map((t) => t.name);
-    expect(changed).toEqual(["briefing", "whats_new"]);
-    for (const t of rest) { const o = off.list.find((x) => x.name === t.name); expect({ ...t, description: "" }).toEqual({ ...o, description: "" }); }
-    expect(on.list.find((t) => t.name === "whats_new").description).toBe("Raw event counts for a window. For what did I miss or how's it going, use catch_up.");
-    expect(on.list.find((t) => t.name === "briefing").description).toMatch(/^Use when the person asks how their agents are doing right now, who is working, or who is waiting\..*For what changed while they were away, use catch_up\./);
+    expect(JSON.stringify(rest)).toBe(JSON.stringify(off.list));
+    const text = (l: any[], n: string) => l.find((t) => t.name === n).description as string;
+    for (const n of ["briefing", "whats_new"]) expect(text(on.list, n), n).toBe(text(off.list, n));
+    // The routing between briefing, whats_new and catch_up is in the instructions, so neither description names a tool that may be absent.
+    expect(text(off.list, "briefing")).not.toMatch(/catch_up/);
+    expect(text(off.list, "whats_new")).not.toMatch(/catch_up/);
     expect(on.list.find((t) => t.name === "catch_up").description).toBe(CATCH_UP_DESCRIPTION);
     const { catch_up, ...others } = on.out;
     expect(catch_up).toBeDefined();

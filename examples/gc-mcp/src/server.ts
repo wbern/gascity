@@ -28,10 +28,16 @@ export function stepUpListed(deps: Deps, who: WriteCtx | undefined): boolean {
   return !!deps.stepup && deps.writes?.active === true && who !== undefined && who.scopes.includes(WRITE_SCOPE);
 }
 
+/** The deps a request runs with. On a 2026-07-28 request the voice hold and quiet wording are dropped: a Tasks request carries a long wait itself and keeps its results
+ *  exactly as they were. This is a RUNTIME difference only. No tool definition reads either setting (they are frozen constants), and test/frozen-tools.test.ts runs
+ *  buildTools on both results of this function to prove the lists match. */
+export function eraDeps(allDeps: Deps, modern: boolean): Deps {
+  return modern ? { ...allDeps, voiceHoldS: undefined, voiceQuietFollow: undefined } : allDeps;
+}
+
 /** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
 export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
-  // The voice hold and quiet wording are for the legacy era: a Tasks request carries a long wait itself and keeps its tools and results exactly as they were.
-  const deps: Deps = tasks ? { ...allDeps, voiceHoldS: undefined, voiceQuietFollow: undefined } : allDeps;
+  const deps = eraDeps(allDeps, tasks !== undefined);
   const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor({ notices: deps.noticeStore?.enabled === true, catchUp: deps.catchUpOn === true, stepUp: stepUpListed(deps, who) }), ...(tasks ? { extensions: [tasks.extension] } : {}) });
   for (const t of buildTools(deps, who)) {
     server.registerTool(

@@ -2,7 +2,7 @@ import { z } from "zod";
 import {buildTranscriptTools} from "./transcript-reader.js";
 import { freshnessHint, readFreshness } from "./freshness.js";
 import { buildGuideTools } from "./guide.js";
-import { DOMAIN_SCHEMAS, MAIL_NOTIFY_ARGS, type DomainOp } from "./domain.js";
+import { DOMAIN_SCHEMAS, type DomainOp } from "./domain.js";
 import { buildApiReadTools } from "./api-read.js";
 import { TRANSCRIPT_MAX_BYTES, type GcClient } from "./gc-client.js";
 import { clean, clip, guard, plural, toGoDuration, untrusted, type ToolResult } from "./text.js";
@@ -16,7 +16,7 @@ import { buildCatalogTools, findTemplate } from "./catalog.js";
 import { readVerdict } from "./access.js";
 import { INTENTS, MAX_WRITE_TEXT, REPLY_WORDS_HINT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, VOICE_REPLY_WORDS, WRITE_SCOPE, validReplyWords, withReplyWords, withVoiceLine, type SendMarkers, type WriteCtx, type WriteGate } from "./writes.js";
 import { MAX_OPTION_CHARS } from "./pending.js";
-import { buildStepUpTools, LOCKED_WRITE_HINT, unlockState } from "./stepup-tools.js";
+import { buildStepUpTools, unlockState } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
 import { buildShellTool, type ShellGate } from "./shell-tools.js";
 import { buildExternalTools, type ExternalGate } from "./external.js";
@@ -33,7 +33,8 @@ import { whatsNewFull } from "./whats-new-full.js";
 import { buildCatchUpTools } from "./catch-up.js";
 import { buildRecapAgentTools } from "./recap-agent.js";
 
-export interface ToolDef {
+/** What a client sees of a tool: everything in tools/list. A frozen tool's definition is a module-level constant of this type that reads no Deps. */
+export interface ToolDefinition {
   name: string;
   title: string;
   description: string;
@@ -45,6 +46,8 @@ export interface ToolDef {
     | { readOnlyHint: false; destructiveHint: false; openWorldHint: false; idempotentHint: boolean };
   isWrite?: true;
   secretArgs?: true;   // the arguments are never written to the audit log (unlock's code)
+}
+export interface ToolDef extends ToolDefinition {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   handler: (args: any) => Promise<ToolResult>;
 }
@@ -63,25 +66,15 @@ export interface Deps {
   shell?: ShellGate;            // GC_MCP_SHELL=1 (needs step-up): adds run_command for gc:write tokens
   external?: ExternalGate;      // GC_MCP_EXTERNAL_TMUX_SOCKETS (needs step-up): adds list/peek/send for the owner's tagged tmux sessions outside Gas City
   tasks?: GcTaskStore;          // MCP tasks (2026-07-28 clients that declare the extension); adds task_status
-  // gcw-xbixf switches: each is ON unless false, and false leaves its tools exactly as they were (arguments, descriptions, behaviour).
-  chatReads?: boolean;          // GC_MCP_CHAT_READS: latest_reply, read_more and read_session take mode (voice|chat) and max_chars
-  waitDefault10s?: boolean;     // GC_MCP_WAIT_DEFAULT_10S: wait_for_reply waits 10 s when max_seconds is omitted (off: 15 s)
-  replyWords?: boolean;         // GC_MCP_REPLY_WORDS: send_to_session takes reply_words, one appended line asking for a short answer
-  // gcw-lads7: "anything back?" across the caller's open send handles (src/anything-back.ts). ON unless false; false = both tools exactly as before.
-  anythingBack?: boolean;       // GC_MCP_ANYTHING_BACK: latest_reply and wait_for_reply take cursor and, with no session or handle, answer over all open sends
-  // gcw-5vp0x: ON unless false; false = mail_send and mail_reply exactly as before (no notify or dedup arguments).
-  mailNotify?: boolean;         // GC_MCP_MAIL_NOTIFY: mail_send takes notify and dedup, mail_reply takes notify, posted to the API as they are
-  // gcw-ijh0a voice dialogue switches: each is ON unless false, and false leaves its tools exactly as they were.
+  // A behaviour switch, ON unless false. It changes no tool definition.
   voiceReplyBudget?: boolean;   // GC_MCP_VOICE_REPLY_BUDGET: wait_for_reply returns a reply_words send's final reply whole when it fits clamp(reply_words*8, 280, 1200)
-  sendWait?: boolean;           // GC_MCP_SEND_WAIT: send_to_session takes wait (1-20 s) and waits for the answer in the same call
-  voiceLine?: boolean;          // GC_MCP_VOICE_LINE: send_to_session takes voice, one standard spoken-conversation line, reply_words 60 by default
   // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
   whatsNewFull?: boolean;       // GC_MCP_WHATS_NEW_FULL (default OFF): whats_new walks the whole window, counts it honestly and names failing orders (src/whats-new-full.ts)
   catchUpOn?: boolean;          // GC_MCP_CATCH_UP (default OFF): the per-owner catch-up bookmark (src/catch-up-state.ts)
   recapAgent?: string;          // GC_MCP_RECAP_AGENT (needs catch-up and writes): the agent ask_for_recap and catch_up's offer dig deeper with (src/recap-agent.ts)
   catchUp?: CatchUpStore;       // catch-up-state.json; set by createApp only when the flag is on, so flag off never reads or writes the file
   catalog?: boolean;            // GC_MCP_CATALOG: the skills catalog and one agent's configuration (src/catalog.ts)
-  // GC_MCP_ATTENTION_NOTICES (default OFF; needs anythingBack): agents' answers and questions surface once in a later tool result (src/notices.ts).
+  // GC_MCP_ATTENTION_NOTICES (default OFF): agents' answers and questions surface once in a later tool result (src/notices.ts).
   attentionNotices?: boolean;   // GC_MCP_ATTENTION_NOTICES
   noticeStore?: NoticeStore;    // notice-state.json; set by createApp only when the flag is on, so flag off never reads or writes the file
   noticeRefresher?: NoticeRefresher;   // the process-wide, single-flight refresh behind the notices; set with noticeStore
@@ -100,14 +93,34 @@ const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } 
 const SEND_WAIT_HINT = `Seconds (1-${MAX_WAIT_S}) to wait for the answer in this same call, as wait_for_reply on the new handle; follow its continue_wait if it has not finished.`;
 const VOICE_HINT = "true in a spoken conversation: adds one line asking for a short spoken answer (no lists, paths, code or markdown); reply_words defaults to 60.";
 
-/** A domain tool's arguments: with mail notify off (gcw-5vp0x), the mail tools' are exactly as before, without notify and dedup. */
-function domainShape(kind: DomainOp, d: Deps): z.ZodRawShape {
-  const shape = DOMAIN_SCHEMAS[kind].shape;
-  if (d.mailNotify !== false || (kind !== "mail_send" && kind !== "mail_reply")) return shape;
-  return Object.fromEntries(Object.entries(shape).filter(([k]) => !(MAIL_NOTIFY_ARGS as readonly string[]).includes(k)));
-}
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
+
+const WRITE_ANN = { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false } as const;             // text an agent will act on
+
+// Frozen definitions (see src/voice.ts): module-level constants that read no Deps, so no flag, setting or era can change a byte of them.
+const SEND_TO_SESSION_DEF: ToolDefinition = {
+  name: "send_to_session", title: "Say something to an agent", isWrite: true,
+  description: "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once; follow-ups OK; then wait_for_reply for answers. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
+  inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional(),
+    reply_words: z.number().int().min(REPLY_WORDS_MIN).max(REPLY_WORDS_MAX).optional().describe(REPLY_WORDS_HINT),
+    wait: z.number().int().min(1).max(MAX_WAIT_S).optional().describe(SEND_WAIT_HINT),
+    voice: z.boolean().optional().describe(VOICE_HINT),
+    repeat: z.boolean().optional().describe("Send this exact message again even though it was just sent; without it, an identical send within a minute is not sent twice.") },
+  annotations: WRITE_ANN,
+};
+const RESPOND_TO_SESSION_DEF: ToolDefinition = {
+  name: "respond_to_session", title: "Answer an agent that is waiting for you", isWrite: true,
+  description: "Use when an agent is waiting on the person. A permission request takes allow or deny. A question takes select with text set to one option as listed (or its number); dismiss closes the question without choosing (like Esc): the agent gets no answer and accepts messages again. Free text only works in the terminal. Pass request_id from waiting_for_answer or session_state.",
+  inputShape: { session: z.string().min(1).max(128).optional(), action: z.string().min(1).max(MAX_OPTION_CHARS), text: z.string().max(MAX_WRITE_TEXT).optional(), request_id: z.string().max(128).optional() },
+  annotations: WRITE_ANN,
+};
+const STOP_TURN_DEF: ToolDefinition = {
+  name: "stop_turn", title: "Stop what an agent is doing now", isWrite: true,
+  description: "Use when the person says stop, cancel or halt what an agent is doing right now. Stops its current turn like pressing Escape; the session keeps running with its conversation and no message is sent. To stop it and say something new, use send_to_session with interrupt_now instead. Cannot kill, reset or delete a session.",
+  inputShape: { session: z.string().min(1).max(128).optional() },
+  annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: true },
+};
 
 export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   const { gc } = d;
@@ -236,7 +249,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "whats_new", title: "What happened recently",
-      description: d.catchUpOn === true ? "Raw event counts for a window. For what did I miss or how's it going, use catch_up." : "Use when the person asks what happened or what is new in a window like 30m, 2h or 1d. Summarises the recent changes in the city.",
+      description: "Use when the person asks what happened in a window like 30m, 2h or 1d. Counts the recent changes in the city by kind.",
       inputShape: { since: z.string().max(8).optional() }, annotations: RO,
       handler: guard(async (a) => {
         const since = toGoDuration(a.since ?? "30m");
@@ -259,9 +272,6 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   // The handlers re-check everything, so a stale listing cannot send anything.
   if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return withCliEquivalent(withSeenMarking(reads, d.noticeStore, d, who));
   const gate = d.writes;
-  const replyWords = d.replyWords !== false;
-  const sendWait = d.sendWait !== false, voiceLine = d.voiceLine !== false;
-  const WRITE_ANN = { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false } as const;             // text an agent will act on
   const DOMAIN_ANN: Record<DomainOp, ToolDef["annotations"]> = {
     mail_send: WRITE_ANN, mail_reply: WRITE_ANN, bead_sling: WRITE_ANN,
     bead_create: { readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: false },       // creates a record; routing it is a separate bead_sling
@@ -269,19 +279,12 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   };
   const writeTools: ToolDef[] = [
     {
-      name: "send_to_session", title: "Say something to an agent", isWrite: true,
-      description: "Use when the person says tell, ask or say something to an agent. Types the words into its terminal; say a name or leave it out for their own session. Returns at once; follow-ups OK; then wait_for_reply for answers. intent: default, follow_up (after its current step) or interrupt_now. waiting_for_answer means nothing was sent: read the person the question and options, answer with respond_to_session, then send again.",
-      inputShape: { session: z.string().min(1).max(128).optional(), text: z.string().min(1).max(MAX_WRITE_TEXT), intent: z.enum(INTENTS).optional(),
-        ...(replyWords ? { reply_words: z.number().int().min(REPLY_WORDS_MIN).max(REPLY_WORDS_MAX).optional().describe(REPLY_WORDS_HINT) } : {}),
-        ...(sendWait ? { wait: z.number().int().min(1).max(MAX_WAIT_S).optional().describe(SEND_WAIT_HINT) } : {}),
-        ...(voiceLine ? { voice: z.boolean().optional().describe(VOICE_HINT) } : {}),
-        repeat: z.boolean().optional().describe("Send this exact message again even though it was just sent; without it, an identical send within a minute is not sent twice.") },
-      annotations: WRITE_ANN,
+      ...SEND_TO_SESSION_DEF,
       handler: async (a) => {
-        const voice = voiceLine && a.voice === true;
-        const n = (replyWords ? a.reply_words : undefined) ?? (voice ? VOICE_REPLY_WORDS : undefined);
+        const voice = a.voice === true;
+        const n = a.reply_words ?? (voice ? VOICE_REPLY_WORDS : undefined);
         if (n !== undefined && !validReplyWords(n)) return { text: `reply_words must be a whole number from ${REPLY_WORDS_MIN} to ${REPLY_WORDS_MAX}, so nothing was sent.`, structured: { sent: false, reason: "bad_reply_words" } };
-        const wait = sendWait ? a.wait : undefined;
+        const wait = a.wait;
         if (wait !== undefined && !(Number.isInteger(wait) && wait >= 1 && wait <= MAX_WAIT_S)) return { text: `wait must be a whole number of seconds from 1 to ${MAX_WAIT_S}, so nothing was sent.`, structured: { sent: false, reason: "bad_wait" } };
         const said = voice ? withVoiceLine(String(a.text)) : String(a.text);
         const text = n === undefined ? said : withReplyWords(said, n);
@@ -300,17 +303,11 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       },
     },
     {
-      name: "respond_to_session", title: "Answer an agent that is waiting for you", isWrite: true,
-      description: "Use when an agent is waiting on the person. A permission request takes allow or deny. A question takes select with text set to one option as listed (or its number); dismiss closes the question without choosing (like Esc): the agent gets no answer and accepts messages again. Free text only works in the terminal. Pass request_id from waiting_for_answer or session_state.",
-      inputShape: { session: z.string().min(1).max(128).optional(), action: z.string().min(1).max(MAX_OPTION_CHARS), text: z.string().max(MAX_WRITE_TEXT).optional(), request_id: z.string().max(128).optional() },
-      annotations: WRITE_ANN,
+      ...RESPOND_TO_SESSION_DEF,
       handler: async (a) => gate.respond(who, a.session === undefined ? undefined : String(a.session), String(a.action), a.text === undefined ? undefined : String(a.text), a.request_id === undefined ? undefined : String(a.request_id)),
     },
     {
-      name: "stop_turn", title: "Stop what an agent is doing now", isWrite: true,
-      description: "Use when the person says stop, cancel or halt what an agent is doing right now. Stops its current turn like pressing Escape; the session keeps running with its conversation and no message is sent. To stop it and say something new, use send_to_session with interrupt_now instead. Cannot kill, reset or delete a session.",
-      inputShape: { session: z.string().min(1).max(128).optional() },
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: true },
+      ...STOP_TURN_DEF,
       handler: async (a) => gate.stop(who, a.session === undefined ? undefined : String(a.session)),
     },
     // gcw-lfhh4: listed like every other write tool. It starts what gc session new <template> accepts, minus the read policy and GC_MCP_SPAWN_DENY.
@@ -327,8 +324,8 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   ];
   writeTools.push(...buildRecapAgentTools(d, who));
   const domainMeta:Record<DomainOp,[string,string]>={
-    mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body.'+(d.mailNotify===false?'':' Set notify when the agent should act on it soon, and dedup for a repeating alert; their descriptions say exactly what each does.')],
-    mail_reply:['Reply to a mail message','Use when the owner asks you to reply to a particular mail message by id. Sends from human.'+(d.mailNotify===false?'':' Set notify when the agent should act on the reply soon; its description says exactly what it does.')],
+    mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body. Set notify when the agent should act on it soon, and dedup for a repeating alert; their descriptions say exactly what each does.'],
+    mail_reply:['Reply to a mail message','Use when the owner asks you to reply to a particular mail message by id. Sends from human. Set notify when the agent should act on the reply soon; its description says exactly what it does.'],
     mail_mark_read:['Mark a message as read','Use when the owner asks you to mark one mail message as read.'],
     bead_create:['Create a piece of work','Use when the owner asks you to create a new task in a named rig. Creates work; ask separately before routing it.'],
     bead_sling:['Route work to an agent','Use when the owner asks you to route an existing piece of work to a named worker or pool in a named rig. No forced reassignment.'],
@@ -336,12 +333,10 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   for(const kind of gate.domainActive?Object.keys(DOMAIN_SCHEMAS) as DomainOp[]:[]){
     const needsId=kind==='mail_reply'||kind==='mail_mark_read';
     writeTools.push({name:kind,title:domainMeta[kind][0],description:domainMeta[kind][1],isWrite:true,annotations:DOMAIN_ANN[kind],
-      inputShape:{...domainShape(kind,d),...(needsId?{id:z.string().min(1).max(128)}:{})},
+      inputShape:{...DOMAIN_SCHEMAS[kind].shape,...(needsId?{id:z.string().min(1).max(128)}:{})},
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
   }
-  const gated = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who) : [])];
-  // With step-up on, every write says to ask for the code first, so a locked client asks instead of failing its first write.
-  const writes = d.stepup ? gated.map((t) => (t.isWrite ? { ...t, description: t.description + LOCKED_WRITE_HINT } : t)) : gated;
+  const writes = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who) : [])];
   return withCliEquivalent(withSeenMarking([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])], d.noticeStore, d, who));
 }

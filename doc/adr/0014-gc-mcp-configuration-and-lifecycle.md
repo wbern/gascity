@@ -120,7 +120,7 @@ default on), **S** secret or secret reference.
 | `GC_MCP_PROVENANCE` | W | off; `1` prefixes MCP-originated text |
 | `GC_MCP_SPAWN_DENY` | W | empty; template patterns `spawn_session` never starts |
 | `GC_MCP_MAIL_AGENT` | W | `human`; mail sender identity |
-| `GC_MCP_MAIL_NOTIFY` | T | on |
+| `GC_MCP_MAIL_NOTIFY` | T (retired) | always on; `=0` refuses to start |
 | `GC_MCP_READ_DENY_SESSIONS` | R | unset: same as write deny; empty string opens reads |
 | `GC_MCP_PEEK_ALLOW` | R | unset; CSV |
 | `GC_MCP_STEPUP_TOTP` | U | off; `1` needs writes enabled and a secret file |
@@ -131,15 +131,22 @@ default on), **S** secret or secret reference.
 | `GC_MCP_SHELL` | U | off; `1` adds `run_command`, needs step-up |
 | `GC_MCP_SHELL_CWD` | U | home directory; absolute existing directory |
 | `GC_MCP_DEFAULT_SESSION` | B | unset; plain session name (a string, not a 0/1 toggle) |
-| `GC_MCP_CHAT_READS` | T | on |
-| `GC_MCP_WAIT_DEFAULT_10S` | T | on (`0` = 15 s) |
-| `GC_MCP_REPLY_WORDS` | T | on |
-| `GC_MCP_ANYTHING_BACK` | T | on |
+| `GC_MCP_CHAT_READS` | T (retired) | always on; `=0` refuses to start |
+| `GC_MCP_WAIT_DEFAULT_10S` | T (retired) | always on (10 s); `=0` refuses to start |
+| `GC_MCP_REPLY_WORDS` | T (retired) | always on; `=0` refuses to start |
+| `GC_MCP_ANYTHING_BACK` | T (retired) | always on; `=0` refuses to start |
 | `GC_MCP_VOICE_REPLY_BUDGET` | T | on |
-| `GC_MCP_SEND_WAIT` | T | on |
-| `GC_MCP_VOICE_LINE` | T | on |
+| `GC_MCP_SEND_WAIT` | T (retired) | always on; `=0` refuses to start |
+| `GC_MCP_VOICE_LINE` | T (retired) | always on; `=0` refuses to start |
 | `GC_MCP_CATALOG` | T | on |
 | `GC_MCP_GUIDE_PROFILE` | B | unset; string, must match a verified profile, city and host (not a 0/1 toggle) |
+
+**Retired switches (gcw-1tnxu).** The seven rows marked "retired" no longer switch anything: a tool definition must not depend on a setting, because a client's
+"Always allow" is reported to be keyed on it (`examples/gc-mcp/docs/runbook.md`, "Client permissions"). Their features are always on. This **deviates** from the
+safety asymmetry above ("non-security settings warn"): a retired switch set to `0` refuses to start instead of warning, because two of them widen what the model can do
+or see when forced on (`GC_MCP_ANYTHING_BACK`: answers over every open send in the caller's scope; `GC_MCP_MAIL_NOTIFY`: the `notify` argument), and an operator who asked
+for off must not silently get on. Set to `1` they log `is retired and always on; remove it` and start. A start reports every retired name found in one pass and exits once,
+so `Restart=on-failure` does not loop through them one by one. The refusal is permanent, or lasts until the config-file move: if it were deleted, `=0` would be silently ignored.
 
 Only the three **S** rows are secret material or references to it. Everything
 else is policy and can be shown to the operator and to gc.

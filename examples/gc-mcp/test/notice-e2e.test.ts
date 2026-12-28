@@ -92,14 +92,6 @@ describe("INSTRUCTIONS and the follow instruction", () => {
     expect(text.replace(SEND_SILENCE_LINE, "Confirm only that it was sent, never that no reply has come yet.").replace(`\n${ATTENTION_LINE}`, "").replace(`\n${NO_CATCH_UP_LINE}`, "")).toBe(INSTRUCTIONS);
   });
 
-  it("the anything-back switch off means notices off, and the instructions stay as they were", async () => {
-    const f = files();
-    s = await boot({ ...f, deps: { gc: fakeCity(), attentionNotices: true, anythingBack: false } });
-    const tok = (await s.login(CLAUDE, CB, "gc:read")).token.access_token;
-    const r = await s.rpc(tok, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "raw", version: "1" } });
-    expect(r.result.instructions).toBe(instructionsFor());
-  });
-
   it("the mid-wait sub-flag without the main flag has no effect: FOLLOW_INSTRUCTION is unchanged", () => {
     expect(followInstruction(false)).toBe(FOLLOW_INSTRUCTION);
     expect(FOLLOW_INSTRUCTION).not.toContain("Exception");

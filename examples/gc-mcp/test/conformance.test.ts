@@ -33,6 +33,14 @@ describe("conformance harness against the real app", () => {
     expect(s.sup.posts()).toEqual([]);   // the refused write never reached the supervisor
   });
 
+  it("passes every protocol check, both eras identical, with the voice hold set: the case the default-deps run could not see", async () => {
+    s = await boot({ writes: { enabled: true }, deps: { voiceHoldS: 90 } });
+    const { token } = await s.login(CLAUDE, CB, "gc:read");
+    const steps = await protocolChecks(s.res, token.access_token);
+    expect(steps.map((x) => x.step)).toEqual(PROTOCOL_STEPS);
+    expect(steps.filter((x) => !x.ok)).toEqual([]);
+  });
+
   it("flags a token that can write: the write-refusal checks need a read-only token", async () => {
     s = await boot({ writes: { enabled: true } });
     const { token } = await s.login(CLAUDE, CB, "gc:read gc:write");

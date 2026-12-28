@@ -23,7 +23,7 @@ import type { Clock } from "./tools.js";
 export { SendMarkers } from "./reply-state.js";
 export { WRITE_SCOPE };
 export const MAX_WRITE_TEXT = 4000;
-// send_to_session reply_words (GC_MCP_REPLY_WORDS, on by default): a REQUEST to the agent, one appended line. Nothing is ever cut server-side.
+// send_to_session reply_words (always on): a REQUEST to the agent, one appended line. Nothing is ever cut server-side.
 export const REPLY_WORDS_MIN = 5;
 export const REPLY_WORDS_MAX = 500;
 // On the argument, not the tool: send_to_session's description is already at the 420-character limit for tool descriptions.
@@ -31,7 +31,7 @@ export const REPLY_WORDS_HINT = `Adds one line asking the agent to answer in at 
 export const validReplyWords = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= REPLY_WORDS_MIN && (n as number) <= REPLY_WORDS_MAX;
 /** The message with exactly one plain line appended asking for an answer of at most `n` words. */
 export const withReplyWords = (text: string, n: number) => `${text}\nPlease answer in at most ${n} words.`;
-// send_to_session voice (GC_MCP_VOICE_LINE, on by default, gcw-ijh0a): one standard line, so the client never improvises it, and a default reply_words.
+// send_to_session voice (always on, gcw-ijh0a): one standard line, so the client never improvises it, and a default reply_words.
 export const VOICE_REPLY_WORDS = 60;
 export const VOICE_LINE = "This is a spoken conversation: answer in a few short sentences, with no lists, file paths, code or markdown.";
 export const withVoiceLine = (text: string) => `${text}\n${VOICE_LINE}`;

@@ -543,11 +543,12 @@ describe("tool descriptions steer a chat client away from the lossy path", () =>
     expect(b.description).toMatch(/expand/i);
     expect(b.description).toMatch(/format.*voice/i);
   });
-  it("with step-up on, write tools tell the agent to ask for the unlock code first", () => {
+  it("with step-up on, write tools carry no lock hint: the instructions say it, conditionally", () => {
     const c = city(FIXTURE);
     c.deps.stepup = new StepUp({ secret: Buffer.from("12345678901234567890"), now: () => c.clock.t, audit: () => {} });
     c.deps.writes = new WriteGate(new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc3", fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch }), { enabled: true }, () => undefined);
     const tools = buildTools(c.deps, { client: "c", principal: "p", fam: "f", scopes: ["gc:read", WRITE_SCOPE] });
-    for (const t of tools.filter((t) => t.isWrite)) expect(t.description, t.name).toMatch(/locked.*ask for the unlock code first/i);
+    expect(tools.filter((t) => t.isWrite).length).toBeGreaterThan(0);
+    for (const t of tools) expect(t.description, t.name).not.toMatch(/ask for the unlock code first/i);
   });
 });

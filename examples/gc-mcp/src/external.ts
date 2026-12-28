@@ -10,7 +10,7 @@ import { clientTag, type AuditEvent } from "./audit.js";
 import { redactText } from "./redact.js";
 import { LOCKED_TEXT, type StepUp } from "./stepup.js";
 import { clip, plural, type ToolResult } from "./text.js";
-import type { ToolDef } from "./tools.js";
+import type { ToolDef, ToolDefinition } from "./tools.js";
 import { MAX_WRITE_TEXT, WRITE_SCOPE, type WriteCtx } from "./writes.js";
 
 /** A tmux server name as given to `tmux -L`. */
@@ -188,20 +188,30 @@ export class ExternalGate {
   }
 }
 
+const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
+// These two are GATED READS: read-only toward tmux (nothing outside this server changes, so readOnlyHint is honest), but isWrite, because they sit behind the write
+// scope, the kill switch and an active unlock. Each successful call keeps the write unlock alive (it resets the step-up idle timer) and is audited as a write.
+// Frozen (see src/voice.ts): module-level constants that read no Deps.
+export const LIST_EXTERNAL_DEF: ToolDefinition = {
+  name: "list_external_sessions", title: "List the owner's own terminal agents", isWrite: true,
+  description: "Use when the person asks about their own agents running outside Gas City (external sessions). Lists the shared ones by name. Needs an unlock.",
+  inputShape: {}, annotations: RO,
+};
+export const PEEK_EXTERNAL_DEF: ToolDefinition = {
+  name: "peek_external_session", title: "See an external agent's terminal",
+  description: `Use when the person asks what one of their external agents is doing or said. Returns the last lines of its terminal (default ${PEEK_DEFAULT_LINES}, at most ${PEEK_MAX_LINES}; the last ${PEEK_MAX_CHARS} characters, secrets redacted). name is from list_external_sessions. Needs an unlock.`,
+  isWrite: true,
+  inputShape: { name: z.string().min(1).max(48), lines: z.number().int().min(1).max(PEEK_MAX_LINES).optional() }, annotations: RO,
+};
+
 export function buildExternalTools(gate: ExternalGate, who: WriteCtx): ToolDef[] {
-  const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
   return [
     {
-      name: "list_external_sessions", title: "List the owner's own terminal agents", isWrite: true,
-      description: "Use when the person asks about their own agents running outside Gas City (external sessions). Lists the shared ones by name. Needs an unlock.",
-      inputShape: {}, annotations: RO,
+      ...LIST_EXTERNAL_DEF,
       handler: async () => gate.list(who),
     },
     {
-      name: "peek_external_session", title: "See an external agent's terminal",
-      description: `Use when the person asks what one of their external agents is doing or said. Returns the last lines of its terminal (default ${PEEK_DEFAULT_LINES}, at most ${PEEK_MAX_LINES}; the last ${PEEK_MAX_CHARS} characters, secrets redacted). name is from list_external_sessions. Needs an unlock.`,
-      isWrite: true,
-      inputShape: { name: z.string().min(1).max(48), lines: z.number().int().min(1).max(PEEK_MAX_LINES).optional() }, annotations: RO,
+      ...PEEK_EXTERNAL_DEF,
       handler: async (a) => gate.peek(who, String(a.name), a.lines ?? PEEK_DEFAULT_LINES),
     },
     {

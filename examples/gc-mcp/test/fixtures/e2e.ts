@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createApp, listen, type AppOpts } from "../../src/app.js";
 import { GcClient } from "../../src/gc-client.js";
 import { hashPassphrase } from "../../src/oauth.js";
@@ -82,6 +83,16 @@ export async function boot(over: Omit<Partial<AppOpts>, "deps"> & { deps?: Parti
   const stop = () => { srv.close(); };   // stop serving, keep the directory (a restart test boots again on it)
   const close = () => { stop(); fs.rmSync(dir, { recursive: true, force: true }); };
   return { base, dir, sup, login, refresh, tools, call, rpc, audit, provider, res, stop, close };
+}
+
+/** The 2026-07-28 era's protocol version, as a client pins it. */
+export const MODERN = "2026-07-28";
+
+/** tools/list on the 2026-07-28 era, through the SDK client (so it is the parsed list a real modern client gets, not raw JSON). */
+export async function modernTools(b: { res: string }, token: string): Promise<any[]> {
+  const client = new Client({ name: "claude-like", version: "1" }, { versionNegotiation: { mode: { pin: MODERN } } });
+  await client.connect(new StreamableHTTPClientTransport(new URL(b.res), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  try { return (await client.listTools()).tools; } finally { await client.close(); }
 }
 
 /** Stable digest of a tools/list answer: every name, title, description, schema and annotation, in order. */

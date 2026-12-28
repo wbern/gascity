@@ -136,14 +136,14 @@ const TOOLS = ["list_external_sessions", "peek_external_session", "send_to_exter
 const extLines = () => s!.audit().filter((e) => e.kind === "write" && String(e.intent).startsWith("external_"));
 
 describe("external sessions end to end", () => {
-  it("are listed only to gc:write tokens, carry the unlock hint, and are absent when not configured", async () => {
+  it("are listed only to gc:write tokens, say they need an unlock, and are absent when not configured", async () => {
     const { s } = await start();
     const read = (await s.login(CLAUDE, CB, "gc:read")).token.access_token;
     expect((await s.tools(read)).map((t: any) => t.name)).not.toEqual(expect.arrayContaining([TOOLS[0]]));
     const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
     const tools = (await s.tools(tok)).filter((t: any) => TOOLS.includes(t.name));
     expect(tools.map((t: any) => t.name)).toEqual(TOOLS);
-    for (const t of tools) expect(t.description).toMatch(/Ask for the unlock code first/);
+    for (const t of tools) expect(t.description).toMatch(/Needs an unlock\./);
     expect(tools[2].annotations).toMatchObject({ destructiveHint: true, openWorldHint: true });
     const plain = await boot({ writes: { enabled: true }, stepup: { secret: SECRET } });
     const ptok = (await plain.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;

@@ -589,8 +589,8 @@ describe("catalog read policy, tightened", () => {
     expect(same.structured).toMatchObject({ found: true, offset: next.offset });
   });
 
-  it("read_skill: chat pages work with GC_MCP_CHAT_READS=0", async () => {
-    const { tool } = fixture(undefined, { chatReads: false });
+  it("read_skill: chat pages are always available", async () => {
+    const { tool } = fixture();
     expect(Object.keys(tool("read_skill").inputShape)).toEqual(expect.arrayContaining(["mode", "max_chars"]));
     const r = await tool("read_skill").handler({ name: "deploy-notes", mode: "chat" });
     expect(r.structured).toMatchObject({ mode: "chat", max_chars: 3000, transformation: "secret_redaction_only", done: true });

@@ -12,11 +12,11 @@ import type { OpenHandle } from "./reply-state.js";
 import { labelOf, type SessionRef } from "./sessions.js";
 import { clean, clip, guard, speakName, type ToolResult } from "./text.js";
 import type { Deps, ToolDef } from "./tools.js";
-import { assistantTurnsOf, deriveState, LEGACY_WAIT_DEFAULT_S, MAX_WAIT_S, POLL_MS, realClock, replyId, SPOKEN_MAX, turnState, UNTRUSTED_MARK, WAIT_DEFAULT_S, type Turn, type TurnState } from "./voice.js";
+import { assistantTurnsOf, CURSOR_MAX_CHARS, deriveState, MAX_WAIT_S, POLL_MS, realClock, replyId, SPOKEN_MAX, turnState, UNTRUSTED_MARK, WAIT_DEFAULT_S, type Turn, type TurnState } from "./voice.js";
 import { ConversationUnavailable } from "./wait-transcript.js";
 import type { WriteCtx } from "./writes.js";
 
-export const CURSOR_MAX_CHARS = 2048;
+export { CURSOR_MAX_CHARS };
 // The dot matters: redaction (src/redact.ts) replaces long letter-and-digit runs that start at a word boundary, and "." in front of the
 // base64url body is not one. encodeCursor also proves every cursor it mints survives redaction unchanged.
 const CURSOR_PREFIX = "ab1.";
@@ -108,9 +108,6 @@ function phrase(e: Entry): string {
   }
 }
 
-const LATEST_DEFAULT = "Say a name, or leave it out for their own session.";
-const LATEST_ANY = "Say a name. Left out: news from all open sends (who answered, who is still working), else their own session.";
-const CURSOR_HINT = "Only without session and handle, which answers over ALL open sends (who answered, who is still working). Pass next_cursor from that answer to skip replies already reported; the same cursor again repeats the same answer.";
 const BAD_CURSOR: ToolResult = { text: "That cursor is not valid, so nothing was read. Ask again without a cursor.", structured: { found: false, reason: "bad_cursor" } };
 
 /** One look at one agent: its small session record, then (only if that says something may be new) its transcript. Used by anything-back and by the notice
@@ -168,12 +165,9 @@ export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHa
     reply_id: id, at: last.timestamp, preview: clip(full, PREVIEW_CHARS), untrusted: true, read_more: { tool: "read_more", arguments: { session: h.session, offset: 0, reply_id: id } } }, fetched, wordCount(full));
 }
 
-/** latest_reply and wait_for_reply with the cursor argument and the cross-handle answer; switched off (anythingBack false) they are unchanged. */
+/** latest_reply and wait_for_reply with the cross-handle answer. Only their handlers change: their definitions, cursor argument included, are the frozen ones in src/voice.ts. */
 export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolDef[] {
-  if (d.anythingBack === false) return tools;
   const clock = d.clock ?? realClock;
-  const waitDefault = d.waitDefault10s === false ? LEGACY_WAIT_DEFAULT_S : WAIT_DEFAULT_S;
-  const cursorArg = z.string().min(1).max(CURSOR_MAX_CHARS).optional().describe(CURSOR_HINT);
   const client = who?.principal ?? who?.client ?? "";
   const scope = (d.scopeOf ?? ownerScope([]))(client);
 
@@ -209,7 +203,7 @@ export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): Too
     };
     if (kind === "latest") return answer(await round(), c, omitted, { fetches });
     const start = clock.now();
-    const wait = Math.min(MAX_WAIT_S, Math.max(1, Math.floor(Number(a.max_seconds ?? waitDefault)) || waitDefault)) * 1000;
+    const wait = Math.min(MAX_WAIT_S, Math.max(1, Math.floor(Number(a.max_seconds ?? WAIT_DEFAULT_S)) || WAIT_DEFAULT_S)) * 1000;
     const deadline = start + wait;
     const budget = (cap: number): number => {
       const remaining = deadline - clock.now();
@@ -234,10 +228,8 @@ export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): Too
 
   const wrap = (t: ToolDef, kind: "latest" | "wait"): ToolDef => {
     const run = aggregate(kind);
-    const description = kind === "latest" ? t.description.replace(LATEST_DEFAULT, LATEST_ANY) : t.description;
-    if (kind === "latest" && description === t.description) throw new Error("latest_reply's description changed: update anything-back.ts");
     return {
-      ...t, description, inputShape: { session: t.inputShape.session, cursor: cursorArg, ...t.inputShape },   // right after session: the other switches append theirs
+      ...t,
       handler: async (args) => {
         const { cursor, ...a } = (args ?? {}) as Record<string, unknown>;
         // A named session, a handle or a since/after_reply_id boundary is today's targeted read; the cursor does not apply there.
