@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"slices"
@@ -100,6 +101,8 @@ var ownedRoutes = []ownedRoute{
 	{name: "DELETE", method: "DELETE", path: "/bead/%s", where: "path.id"},
 	{name: "POST /reopen", method: "POST", path: "/bead/%s/reopen", body: `{}`, where: "path.id", closed: true},
 	{name: "POST /assign", method: "POST", path: "/bead/%s/assign", body: `{"assignee":"someone"}`, where: "path.id"},
+	{name: "POST /claim", method: "POST", path: "/bead/%s/claim", body: `{"actor":"worker"}`, where: "path.id"},
+	{name: "POST /claim on a closed row", method: "POST", path: "/bead/%s/claim", body: `{"actor":"worker"}`, where: "path.id", closed: true},
 	{name: "POST /sling its bead", method: "POST", path: "/sling", body: `{"target":"myrig/worker","bead":"%s"}`, where: "body.bead"},
 	{name: "POST /sling a formula onto it", method: "POST", path: "/sling", body: `{"target":"myrig/worker","formula":"f","attached_bead_id":"%s"}`, where: "body.attached_bead_id"},
 	{name: "POST /convoys tracking it", method: "POST", path: "/convoys", body: `{"title":"c","rig":"myrig","items":["%s"]}`, where: "body.items[0]"},
@@ -434,6 +437,80 @@ func TestGenericAPIClosesAnOrderRunRoot(t *testing.T) {
 		rec := beadRequest(t, h, c.method, cityURL(state, "/bead/")+b.ID+c.path, c.body)
 		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "workflow's teardown") {
 			t.Fatalf("%s on a run root: %d %s, want 422 pointing at bd or the workflow's teardown", c.name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// TestGenericAPIClaimsAnOrderRunRoot: POST /claim takes the one owned row a
+// worker holds as its work item, an order's run root, whatever its shape, and
+// has no status condition of its own: the store decides the race. A second
+// actor loses with 200 claimed=false, the same actor claiming again changes
+// nothing, and a closed root answers claimed=false. The roots' tracking bead
+// and a plain task carrying the run label take no claim (the owned-row table
+// in TestGenericAPINeverWritesAControllerOwnedRow pins every other kind).
+func TestGenericAPIClaimsAnOrderRunRoot(t *testing.T) {
+	claim := func(t *testing.T, h http.Handler, state *fakeState, id, actor string) (int, bool, string) {
+		t.Helper()
+		rec := beadRequest(t, h, "POST", cityURL(state, "/bead/")+id+"/claim", `{"actor":"`+actor+`"}`)
+		var out struct {
+			Claimed bool       `json:"claimed"`
+			Bead    beads.Bead `json:"bead"`
+		}
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatalf("decoding %s: %v", rec.Body.String(), err)
+			}
+		}
+		return rec.Code, out.Claimed, rec.Body.String()
+	}
+	for _, root := range []struct {
+		typ  string
+		meta map[string]string
+	}{{"molecule", nil}, {"wisp", nil}, {"task", map[string]string{"gc.kind": "wisp"}}, {"task", map[string]string{"gc.kind": "workflow"}}} {
+		state := newFakeState(t)
+		store := state.stores["myrig"]
+		h := newTestCityHandler(t, state)
+		b := ownedRow(t, store, root.typ, []string{"order-run:digest"}, root.meta)
+
+		if code, won, body := claim(t, h, state, b.ID, "worker"); code != http.StatusOK || !won {
+			t.Fatalf("claim of a %s run root: %d claimed=%t %s, want 200 claimed", root.typ, code, won, body)
+		}
+		got, _ := store.Get(b.ID)
+		if got.Status != "in_progress" || got.Assignee != "worker" {
+			t.Fatalf("%s run root after the claim = %s/%s, want in_progress/worker", root.typ, got.Status, got.Assignee)
+		}
+		if code, won, body := claim(t, h, state, b.ID, "worker"); code != http.StatusOK || !won {
+			t.Fatalf("second claim by the holder: %d claimed=%t %s, want an idempotent 200 claimed", code, won, body)
+		}
+		if again, _ := store.Get(b.ID); again.Revision != got.Revision {
+			t.Fatalf("revision %d -> %d, want an idempotent self-claim to write nothing", got.Revision, again.Revision)
+		}
+		if code, won, body := claim(t, h, state, b.ID, "other"); code != http.StatusOK || won {
+			t.Fatalf("claim by a second actor: %d claimed=%t %s, want 200 claimed=false", code, won, body)
+		}
+		if held, _ := store.Get(b.ID); held.Assignee != "worker" {
+			t.Fatalf("assignee %q after a lost race, want worker", held.Assignee)
+		}
+	}
+
+	state := newFakeState(t)
+	store := state.stores["myrig"]
+	h := newTestCityHandler(t, state)
+	closed := ownedRow(t, store, "molecule", []string{"order-run:digest"}, nil)
+	if err := store.Close(closed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, won, body := claim(t, h, state, closed.ID, "worker"); code != http.StatusOK || won {
+		t.Fatalf("claim of a closed run root: %d claimed=%t %s, want 200 claimed=false", code, won, body)
+	}
+	for _, other := range []struct {
+		name   string
+		typ    string
+		labels []string
+	}{{"tracking bead", "task", []string{"order-run:digest", "order-tracking"}}, {"plain task", "task", []string{"order-run:digest"}}, {"root that is also a queued nudge", "molecule", []string{"order-run:digest", "gc:nudge"}}, {"root carrying the session label", "molecule", []string{"order-run:digest", "gc:session"}}} {
+		b := ownedRow(t, store, other.typ, other.labels, nil)
+		if code, _, body := claim(t, h, state, b.ID, "worker"); code != http.StatusUnprocessableEntity {
+			t.Fatalf("claim of a %s: %d %s, want 422", other.name, code, body)
 		}
 	}
 }

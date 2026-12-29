@@ -24,6 +24,7 @@ go_test(
         "list_has_metadata_test.go",
         "pr_gate_test.go",
         "ready_output_form_test.go",
+        "release_passthrough_test.go",
         "shape_test.go",
         "split_global_flags_test.go",
         "testenv_import_test.go",

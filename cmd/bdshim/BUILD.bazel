@@ -33,6 +33,7 @@ go_binary(
 go_test(
     name = "bdshim_test",
     srcs = [
+        "claim_refusal_test.go",
         "exec_test.go",
         "lean_test.go",
         "main_test.go",
@@ -44,6 +45,7 @@ go_test(
     ],
     embed = [":bdshim_lib"],
     deps = [
+        "//internal/beadclient",
         "//internal/beadmeta",
         "//internal/testenv",
         "//internal/testutil",

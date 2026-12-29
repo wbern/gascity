@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,8 +26,8 @@ import (
 // The worker, through the bd shim's door (bddispatch.DispatchViaAPI over the
 // controller's API), claims it, stamps its identity, reports and records its
 // outcome, then closes it. Afterwards the order's single-flight gate is open
-// and the next due tick dispatches. The same write on an exec order's
-// tracking bead stays refused.
+// and the next due tick dispatches. The claim and the same write on an exec
+// order's tracking bead are refused.
 func TestFormulaOrderRunWorkerClaimsRecordsAndCloses(t *testing.T) {
 	const (
 		cityName = "formula-run-city"
@@ -144,11 +147,33 @@ description = "Do it."
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := client.ClaimBead(tracking.ID, worker); err != nil {
+	// The claim itself is refused: a tracking bead is the order's record, not
+	// work a worker holds, and nothing is written. Seeding the claimed state
+	// through the store keeps the metadata-write refusal below running against
+	// a tracking bead that looks claimed.
+	_, claimedTracking, err := client.ClaimBead(tracking.ID, worker)
+	if err == nil || claimedTracking || !strings.Contains(err.Error(), "order run record") {
+		t.Fatalf("claim of a tracking bead = claimed %t, err %v; want the order-run-record refusal", claimedTracking, err)
+	}
+	if got, _ := store.Get(tracking.ID); got.Status != "open" || got.Assignee != "" {
+		t.Fatalf("tracking bead after the refused claim = %s/%q, want open and unassigned", got.Status, got.Assignee)
+	}
+	// BdStore.Claim reads the shim's stderr: the refusal is an error, not a
+	// lost race (claimed=false, nil), or the hook would treat it as another
+	// worker holding the bead and move on without a trace.
+	shimStderr := fmt.Sprintf("bdshim: claiming %q via API: %v\n", tracking.ID, err)
+	bdStore := beads.NewBdStore(t.TempDir(), func(string, string, ...string) ([]byte, error) {
+		return []byte(shimStderr), errors.New("exit status 1")
+	})
+	if _, won, claimErr := bdStore.Claim(tracking.ID); claimErr == nil || won {
+		t.Fatalf("BdStore.Claim on the shim's refusal = won %t, err %v; want an error, not a lost race", won, claimErr)
+	}
+	inProgress := "in_progress"
+	if err := store.Update(tracking.ID, beads.UpdateOpts{Status: &inProgress, Assignee: &[]string{worker}[0]}); err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := bdUpdate(tracking.ID, "gc.outcome=pass"); code != 1 {
-		t.Fatalf("bd update on a tracking bead exited %d, want 1 (refused)", code)
+	if code, stderr := bdUpdate(tracking.ID, "gc.outcome=pass"); code != 1 || !strings.Contains(stderr, "order run record") {
+		t.Fatalf("bd update on a tracking bead exited %d (%q), want 1 naming the order run record", code, stderr)
 	}
 
 	has, err := m.hasOpenWorkStrict(store, "vapor-check")

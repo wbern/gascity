@@ -43,10 +43,13 @@ Violating any fails the build; full rationale is in the architecture docs.
 - **Run records stay the order's.** The generic bead API never changes
   an order run record's run evidence: its type, labels, status, assignee,
   parent, or any metadata key order code reads from a run record (the
-  classifier keys and the captured `convergence.gate_*` output). Two
-  exceptions apply, both on the run root only: the generic close, and
-  metadata-only, class-neutral writes while the root is claimed and in
-  progress (`runRootStepWrite`). The exceptions exist because on a
+  classifier keys and the captured `convergence.gate_*` output). Three
+  exceptions apply, all on the run root only: the generic close, the
+  generic claim (`POST /claim`, which sets status to in_progress and the
+  assignee, with no status condition of its own: the store decides the
+  race), and metadata-only, class-neutral writes while the root is
+  claimed and in progress (`runRootStepWrite`). Every other owned row
+  refuses a claim, closed or not (`refuseOwnedClaim`). The exceptions exist because on a
   root-only formula run the root is the claimed work item itself. This is
   a fork patch to `refuseGenericWrite`: upstream has no bd shim routing
   `bd update` to the generic PATCH, so it has no repro. Enforced by
