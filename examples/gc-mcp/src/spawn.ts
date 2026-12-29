@@ -15,6 +15,8 @@ export const SPAWN_STATUS_TIMEOUT_MS = 2_000;  // GET /status is informational (
  */
 export const SPAWN_KEY_TTL_MS = 25 * 60_000;
 export const SPAWN_POLL_MS = 1_000;
+export const SEND_CHECK_POLLS = 4;             // how many times a send's outcome is read before it is reported as accepted only
+export const SEND_CHECK_POLL_MS = 400;
 export const SPAWN_TRACK_MS = 3_600_000;      // how long a spawn's request stays re-checkable with spawn_session{request_id}
 export const MAX_TITLE = 200;
 export const MAX_TEMPLATE = 128;
@@ -73,4 +75,11 @@ export function readOutcome(raw: unknown, requestId: string): SpawnOutcome {
     return { state: "failed", code: p.error_code, message: p.error_message, ...(p.session_id ? { session: p.session_id } : {}) };
   }
   return { state: "unknown", why: "unreadable" };
+}
+
+/** A send's terminal request.failed, read from GET /request/{requestId}; anything else (pending, succeeded, unreadable) is not a failure. */
+export function readSendFailure(raw: unknown, requestId: string): { code: string; message: string } | undefined {
+  const no = failed.safeParse(raw);
+  if (!no.success || no.data.event.payload.request_id !== requestId) return undefined;
+  return { code: no.data.event.payload.error_code, message: no.data.event.payload.error_message };
 }
