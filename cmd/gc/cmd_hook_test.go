@@ -3171,7 +3171,7 @@ max = 5
 		t.Fatalf("stdout = %q, want GC_RIG_ROOT=%q", out, rigDir)
 	}
 	// Tiered query: first tier checks in_progress assigned to session name.
-	if !strings.Contains(out, "args=list --status in_progress --assignee=host-session --json --limit=1") {
+	if !strings.Contains(out, hostSessionInProgressProbeArgs()) {
 		t.Fatalf("stdout = %q, want pool work_query args", out)
 	}
 }
@@ -3554,7 +3554,7 @@ max = 5
 		t.Fatalf("stdout = %q, want command to run from rig root %q", out, rigDir)
 	}
 	// Tiered query: first tier checks in_progress assigned to session name.
-	if !strings.Contains(out, "args=list --status in_progress --assignee=host-session --json --limit=1") {
+	if !strings.Contains(out, hostSessionInProgressProbeArgs()) {
 		t.Fatalf("stdout = %q, want pool template work_query args", out)
 	}
 }
@@ -3622,7 +3622,7 @@ name = "worker"
 		t.Fatalf("stdout = %q, want GC_SESSION_NAME=host-session", out)
 	}
 	// Tiered query: first tier checks in_progress assigned to session name.
-	if !strings.Contains(out, `args=list --status in_progress --assignee=host-session --json --limit=1`) {
+	if !strings.Contains(out, hostSessionInProgressProbeArgs()) {
 		t.Fatalf("stdout = %q, want metadata-routed work query", out)
 	}
 }
@@ -3683,7 +3683,7 @@ dir = "myrig"
 		t.Fatalf("stdout = %q, want GC_SESSION_NAME=%s", out, wantSession)
 	}
 	// Tiered query: first tier checks in_progress assigned to session name.
-	if !strings.Contains(out, `args=list --status in_progress --assignee=host-session --json --limit=1`) {
+	if !strings.Contains(out, hostSessionInProgressProbeArgs()) {
 		t.Fatalf("stdout = %q, want metadata-routed work query", out)
 	}
 }
@@ -4103,4 +4103,18 @@ func TestDoHookTriggerClaimRecoversOwnHeldAssignment(t *testing.T) {
 			})
 		}
 	}
+}
+
+// hostSessionInProgressProbeArgs is the argv the fake bd sees for the default
+// work query's first tier (config.assignedInProgressRead, single-store form)
+// when GC_TMUX_SESSION is host-session: the in_progress read for that
+// identity, compact (--brief) and with every dispatch hold excluded before the
+// one-row bound, so a held assignment cannot consume the limit and hide
+// servable work (#269).
+func hostSessionInProgressProbeArgs() string {
+	args := "args=list --status in_progress --assignee=host-session --json --brief"
+	for _, label := range beadmeta.DispatchHoldLabels {
+		args += " --exclude-label=" + label
+	}
+	return args + " --limit=1"
 }

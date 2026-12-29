@@ -10,7 +10,8 @@
       "const": "1"
     },
     "ok": {
-      "type": "boolean"
+      "const": true,
+      "description": "Success discriminator. A refused or error outcome exits non-zero and prints this report with ok false; that document is failure-path output."
     },
     "complete": {
       "type": "boolean"
