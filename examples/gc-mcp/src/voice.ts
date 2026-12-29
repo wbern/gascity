@@ -13,6 +13,9 @@ import { readVerdict } from "./access.js";
 import { spokenOptions } from "./pending.js";
 import { readFreshness, withFreshness } from "./freshness.js";
 import { deliveredButNotLogged, errorSettledAt, errorText, isTerminalState, notLoggedText, notRunningText, notRunningVerdict, processDown, trailingError, type ErrorObservation, type FailureReason, type FailureTurn } from "./agent-failure.js";
+import { SEND_POLL_MS, followRequest } from "./request-follow.js";
+import { failureSay, provesNothingLanded } from "./send-outcome.js";
+import { redactText } from "./redact.js";
 import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
 
 export { SPOKEN_MAX, target, type Found } from "./target.js";
@@ -329,7 +332,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
     });
     // The wait's own deadline is silent like an empty window (gcw-nlcd0); a read that timed out is a problem and is said as one.
     const timedOut = (): ToolResult => ({
-      text: clock.now() >= deadline ? "" : `Gas City did not answer the read in time, so the reply could not be checked.${a.handle ? " The message itself was sent; do not send it again." : ""}`,
+      text: clock.now() >= deadline ? "" : `Gas City did not answer the read in time, so the reply could not be checked.${a.handle ? (d.markers?.requestOf(client, a.handle)?.state === "unresolved" ? " Gas City has not confirmed delivery of the message; do not send it again." : " The message itself was sent; do not send it again.") : ""}`,
       structured: { found: false, complete: false, completion: "not_proven", reply_available: false,
         reason: clock.now() >= deadline ? "wait_deadline" : "read_timeout", waited_ms: clock.now() - start, handle: a.handle,
         ...(a.handle ? { continue_wait: continuation({ handle: a.handle }, a.after_reply_id) } : {}) },
@@ -353,6 +356,18 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       return cancelled();
     }
     const stopped = trackingStatus(); if (stopped) return stopped;
+    // A send whose request Gas City had not settled is read once before waiting (gcw-egwly): a failed delivery is said now, not after a wait for a reply that cannot come.
+    const unsettled = tracked && a.handle ? d.markers?.requestOf(client, a.handle) : undefined;
+    if (unsettled?.state === "unresolved" && unsettled.requestId && unsettled.cursor && who && d.writes) {
+      const f = await followRequest(d.gc, unsettled.requestId, unsettled.cursor, { waitMs: 0, pollMs: SEND_POLL_MS, clock });
+      if (f.state === "succeeded") d.writes.settleSend(who, a.handle!, "delivered");
+      else if (f.state === "failed") {
+        const proven = provesNothingLanded(f.code, f.message), name = "that session";
+        d.writes.settleSend(who, a.handle!, proven ? "not_delivered" : "unknown");
+        return { text: clip(failureSay(f.code, f.message, name, "default", proven), SPOKEN_MAX),
+          structured: { found: false, reason: "not_delivered", delivery: proven ? "failed" : "unknown", sent: false, error_code: clip(redactText(f.code), 64), error_message: clip(redactText(f.message), 300), request_id: unsettled.requestId, complete: false, completion: "not_proven", reply_available: false, handle: a.handle, waited_ms: clock.now() - start } };
+      }
+    }
     const cancellation = tracked ? new AbortController() : undefined;
     const unwatch = tracked ? d.markers!.watchCancellation(client, a.handle!, () => cancellation!.abort()) : () => {};
     try {

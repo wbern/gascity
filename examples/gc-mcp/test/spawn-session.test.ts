@@ -14,6 +14,7 @@ import { clientTag } from "../src/audit.js";
 import { SPAWN_WAIT_MS } from "../src/spawn.js";
 import { WRITE_SCOPE, WriteGate, type WriteConfig } from "../src/writes.js";
 import * as F from "./fixtures/index.js";
+import { acceptedBody, submitOutcomeResponse } from "./fixtures/request-outcome.js";
 
 const T0 = 1_800_000_000_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -55,6 +56,7 @@ function fixture(o: Opts = {}) {
       const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
       const body = JSON.parse(String(init.body)), key = headers["idempotency-key"];
       posts.push({ path: p, body, key });
+      if (p.endsWith("/submit")) return json(acceptedBody(`sub-${posts.length}`), 202);
       if (o.postRefusal) return json({ title: "Not Found", status: o.postRefusal, detail: "agent-not-found: agent 'lab/helper' not found", code: "agent-not-found" }, o.postRefusal);
       if (o.postError && posts.length <= (o.postError.times ?? 1)) return json({ title: "Conflict", status: o.postError.status, detail: `${o.postError.code}: try later`, code: o.postError.code }, o.postError.status);
       let c = created.find((x) => x.key === key);
@@ -66,6 +68,7 @@ function fixture(o: Opts = {}) {
     if (p.endsWith("/agents")) return json(AGENTS);
     if (p.endsWith("/status")) return o.statusFails ? json({ status: 500, detail: "boom" }, 500) : json({ ...F.status, suspended: !!o.suspended });
     const req = /\/request\/([^/]+)$/.exec(p);
+    if (req && decodeURIComponent(req[1]).startsWith("sub-")) return submitOutcomeResponse(p)!;
     if (req) {
       const c = created.find((x) => x.requestId === decodeURIComponent(req[1]));
       if (!c || u.searchParams.get("after_seq") !== "41") return json({ status: 404, detail: "request-not-found" }, 404);
@@ -89,7 +92,7 @@ function fixture(o: Opts = {}) {
   }) as unknown as typeof fetch;
   const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl });
   const markers = o.markers ?? new SendMarkers({ now: () => clock.t });
-  const gate = new WriteGate(gc, { enabled: true, controlDir: tmp(), ...(o.journalFile ? { journalFile: o.journalFile } : {}), ...o.cfg }, (e) => audit.push(e), () => clock.t, markers);
+  const gate = new WriteGate(gc, { enabled: true, controlDir: tmp(), ...(o.journalFile ? { journalFile: o.journalFile } : {}), ...o.cfg }, (e) => audit.push(e), () => clock.t, markers, clock);
   const d: Deps = { gc, mailAgent: "human", now: () => new Date(clock.t), writes: gate, markers, clock, ...o.deps };
   const tools = (who = WHO) => buildTools(d, who);
   const spawn = (args: Record<string, unknown>, who = WHO) => tools(who).find((t) => t.name === "spawn_session")!.handler(args);

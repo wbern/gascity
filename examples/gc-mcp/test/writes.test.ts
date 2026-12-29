@@ -5,12 +5,15 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createApp, listen, type AppOpts } from "../src/app.js";
-import { GcClient, WRITE_OPS } from "../src/gc-client.js";
+import { GcClient, GcError, WRITE_OPS } from "../src/gc-client.js";
 import { hashPassphrase } from "../src/oauth.js";
 import { buildTools } from "../src/tools.js";
+import { waitForReply } from "../src/voice.js";
+import { outcomeOf } from "../src/tasks.js";
 import { DEFAULT_WRITE_DENY, MAX_WRITE_TEXT, WRITE_SCOPE, WriteGate, confirmWrite, globMatch, validatePatterns, type WriteConfig } from "../src/writes.js";
 import { AuditLog } from "../src/audit.js";
 import * as F from "./fixtures/index.js";
+import { acceptedBody, submitOutcomeResponse } from "./fixtures/request-outcome.js";
 
 // ---------------------------------------------------------------- a fake supervisor that records every call
 const SESSIONS = {
@@ -28,7 +31,7 @@ const SESSIONS = {
   ],
 };
 interface Call { method: string; path: string; headers: Record<string, string>; body?: any; redirect?: string }
-function supervisor(post: (path: string, body: any) => { status: number; json: unknown } = () => ({ status: 202, json: { request_id: "req-1", status: "accepted" } })) {
+function supervisor(post: (path: string, body: any) => { status: number; json: unknown } = () => ({ status: 202, json: acceptedBody("req-1") })) {
   const calls: Call[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
@@ -36,6 +39,7 @@ function supervisor(post: (path: string, body: any) => { status: number; json: u
     const call: Call = { method: String(init?.method), path: p, headers, body: init?.body ? JSON.parse(String(init.body)) : undefined, redirect: init?.redirect };
     calls.push(call);
     if (call.method === "POST") { const r = post(p, call.body); return new Response(JSON.stringify(r.json), { status: r.status }); }
+    { const out = submitOutcomeResponse(p); if (out) return out; }
     const body = p.endsWith("/sessions") ? SESSIONS : p.endsWith("/usage") ? F.usage : F.status;
     return new Response(JSON.stringify(body), { status: 200 });
   }) as unknown as typeof fetch;
@@ -175,53 +179,175 @@ describe("WriteGate: send_to_session", () => {
     expect(results.every(r => r.structured.sent === false)).toBe(true);
     expect(events.filter(e => e.result === "replayed")).toEqual([expect.objectContaining({ ok: false })]);
   });
-  it("reports a nonrunning session without guessing delivery or queue state", async () => {
-    const { g } = gate();
-    expect((await g.submit(W, "devops", "hi")).text).toContain("delivery is not confirmed");
+  it("reports a nonrunning session from Gas City's outcome: queued, or a delivery it does not confirm when the outcome says nothing", async () => {
+    const queued = gate({}, withOutcome(() => ({ status: 200, json: succeeded({ queued: true, will_start: true }) })));
+    const q = await queued.g.submit(W, "devops", "hi");
+    expect(q.text).toContain("Queued for");
+    expect(q.text).not.toContain("not confirmed");
+    expect(q.structured).toMatchObject({ sent: true, delivery: "queued" });
+    const silent = gate({}, withOutcome(() => ({ status: 200, json: { state: "succeeded", operation: "session.submit", request_id: "req-1" } })));
+    expect((await silent.g.submit(W, "devops", "hi")).text).toContain("delivery is not confirmed");
   });
 });
 
-describe("WriteGate: an accepted send whose request later fails", () => {
-  const accepted = { status: 202, json: { request_id: "req-1", event_cursor: "41", status: "accepted" } };
-  const failedEvent = { state: "failed", operation: "session.submit", request_id: "req-1", event: { type: "request.failed", payload: { request_id: "req-1", operation: "session.submit", error_code: "submit_failed", error_message: "interrupt outcome unknown: runtime unavailable" } } };
-  /** The default fake supervisor, plus GET /request/{id} answered by `outcome` (a status 404 by default). */
-  function withOutcome(outcome: (n: number) => { status: number; json: unknown }) {
-    const base = supervisor(() => accepted);
-    let reads = 0;
-    const fetchImpl = (async (url: string, init: RequestInit) => {
-      const u = new URL(url);
-      if (u.pathname.includes("/request/")) { base.calls.push({ method: "GET", path: u.pathname + u.search, headers: {} }); const r = outcome(++reads); return new Response(JSON.stringify(r.json), { status: r.status }); }
-      return base.fetchImpl(url, init);
-    }) as unknown as typeof fetch;
-    return { ...base, fetchImpl, reads: () => reads };
-  }
-  it("reports request.failed as not sent, with the error code, and lets the same message be sent again", async () => {
-    const sup = withOutcome(() => ({ status: 200, json: failedEvent }));
-    const { g, events } = gate({}, sup);
-    const r = await g.submit(W, "mayor", "hello there");
-    expect(r.structured).toMatchObject({ sent: false, reason: "send_failed", error_code: "submit_failed", request_id: "req-1" });
-    expect(r.text).toContain("Nothing was sent");
-    expect(sup.calls.some((c) => c.path.endsWith("/request/req-1?after_seq=41"))).toBe(true);
-    expect(events).toContainEqual(expect.objectContaining({ result: "send_failed", ok: false }));
-    await g.submit(W, "mayor", "hello there");
-    expect(sup.posts()).toHaveLength(2);
+const CURSOR_ACCEPTED = { status: 202, json: acceptedBody("req-1") };
+const succeeded = (payload: Record<string, unknown> = {}) => ({ state: "succeeded", operation: "session.submit", request_id: "req-1", event: { type: "request.result.session.submit", payload: { request_id: "req-1", session_id: "gc2-wisp-ccc", queued: false, intent: "default", ...payload } } });
+const failedWith = (code: string, message: string) => ({ state: "failed", operation: "session.submit", request_id: "req-1", event: { type: "request.failed", payload: { request_id: "req-1", operation: "session.submit", error_code: code, error_message: message } } });
+const pendingJson = { state: "pending", operation: "session.submit", request_id: "req-1" };
+const INTERRUPT_UNKNOWN = "interrupt: the interrupt was sent, or may have been, and its outcome is unknown: runtime unavailable: liveness observation failed";
+/** The default fake supervisor with GET /request/{id} answered by `outcome(n)`, n counting the reads. */
+function withOutcome(outcome: (n: number) => { status: number; json: unknown }, accepted: { status: number; json: unknown } = CURSOR_ACCEPTED) {
+  const base = supervisor(() => accepted);
+  let reads = 0;
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const u = new URL(url);
+    if (u.pathname.includes("/request/")) { base.calls.push({ method: "GET", path: u.pathname + u.search, headers: {} }); const r = outcome(++reads); return new Response(JSON.stringify(r.json), { status: r.status }); }
+    return base.fetchImpl(url, init);
+  }) as unknown as typeof fetch;
+  return { ...base, fetchImpl, reads: () => reads };
+}
+/** A fake clock: sleeping advances it, and every sleep is counted. */
+function fakeClock() { const c = { t: 1_000_000, sleeps: [] as number[], now: () => c.t, sleep: async (ms: number) => { c.sleeps.push(ms); c.t += ms; } }; return c; }
+function gateWith(sup: ReturnType<typeof withOutcome>, clock = fakeClock(), cfg: Partial<WriteConfig> = {}) {
+  const events: any[] = [];
+  const g = new WriteGate(new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl }), { enabled: true, controlDir: tmp(), ...cfg }, (e) => events.push(e), clock.now, undefined, clock);
+  return { g, events, clock, sup };
+}
+const OPEN = (g: WriteGate) => g.markers.openFor([W.client], 10);
+
+describe("WriteGate: send_to_session reports what Gas City reported (gcw-egwly)", () => {
+  it("a send delivered after one pending read says Sent, confirmed, with exactly one sleep", async () => {
+    const { g, clock, events } = gateWith(withOutcome((n) => ({ status: 200, json: n === 1 ? pendingJson : succeeded() })));
+    const r = await g.submit(W, "mayor", "hello");
+    expect(r.text).toBe("Sent to mayor.");
+    expect(r.structured).toMatchObject({ sent: true, delivery: "confirmed", status: "accepted", request_id: "req-1", completion: "not_proven" });
+    expect(clock.sleeps).toEqual([150]);
+    expect(events.at(-1)).toMatchObject({ result: "sent", ok: true, request_id: "req-1" });
   });
-  it("keeps the accepted answer when the outcome is succeeded, unreadable, 404 or the read fails", async () => {
-    for (const out of [{ status: 200, json: { state: "succeeded", operation: "session.submit", request_id: "req-1" } }, { status: 404, json: { detail: "request-not-found" } }, { status: 500, json: {} }]) {
-      const { g } = gate({}, withOutcome(() => out));
-      expect((await g.submit(W, "mayor", "hi")).structured).toMatchObject({ sent: true, status: "accepted" });
+  it("words success from the payload: each interrupt outcome, queued, and a session the controller will not start", async () => {
+    const say = async (intent: string, payload: Record<string, unknown>) => { const { g } = gateWith(withOutcome(() => ({ status: 200, json: succeeded({ intent, ...payload }) }))); return g.submit(W, "mayor", `m ${intent} ${JSON.stringify(payload)}`, intent as any); };
+    expect((await say("interrupt_now", { interrupt: { outcome: "settled" } })).text).toBe("Interrupted mayor and sent your message.");
+    expect((await say("interrupt_now", { interrupt: { outcome: "no_turn" } })).text).toContain("wasn't mid-turn, so your message was sent normally");
+    for (const outcome of ["stale", "unsettled", "unavailable"]) {
+      const t = (await say("interrupt_now", { interrupt: { outcome } })).text;
+      expect(t.toLowerCase()).toContain("your message was sent");
+      expect(t).not.toBe("Interrupted mayor and sent your message.");
+    }
+    expect((await say("interrupt_now", {})).text).toBe("Sent to mayor.");
+    expect(await say("default", { queued: true, will_start: true })).toMatchObject({ text: "Queued for mayor; it goes in when its current turn ends.", structured: { delivery: "queued", sent: true } });
+    const never = await say("default", { queued: true, will_start: false, will_not_start_reason: "the session is held; resume it first" });
+    expect(never.text).toContain("will not start it");
+    expect(never.text).toContain("held");
+  });
+  it("a failure that proves nothing landed says so, forgets the handle and the intent, and the same message goes again as a new send", async () => {
+    for (const [code, message] of [["resolve_failed", "session not found"], ["turn_interrupt_unsupported", "session runtime cannot interrupt the running turn"], ["submit_failed", "runtime unavailable: liveness observation failed"]]) {
+      let fail = true;
+      const sup = withOutcome(() => ({ status: 200, json: fail ? failedWith(code, message) : succeeded() }));
+      const { g, events } = gateWith(sup);
+      const r = await g.submit(W, "mayor", "hello there");
+      expect(r.structured).toMatchObject({ sent: false, reason: "send_failed", error_code: code, delivery: "failed", request_id: "req-1" });
+      expect(r.text).toMatch(/Nothing was sent|not sent/);
+      expect(events.at(-1)).toMatchObject({ result: "send_failed", ok: false, code, request_id: "req-1" });
+      expect(OPEN(g)).toHaveLength(0);
+      fail = false;
+      expect((await g.submit(W, "mayor", "hello there")).structured).toMatchObject({ sent: true, delivery: "confirmed" });
+      expect(sup.posts()).toHaveLength(2);
     }
   });
-  it("polls a pending outcome a bounded number of times and then reports the acceptance", async () => {
-    const sup = withOutcome(() => ({ status: 200, json: { state: "pending", operation: "session.submit", request_id: "req-1" } }));
-    const { g } = gate({}, sup);
-    expect((await g.submit(W, "mayor", "hi")).structured).toMatchObject({ sent: true, status: "accepted" });
-    expect(sup.reads()).toBe(4);
+  it("timeout, internal_error and an unknown interrupt outcome may have partly landed: never Nothing was sent, journal unknown, no automatic resend", async () => {
+    for (const [code, message] of [["timeout", "context deadline exceeded"], ["internal_error", "panic: boom"], ["submit_failed", INTERRUPT_UNKNOWN]]) {
+      const sup = withOutcome(() => ({ status: 200, json: failedWith(code, message) }));
+      const { g, events } = gateWith(sup, fakeClock(), { journalFile: path.join(tmp(), "journal.json") });
+      const r = await g.submit(W, "mayor", "hello there");
+      expect(r.text).toContain("part of it may have landed");
+      expect(r.text).not.toContain("Nothing was sent");
+      expect(r.structured).toMatchObject({ sent: false, reason: "send_failed", delivery: "unknown", error_code: code });
+      expect(events.at(-1)).toMatchObject({ result: "send_failed", ok: false, code });
+      const again = await g.submit(W, "mayor", "hello there");
+      expect(again.structured.replayed).toBe(true);
+      expect((await g.submit(W, "mayor", "hello there", "default", undefined, { repeat: true })).structured).toMatchObject({ reason: "outcome_unknown_repeat" });
+      expect(sup.posts()).toHaveLength(1);
+    }
   });
-  it("sees a failure that appears on a later read", async () => {
-    const sup = withOutcome((n) => n < 2 ? { status: 200, json: { state: "pending", operation: "session.submit", request_id: "req-1" } } : { status: 200, json: failedEvent });
-    const { g } = gate({}, sup);
-    expect((await g.submit(W, "mayor", "hi")).structured).toMatchObject({ sent: false, reason: "send_failed" });
+  it("still pending at the deadline: delivery pending, never Sent, at most 21 reads inside 3 s, and a replay never says Already sent", async () => {
+    const sup = withOutcome(() => ({ status: 200, json: pendingJson }));
+    const { g, clock, events } = gateWith(sup);
+    const start = clock.t;
+    const r = await g.submit(W, "mayor", "hello there");
+    expect(r.structured).toMatchObject({ sent: true, delivery: "pending", request_id: "req-1", completion: "not_proven" });
+    expect(r.text).toBe("Gas City accepted it for mayor and is still delivering it. Use wait_for_reply to hear back; it will tell you if delivery fails.");
+    expect(r.text).not.toContain("Sent");
+    expect(sup.reads()).toBe(21);
+    expect(clock.t - start).toBeLessThanOrEqual(3000);
+    expect(events.at(-1)).toMatchObject({ result: "send_pending", ok: true });
+    const again = await g.submit(W, "mayor", "hello there");
+    expect(again.text).not.toContain("Already sent");
+    expect(again.structured).toMatchObject({ delivery: "pending", replayed: true });
+    expect(sup.posts()).toHaveLength(1);
+  });
+  it("a 404, a read error, an unreadable answer, no cursor or outcome_unknown is unconfirmed, never Sent", async () => {
+    const cases: [string, ReturnType<typeof withOutcome>][] = [
+      ["404", withOutcome(() => ({ status: 404, json: { detail: "request-not-found" } }))],
+      ["500", withOutcome(() => ({ status: 500, json: {} }))],
+      ["outcome_unknown", withOutcome(() => ({ status: 200, json: { state: "outcome_unknown", operation: "session.submit", request_id: "req-1" } }))],
+      ["no cursor", withOutcome(() => ({ status: 200, json: succeeded() }), { status: 202, json: { request_id: "req-1", status: "accepted" } })],
+      ["no request id", withOutcome(() => ({ status: 200, json: succeeded() }), { status: 202, json: { status: "accepted" } })],
+    ];
+    for (const [name, sup] of cases) {
+      const { g, events } = gateWith(sup);
+      const r = await g.submit(W, "mayor", `hi ${name}`);
+      expect(r.text, name).toBe("Gas City accepted it for mayor; delivery isn't confirmed.");
+      expect(r.structured, name).toMatchObject({ sent: true, delivery: "unconfirmed" });
+      expect(events.at(-1), name).toMatchObject({ result: "send_unconfirmed" });
+      expect((await g.submit(W, "mayor", `hi ${name}`)).text, name).not.toContain("Already sent");
+    }
+    const unknown = gateWith(cases[2][1], fakeClock(), { journalFile: path.join(tmp(), "j.json") });
+    await unknown.g.submit(W, "mayor", "again");
+    expect((await unknown.g.submit(W, "mayor", "again", "default", undefined, { repeat: true })).structured).toMatchObject({ reason: "outcome_unknown_repeat" });
+  });
+  it("the step-up idle window is settled at the 202: a later failure does not refund it", async () => {
+    let sent = 0;
+    const { g } = gateWith(withOutcome(() => ({ status: 200, json: failedWith("timeout", "deadline") })), fakeClock(), { confirm: async () => ({ allow: true, onSent: () => { sent++; } }) });
+    await g.submit(W, "mayor", "hello there");
+    expect(sent).toBe(1);
+  });
+  it("wait_for_reply on a pending send learns its failure at once, ends the handle, and the same text can be sent again", async () => {
+    let phase: "pending" | "failed" | "delivered" = "pending";
+    const sup = withOutcome(() => ({ status: 200, json: phase === "pending" ? pendingJson : phase === "failed" ? failedWith("resolve_failed", "session not found") : succeeded() }));
+    const { g, clock } = gateWith(sup);
+    const sent = await g.submit(W, "mayor", "hello there");
+    const handle = sent.structured.handle as string;
+    expect(sent.structured.delivery).toBe("pending");
+    phase = "failed";
+    const deps = { gc: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl }), mailAgent: "mayor", now: () => new Date(clock.now()), markers: g.markers, writes: g, clock };
+    const waited = await waitForReply(deps as any, W, { handle, max_seconds: 5 });
+    expect(waited.structured).toMatchObject({ reason: "not_delivered", sent: false, error_code: "resolve_failed", request_id: "req-1" });
+    expect(outcomeOf(waited)).toMatchObject({ state: "completed" });
+    expect(g.markers.resolve(W.client, handle)).toBeUndefined();
+    expect((await waitForReply(deps as any, W, { handle, max_seconds: 5 })).structured).toMatchObject({ reason: "unknown_handle" });
+    phase = "delivered";
+    expect((await g.submit(W, "mayor", "hello there")).structured).toMatchObject({ sent: true, delivery: "confirmed" });
+    expect(sup.posts()).toHaveLength(2);
+  });
+  it("wait_for_reply on a send that failed uncertainly says so and keeps the journal unknown, so it is not resent", async () => {
+    let phase: "pending" | "failed" = "pending";
+    const sup = withOutcome(() => ({ status: 200, json: phase === "pending" ? pendingJson : failedWith("timeout", "deadline") }));
+    const { g, clock } = gateWith(sup, fakeClock(), { journalFile: path.join(tmp(), "j.json") });
+    const handle = (await g.submit(W, "mayor", "hello there")).structured.handle as string;
+    phase = "failed";
+    const deps = { gc: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl }), mailAgent: "mayor", now: () => new Date(clock.now()), markers: g.markers, writes: g, clock };
+    const waited = await waitForReply(deps as any, W, { handle, max_seconds: 5 });
+    expect(waited.structured).toMatchObject({ reason: "not_delivered", delivery: "unknown" });
+    expect(waited.text).toContain("part of it may have landed");
+    expect((await g.submit(W, "mayor", "hello there", "default", undefined, { repeat: true })).structured).toMatchObject({ reason: "outcome_unknown_repeat" });
+  });
+  it("only confirmed sends are described as sent when a wait cannot read the session", async () => {
+    const sup = withOutcome(() => ({ status: 200, json: pendingJson }));
+    const { g, clock } = gateWith(sup);
+    const handle = (await g.submit(W, "mayor", "hello there")).structured.handle as string;
+    const slow = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: (async (url: string) => { if (String(url).includes("/request/")) return new Response(JSON.stringify(pendingJson)); clock.t += 60_000; throw new GcError(0, "timeout", "timeout"); }) as unknown as typeof fetch });
+    const w = await waitForReply({ gc: slow, mailAgent: "mayor", now: () => new Date(clock.now()), markers: g.markers, writes: g, clock } as any, W, { handle, max_seconds: 1 });
+    expect(w.text).not.toContain("The message itself was sent");
   });
 });
 

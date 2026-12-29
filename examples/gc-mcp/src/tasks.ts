@@ -68,6 +68,8 @@ export function outcomeOf(r: ToolResult): ProbeOutcome {
   if (s.turn_complete === true) return { state: "completed", message: "The agent finished its turn.", result: toCallToolResult(r) };
   // The agent will not answer (an error it logged, a gone process, a message its log never shows): the task ends with that result, not a wait.
   if (isFailureReason(s.reason)) return { state: "completed", message: r.text, result: toCallToolResult(r) };
+  // The send was reported failed after it was accepted: no reply will come, and the task ends with that result.
+  if (s.reason === "not_delivered") return { state: "completed", message: r.text, result: toCallToolResult(r) };
   if (s.reason === "wait_cancelled") return { state: "cancelled", message: r.text };
   if (typeof s.reason === "string" && LOST.has(s.reason)) return { state: "failed", message: r.text };
   return { state: "working", message: r.text };

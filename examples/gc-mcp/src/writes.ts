@@ -17,9 +17,11 @@ import { SendMarkers } from "./reply-state.js";
 import { SendJournal } from "./send-journal.js";
 import { ReplyStateError } from "./private-json.js";
 import { QUESTION_DISMISS, QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQuestion, optionNamed, readPending, spokenOptions, type Pending } from "./pending.js";
-import { MAX_TITLE, SEND_CHECK_POLLS, SEND_CHECK_POLL_MS, readSendFailure, SPAWN_KEY_TTL_MS, SPAWN_POLL_MS, SPAWN_STATUS_TIMEOUT_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, TITLE_BREAK, readOutcome, sessionNewCommand, validAlias, validTemplate, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
+import { MAX_TITLE, SPAWN_KEY_TTL_MS, SPAWN_POLL_MS, SPAWN_STATUS_TIMEOUT_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, TITLE_BREAK, readOutcome, sessionNewCommand, validAlias, validTemplate, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
 import type { SpawnAttempt } from "./send-journal.js";
 import type { Clock } from "./tools.js";
+import { SEND_POLL_MS, SEND_WAIT_MS, followRequest, type FollowOutcome } from "./request-follow.js";
+import { PENDING_SAY, UNCONFIRMED_SAY, confirmedSay, failureSay, provesNothingLanded, readSubmitSuccess } from "./send-outcome.js";
 export { SendMarkers } from "./reply-state.js";
 export { WRITE_SCOPE };
 export const MAX_WRITE_TEXT = 4000;
@@ -246,7 +248,7 @@ export class WriteGate {
   private journal?: SendJournal;
   private spawnLog: SendJournal;          // the journal, or a memory-only one when no journal file is set: a spawn's key is always kept
   private spawnDeny: string[];
-  constructor(private gc: GcClient, private cfg: WriteConfig, private audit: (e: AuditEvent) => void, private nowMs: () => number = Date.now, markers?: SendMarkers) {
+  constructor(private gc: GcClient, private cfg: WriteConfig, private audit: (e: AuditEvent) => void, private nowMs: () => number = Date.now, markers?: SendMarkers, private sendClock: Clock = { now: nowMs, sleep: (ms) => new Promise<void>((done) => setTimeout(done, ms)) }) {
     this.deny = validatePatterns(cfg.deny ?? DEFAULT_WRITE_DENY, "write deny list");
     this.allow = cfg.allow?.length ? validatePatterns(cfg.allow, "write allow list") : undefined;
     const perClient = cfg.perMinute ?? 20;
@@ -286,22 +288,25 @@ export class WriteGate {
   }
 
   /**
-   * Reads the outcome of an accepted (202) write for a short, bounded time and returns its request.failed, if it has one. A write that
-   * returns no request_id and event_cursor, a pending or succeeded outcome, a 404 and any read error all return undefined: the caller
-   * then reports the acceptance exactly as before, so a failure to look never turns an accepted send into a refusal.
+   * Records what wait_for_reply learned about a send that was still pending: delivered settles it; not_delivered (a failure that proves nothing landed)
+   * drops its journal entry, cached answer and handle together, so the same message may be sent again; unknown (a failure that may have partly landed)
+   * keeps the journal at unknown, so it is never resent automatically, and ends the handle.
    */
-  private async sendFailure(r: Record<string, unknown>): Promise<{ code: string; message: string } | undefined> {
-    const requestId = typeof r.request_id === "string" && REQUEST_ID.test(r.request_id) ? r.request_id : undefined;
-    const cursor = typeof r.event_cursor === "string" && REQUEST_ID.test(r.event_cursor) ? r.event_cursor : undefined;
-    if (!requestId || !cursor) return undefined;
-    for (let i = 0; i < SEND_CHECK_POLLS; i++) {
-      if (i > 0) await new Promise<void>((done) => setTimeout(done, SEND_CHECK_POLL_MS));
-      let raw: unknown;
-      try { raw = await this.gc.get(`/request/${encodeURIComponent(requestId)}`, { after_seq: cursor }, SPAWN_STATUS_TIMEOUT_MS); }
-      catch { return undefined; }
-      if ((raw as { state?: unknown } | null)?.state !== "pending") return readSendFailure(raw, requestId);
+  settleSend(ctx: WriteCtx, handle: string, outcome: "delivered" | "not_delivered" | "unknown"): void {
+    const client = ctx.principal ?? ctx.client;
+    const req = this.markers.requestOf(client, handle);
+    if (!req) return;
+    if (outcome === "delivered") { this.markers.confirmRequest(client, handle); return; }
+    const grant = this.grant(ctx);
+    this.replays.delete(req.rkey);
+    if (outcome === "not_delivered") {
+      if (this.journal?.lookup(grant, req.rkey, "")) this.journal.drop(grant, req.rkey);
+      this.unresolvedSends.delete(req.baseRkey);
+    } else {
+      if (this.journal?.lookup(grant, req.rkey, "")) this.journal.finish(grant, req.rkey, "unknown", req.requestId || undefined);
+      this.unresolvedSends.set(req.baseRkey, this.nowMs());
     }
-    return undefined;
+    this.markers.remove(client, handle);
   }
 
   /** follow_up when the session's turn is running and it supports follow-ups (queued for the turn boundary), else undefined. */
@@ -664,17 +669,11 @@ export class WriteGate {
       return { text: clip(`Gas City accepted the request to start ${name} but gave nothing to follow it by. Check list_sessions before asking again.`, 280), structured: { sent: true, state: "untracked", ...base } };
     }
     const more = { request_id: e.requestId };
-    const deadline = o.clock.now() + SPAWN_WAIT_MS;
     let out: SpawnOutcome | { state: "gone" } = { state: "pending" }, lastError: string | undefined;
-    for (;;) {
-      try { out = readOutcome(await this.gc.get(`/request/${encodeURIComponent(e.requestId)}`, { after_seq: e.cursor }, Math.max(1, Math.min(8_000, deadline - o.clock.now()))), e.requestId); lastError = undefined; }
-      catch (err) {
-        if (err instanceof GcError && err.status === 404) out = { state: "gone" };
-        else lastError = err instanceof GcError ? clip(redactText(err.message), 80) : "unexpected error";   // reported with the pending answer if it lasts
-      }
-      if (out.state !== "pending" || o.clock.now() + SPAWN_POLL_MS > deadline) break;
-      await o.clock.sleep(SPAWN_POLL_MS);
-    }
+    const f = await followRequest(this.gc, e.requestId, e.cursor, { waitMs: SPAWN_WAIT_MS, pollMs: SPAWN_POLL_MS, clock: o.clock });
+    if (f.state === "gone") out = { state: "gone" };
+    else if (f.state === "error") lastError = f.message;   // reported with the pending answer if it lasts
+    else if (f.state !== "pending") out = readOutcome(f.state === "outcome_unknown" ? { state: "outcome_unknown" } : f.raw, e.requestId);
     switch (out.state) {
       case "created": {
         const id = out.session.id, client = ctx.principal ?? ctx.client;
@@ -717,7 +716,7 @@ export class WriteGate {
     const length = text.length;
     const asked = (query ?? "").trim() || (this.cfg.defaultSession ?? "");
     let chosen: Intent | undefined;   // the intent a precheck picked for this send
-    const log = (result: string, ok: boolean, session: string) => this.audit({ kind: "write", app: ctx.client, client: clientTag(ctx.principal ?? ctx.client), session: clip(session, 64), target: clip(session, 64) || "unknown", intent: chosen ?? intent ?? extra?.action, length, preview, result, ok });
+    const log = (result: string, ok: boolean, session: string, more: { request_id?: string; code?: string } = {}) => this.audit({ kind: "write", app: ctx.client, client: clientTag(ctx.principal ?? ctx.client), session: clip(session, 64), target: clip(session, 64) || "unknown", intent: chosen ?? intent ?? extra?.action, length, preview, result, ok, ...more });
     const refuse = (result: string, say: string, session = asked, more: Record<string, unknown> = {}): WriteResult => { log(result, false, session); return { text: say, structured: { sent: false, reason: result, ...more } }; };
 
     // 1. input shape (the tool schema already limits these; this is the second wall)
@@ -761,7 +760,7 @@ export class WriteGate {
     const requestDigest = crypto.createHash("sha256").update([this.grant(ctx), kind, query?.trim() ? normalize(query) : "$default", intent ?? "", extra?.action ?? "", extra?.requestId ?? "", text].join("\u0000")).digest("hex");
     for (const [k, v] of this.replays) if (now - v.at > windowMs) this.replays.delete(k);
     // The same message again within the window is answered with the first result; a sent one says it was not sent twice.
-    const replayText = (r: WriteResult) => kind === "submit" && r.structured.sent === true
+    const replayText = (r: WriteResult) => kind === "submit" && r.structured.sent === true && (r.structured.delivery === undefined || r.structured.delivery === "confirmed" || r.structured.delivery === "queued")
       ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : r.text;
     const seen = this.replays.get(rkey);
     if (seen) { log("replayed", seen.res.structured.sent === true, hit.id); return { text: replayText(seen.res), structured: { ...seen.res.structured, replayed: true } }; }
@@ -780,8 +779,9 @@ export class WriteGate {
     if (durable && !(repeat && durable.outcome === "accepted")) {
       if (durable.session !== String(hit.id)) return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { handle: durable.handle, idempotency_key: durable.key, completion: "not_proven" });
       const accepted = durable.outcome === "accepted";
+      const unsettled = accepted && !!durable.handle && this.markers.requestOf(ctx.principal ?? ctx.client, durable.handle)?.state === "unresolved";
       log("replayed", accepted, hit.id);
-      return { text: accepted ? (kind === "submit" ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : "Gas City already accepted that.") : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
+      return { text: unsettled ? `Gas City accepted that for ${speakName(label)} earlier and has not confirmed delivery, so it was not sent twice. Use wait_for_reply with its handle.` : accepted ? (kind === "submit" ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : "Gas City already accepted that.") : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
     }
     const attempt = (async (): Promise<WriteResult> => {
       // 6. rate limit (a replay or a refusal above never spends it) and 7. the second-factor hook. With a hook installed (the step-up) the
@@ -821,29 +821,63 @@ export class WriteGate {
       this.unresolvedSends.set(baseRkey, sentAt);   // until accepted or proven refused; an unknown outcome keeps it for the window
       try {
         const r = await send(String(hit.id), key, sendIntent);
-        const failure = await this.sendFailure(r);
-        if (failure) {
-          // The 202 was only an acceptance: the request then failed, so the message was neither sent nor queued.
-          this.journal?.drop(this.grant(ctx), rkey);
-          this.unresolvedSends.delete(baseRkey);
-          log("send_failed", false, hit.id);
-          return { text: clip(`Gas City accepted the message for ${speakName(label)} but could not deliver it: ${clip(redactText(failure.message || failure.code), 120).replace(/[.\s]+$/, "")}. Nothing was sent.`, 280),
-            structured: { sent: false, reason: "send_failed", session: hit.id, name: label, error_code: clip(redactText(failure.code), 64), error_message: clip(redactText(failure.message), 300), request_id: typeof r.request_id === "string" ? redactText(r.request_id) : undefined, idempotency_key: key } };
-        }
         const requestId = typeof r.request_id === "string" ? redactText(r.request_id) : undefined;
-        this.journal?.finish(this.grant(ctx), rkey, "accepted", requestId && REQUEST_ID.test(requestId) ? requestId : undefined);
+        const journalId = requestId && REQUEST_ID.test(requestId) ? requestId : undefined;
+        const client = ctx.principal ?? ctx.client;
+        // Settled at the 202, as spawn is: a later failure does not refund the step-up idle window (gcw-egwly).
+        this.journal?.finish(this.grant(ctx), rkey, "accepted", journalId);
         this.unresolvedSends.delete(baseRkey);
-        log("sent", true, hit.id);
         c.onSent?.();
-        const queued = hit.running === false ? " The session is not running; delivery is not confirmed." : "";
         const said = speakName(label);   // "crm/steve" is spoken "crm slash steve"
-        const say = kind === "submit"
-          ? (intent === "interrupt_now" ? `Interrupted ${said} and sent your message.` : `Sent to ${said}${(chosen ?? intent) === "follow_up" ? " as a follow-up" : ""}.`) + queued
-            + (auto ? " FYI it looks busy, so this is queued for when its current turn ends; one reply may answer both." : "")
-          : kind === "stop" ? `Stopped what ${said} was doing. The session keeps running with its conversation.`
-          : `Answered ${said} with "${clip(redactText(extra!.action === QUESTION_SELECT && extra!.text ? extra!.text : extra!.action), 80)}".`;
-        const out: WriteResult = { text: clip(say, 280), structured: { sent: true, session: hit.id, name: label, ...(kind === "submit" ? { intent: sendIntent, ...(auto ? { requested_intent: intent, queued_for_turn_end: true, reply_may_merge: true } : {}) } : { action: extra!.action }),
-          handle, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven", marker: markerOf(sentAt), request_id: typeof r.request_id === "string" ? r.request_id : undefined, idempotency_key: key, status: typeof r.status === "string" ? r.status : "accepted" } };
+        const common = { session: hit.id, name: label, handle, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven", marker: markerOf(sentAt), request_id: typeof r.request_id === "string" ? r.request_id : undefined, idempotency_key: key };
+        let out: WriteResult;
+        if (kind !== "submit") {
+          log("sent", true, hit.id, { ...(journalId ? { request_id: journalId } : {}) });
+          const say = kind === "stop" ? `Stopped what ${said} was doing. The session keeps running with its conversation.`
+            : `Answered ${said} with "${clip(redactText(extra!.action === QUESTION_SELECT && extra!.text ? extra!.text : extra!.action), 80)}".`;
+          out = { text: clip(say, 280), structured: { sent: true, ...common, action: extra!.action, status: typeof r.status === "string" ? r.status : "accepted" } };
+        } else {
+          const cursor = typeof r.event_cursor === "string" && REQUEST_ID.test(r.event_cursor) ? r.event_cursor : undefined;
+          const followed: FollowOutcome = journalId && cursor ? await followRequest(this.gc, journalId, cursor, { waitMs: SEND_WAIT_MS, pollMs: SEND_POLL_MS, clock: this.sendClock }) : { state: "gone" };
+          const sentIntent = sendIntent ?? intent ?? "default";
+          const detail = { intent: sendIntent, ...(auto ? { requested_intent: intent, queued_for_turn_end: true, reply_may_merge: true } : {}) };
+          const status = typeof r.status === "string" ? r.status : "accepted";
+          const track = (state: "unresolved" | "confirmed") => this.markers.noteRequest(client, handle, { requestId: journalId ?? "", cursor: cursor ?? "", rkey, baseRkey, session: String(hit.id), state });
+          if (followed.state === "failed") {
+            const proven = provesNothingLanded(followed.code, followed.message);
+            const code = clip(redactText(followed.code), 64), message = clip(redactText(followed.message), 300);
+            log("send_failed", false, hit.id, { ...(journalId ? { request_id: journalId } : {}), code });
+            const failure = { sent: false, reason: "send_failed", error_code: code, error_message: message, session: hit.id, name: label, request_id: common.request_id, idempotency_key: key };
+            if (proven) {
+              // Nothing landed: forget the intent, the handle and any cached answer, so the same message again is a new send.
+              this.journal?.drop(this.grant(ctx), rkey);
+              this.markers.remove(client, handle);
+              return { text: clip(failureSay(followed.code, followed.message, said, sentIntent, true), 280), structured: { ...failure, delivery: "failed" } };
+            }
+            // Part of it may have landed: never an automatic resend, and the handle stays so a reply can still be followed.
+            this.journal?.finish(this.grant(ctx), rkey, "unknown", journalId);
+            this.unresolvedSends.set(baseRkey, sentAt);
+            track("unresolved");
+            out = { text: clip(failureSay(followed.code, followed.message, said, sentIntent, false), 280), structured: { ...failure, delivery: "unknown", handle, marker: markerOf(sentAt), completion: "not_proven" } };
+          } else if (followed.state === "succeeded") {
+            const done = confirmedSay(readSubmitSuccess(followed.payload), said, sentIntent, (chosen ?? intent) === "follow_up");
+            const answered = readSubmitSuccess(followed.payload) !== undefined;
+            log(done.delivery === "queued" ? "send_queued" : "sent", true, hit.id, { request_id: journalId });
+            track("confirmed");
+            const guess = !answered && hit.running === false ? " The session is not running; delivery is not confirmed." : "";
+            const busy = auto && done.delivery === "confirmed" ? " FYI it looks busy, so this is queued for when its current turn ends; one reply may answer both." : "";
+            out = { text: clip(done.text + guess + busy, 280), structured: { sent: true, ...detail, ...common, status, delivery: done.delivery } };
+          } else if (followed.state === "pending") {
+            log("send_pending", true, hit.id, { request_id: journalId });
+            track("unresolved");
+            out = { text: clip(PENDING_SAY(said), 280), structured: { sent: true, ...detail, ...common, status, delivery: "pending" } };
+          } else {
+            if (followed.state === "outcome_unknown") { this.journal?.finish(this.grant(ctx), rkey, "unknown", journalId); this.unresolvedSends.set(baseRkey, sentAt); }
+            log("send_unconfirmed", true, hit.id, { ...(journalId ? { request_id: journalId } : {}) });
+            track("unresolved");
+            out = { text: clip(UNCONFIRMED_SAY(said), 280), structured: { sent: true, ...detail, ...common, status, delivery: "unconfirmed" } };
+          }
+        }
         this.replays.set(rkey, { at: now, res: out });
         if (this.replays.size > 200) this.replays.delete(this.replays.keys().next().value as string);
         return out;

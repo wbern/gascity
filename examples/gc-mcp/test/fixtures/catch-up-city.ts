@@ -4,6 +4,7 @@
 import { GcClient } from "../../src/gc-client.js";
 import type { WindowEvent } from "../../src/order-failures.js";
 import { replay, WINDOW_END, WINDOW_START, type HistoryRow } from "./catch-up-replay.js";
+import { acceptedBody, submitOutcomeResponse } from "./request-outcome.js";
 
 export const NOW = new Date(WINDOW_END);
 export const BASE_SEQ = 100;                       // the bookmark: committed {seq 100, at WINDOW_START}
@@ -105,8 +106,9 @@ export function catchUpCity(o: CityOpts = {}): City {
     if (init?.method === "POST") {
       const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
       posts.push({ path: p, body: JSON.parse(String(init.body)), key: headers["idempotency-key"] });
-      return new Response(JSON.stringify({ request_id: `req-${posts.length}`, status: "accepted" }), { status: 202, headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify(acceptedBody(`req-${posts.length}`)), { status: 202, headers: { "content-type": "application/json" } });
     }
+    { const out = submitOutcomeResponse(p); if (out) return out; }
     if (o.hangHead && p === "/events" && q.limit === "1") await new Promise<void>((_, rej) => init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError"))));
     if (hangSet.some((s) => p.endsWith(s))) await new Promise<void>((_, rej) => init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError"))));
     if (failSet.some((s) => p.endsWith(s))) return new Response("{}", { status: 503 });

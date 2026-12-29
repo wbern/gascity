@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { GcClient } from "../src/gc-client.js";
 import { WRITE_SCOPE, WriteGate, type WriteConfig } from "../src/writes.js";
+import { acceptedBody, submitOutcomeResponse } from "./fixtures/request-outcome.js";
 
 /** No phrase that tells the person a reply has not come yet, that it will be reported, or that the agent is still working. */
 export const PENDING_PHRASE = /no (new )?reply|not (yet )?(replied|answered)|reply yet|will (tell|let) you|tell you when|still working|not yet verified|completion is (still )?unverified|completion is unknown/i;
@@ -16,10 +17,11 @@ const SESSIONS = { total: 2, items: [
   { id: "gc2-wisp-old", state: "active", alias: "oldtimer", template: "lab/oldtimer", running: true },
 ] };
 
-interface Detail { turn?: string; followUp?: boolean; unreadable?: boolean; loseFirstPost?: boolean; losePosts?: number[]; transcriptFails?: boolean; vanishAfterPost?: boolean; abortSessionsRead?: "always" | "afterPost" }
+interface Detail { outcome?: (n: number) => unknown; turn?: string; followUp?: boolean; unreadable?: boolean; loseFirstPost?: boolean; losePosts?: number[]; transcriptFails?: boolean; vanishAfterPost?: boolean; abortSessionsRead?: "always" | "afterPost" }
 function supervisor(detail: Detail = {}) {
   const posts: { path: string; body: any; key: string }[] = [];
   const reads: string[] = [];
+  let outcomeReads = 0;
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     const p = new URL(url).pathname;
     if (init?.method === "POST") {
@@ -27,8 +29,10 @@ function supervisor(detail: Detail = {}) {
       if ((detail.loseFirstPost && n === 1) || detail.losePosts?.includes(n)) { posts.push({ path: p, body: JSON.parse(String(init.body)), key: "lost" }); throw new TypeError("socket hang up"); }
       const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
       posts.push({ path: p, body: JSON.parse(String(init.body)), key: headers["idempotency-key"] });
-      return Response.json({ request_id: `req-${posts.length}`, status: "accepted" }, { status: 202 });
+      return Response.json(acceptedBody(`req-${posts.length}`), { status: 202 });
     }
+    if (/\/request\/[^/]+$/.test(p) && detail.outcome) return Response.json(detail.outcome(++outcomeReads));
+    { const o = submitOutcomeResponse(p); if (o) return o; }
     reads.push(p);
     if (p.endsWith("/sessions") && (detail.abortSessionsRead === "always" || (detail.abortSessionsRead === "afterPost" && posts.length))) {
       const e = new Error("The operation was aborted"); e.name = "AbortError"; throw e;   // GcClient maps this to a read timeout
@@ -179,6 +183,24 @@ describe("send_to_session with wait speaks problems, never swallows them (Fable 
     const r = await tools.find((x) => x.name === "send_to_session")!.handler({ session: "builder", text: "Run the tests", wait: 2 });
     expect(r.text).not.toBe("Sent to builder.");
     expect(r.structured).toMatchObject({ sent: true, error: true });
+  });
+
+  it("gcw-egwly: a send still pending when it returns is waited on, and its later failure ends the wait as not delivered", async () => {
+    const { buildTools } = await import("../src/tools.js");
+    const { SendMarkers } = await import("../src/reply-state.js");
+    const pending = { state: "pending", operation: "session.submit", request_id: "req-1" };
+    const failed = { state: "failed", operation: "session.submit", request_id: "req-1", event: { type: "request.failed", payload: { request_id: "req-1", operation: "session.submit", error_code: "resolve_failed", error_message: "session not found" } } };
+    const sup = supervisor({ outcome: (n) => (n <= 21 ? pending : failed) });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-fue-")); dirs.push(dir);
+    const markers = new SendMarkers({});
+    const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: sup.fetchImpl });
+    let t = Date.now();
+    const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
+    const g = new WriteGate(gc, { enabled: true, controlDir: dir }, () => {}, clock.now, markers, clock);
+    const tools = buildTools({ gc, mailAgent: "human", now: () => new Date(), writes: g, markers, clock } as any, W as any);
+    const r = await tools.find((x) => x.name === "send_to_session")!.handler({ session: "builder", text: "Run the tests", wait: 2 });
+    expect(r.structured).toMatchObject({ sent: false, reason: "not_delivered", send: { delivery: "pending", sent: true } });
+    expect(r.text).toContain("Nothing was sent");
   });
 
   it("F4: a wait that cannot find the session any more (found:false, no reason) is spoken, not swallowed as 'Sent to X.'", async () => {

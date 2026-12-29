@@ -21,6 +21,12 @@ const snapshot = z.object({ version: z.literal(1), handles: z.array(record).max(
 type Entry = z.infer<typeof record>;
 /** An open send handle as the cross-handle read sees it: no candidate pin, no cancellation state. */
 export interface OpenHandle { handle: string; client: string; session: string; since: number }
+/**
+ * What a handle remembers about its send's async request, in memory only: the marker file's format is unchanged so an older binary still starts on it,
+ * and after a restart a pending handle behaves as it did before. unresolved: Gas City has not said whether it delivered; confirmed: it has.
+ */
+export interface SendRequest { requestId: string; cursor: string; rkey: string; baseRkey: string; session: string; state: "unresolved" | "confirmed" }
+const MAX_REQUESTS = 200;
 export interface SendMarkerOptions { file?: string; now?: () => number; ttlMs?: number; maxHandles?: number }
 
 /** One server process owns this file. Expiry does not renew on reads or candidate pins. */
@@ -28,6 +34,7 @@ export class SendMarkers {
   private handles = new Map<string, Entry>();
   private m = new Map<string, { ms: number; expiresAt: number }>();
   private failed = false;
+  private requests = new Map<string, SendRequest & { client: string }>();
   private cancelListeners = new Map<string, Set<() => void>>();
   private now: () => number;
   private ttlMs: number;
@@ -127,6 +134,35 @@ export class SendMarkers {
     if (entry.sawRunningAt !== undefined) return true;
     const next = new Map(this.handles); next.set(handle, record.parse({ ...entry, sawRunningAt: this.now() }));
     this.save(next); return true;
+  }
+  /** Remembers the request a handle's send was accepted as; the oldest are forgotten past 200. */
+  noteRequest(client: string, handle: string, req: SendRequest) {
+    this.requests.delete(handle);
+    this.requests.set(handle, { ...req, client });
+    while (this.requests.size > MAX_REQUESTS) this.requests.delete(this.requests.keys().next().value!);
+  }
+  requestOf(client: string, handle: string): SendRequest | undefined {
+    const r = this.requests.get(handle);
+    if (!r || r.client !== client) return undefined;
+    const { client: _client, ...req } = r;
+    return req;
+  }
+  /** Gas City reported the send delivered: the handle stays, its request is settled. */
+  confirmRequest(client: string, handle: string) {
+    const r = this.requests.get(handle);
+    if (r && r.client === client) this.requests.set(handle, { ...r, state: "confirmed" });
+  }
+  /** The send is proven not delivered: forget the handle and its request, and end every wait on it. False when the handle is not this client's. */
+  remove(client: string, handle: string): boolean {
+    this.prune();
+    const entry = this.handles.get(handle);
+    if (!entry || entry.client !== client) return false;
+    this.requests.delete(handle);
+    const key = `${client}|${entry.session}`;
+    if (this.m.get(key)?.ms === entry.since) this.m.delete(key);
+    const next = new Map(this.handles); next.delete(handle);
+    this.save(next);
+    return true;
   }
   pinFirstReply(client: string, handle: string, id: string): string | undefined {
     this.prune();
