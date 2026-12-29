@@ -181,6 +181,50 @@ describe("WriteGate: send_to_session", () => {
   });
 });
 
+describe("WriteGate: an accepted send whose request later fails", () => {
+  const accepted = { status: 202, json: { request_id: "req-1", event_cursor: "41", status: "accepted" } };
+  const failedEvent = { state: "failed", operation: "session.submit", request_id: "req-1", event: { type: "request.failed", payload: { request_id: "req-1", operation: "session.submit", error_code: "submit_failed", error_message: "interrupt outcome unknown: runtime unavailable" } } };
+  /** The default fake supervisor, plus GET /request/{id} answered by `outcome` (a status 404 by default). */
+  function withOutcome(outcome: (n: number) => { status: number; json: unknown }) {
+    const base = supervisor(() => accepted);
+    let reads = 0;
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const u = new URL(url);
+      if (u.pathname.includes("/request/")) { base.calls.push({ method: "GET", path: u.pathname + u.search, headers: {} }); const r = outcome(++reads); return new Response(JSON.stringify(r.json), { status: r.status }); }
+      return base.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    return { ...base, fetchImpl, reads: () => reads };
+  }
+  it("reports request.failed as not sent, with the error code, and lets the same message be sent again", async () => {
+    const sup = withOutcome(() => ({ status: 200, json: failedEvent }));
+    const { g, events } = gate({}, sup);
+    const r = await g.submit(W, "mayor", "hello there");
+    expect(r.structured).toMatchObject({ sent: false, reason: "send_failed", error_code: "submit_failed", request_id: "req-1" });
+    expect(r.text).toContain("Nothing was sent");
+    expect(sup.calls.some((c) => c.path.endsWith("/request/req-1?after_seq=41"))).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({ result: "send_failed", ok: false }));
+    await g.submit(W, "mayor", "hello there");
+    expect(sup.posts()).toHaveLength(2);
+  });
+  it("keeps the accepted answer when the outcome is succeeded, unreadable, 404 or the read fails", async () => {
+    for (const out of [{ status: 200, json: { state: "succeeded", operation: "session.submit", request_id: "req-1" } }, { status: 404, json: { detail: "request-not-found" } }, { status: 500, json: {} }]) {
+      const { g } = gate({}, withOutcome(() => out));
+      expect((await g.submit(W, "mayor", "hi")).structured).toMatchObject({ sent: true, status: "accepted" });
+    }
+  });
+  it("polls a pending outcome a bounded number of times and then reports the acceptance", async () => {
+    const sup = withOutcome(() => ({ status: 200, json: { state: "pending", operation: "session.submit", request_id: "req-1" } }));
+    const { g } = gate({}, sup);
+    expect((await g.submit(W, "mayor", "hi")).structured).toMatchObject({ sent: true, status: "accepted" });
+    expect(sup.reads()).toBe(4);
+  });
+  it("sees a failure that appears on a later read", async () => {
+    const sup = withOutcome((n) => n < 2 ? { status: 200, json: { state: "pending", operation: "session.submit", request_id: "req-1" } } : { status: 200, json: failedEvent });
+    const { g } = gate({}, sup);
+    expect((await g.submit(W, "mayor", "hi")).structured).toMatchObject({ sent: false, reason: "send_failed" });
+  });
+});
+
 describe("WriteGate: respond_to_session", () => {
   it("answers a waiting session with an action word, optional text and request id", async () => {
     const { g, sup } = gate();

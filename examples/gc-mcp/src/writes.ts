@@ -17,7 +17,7 @@ import { SendMarkers } from "./reply-state.js";
 import { SendJournal } from "./send-journal.js";
 import { ReplyStateError } from "./private-json.js";
 import { QUESTION_DISMISS, QUESTION_SELECT, MAX_OPTION_CHARS, howToAnswer, isQuestion, optionNamed, readPending, spokenOptions, type Pending } from "./pending.js";
-import { MAX_TITLE, SPAWN_KEY_TTL_MS, SPAWN_POLL_MS, SPAWN_STATUS_TIMEOUT_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, TITLE_BREAK, readOutcome, sessionNewCommand, validAlias, validTemplate, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
+import { MAX_TITLE, SEND_CHECK_POLLS, SEND_CHECK_POLL_MS, readSendFailure, SPAWN_KEY_TTL_MS, SPAWN_POLL_MS, SPAWN_STATUS_TIMEOUT_MS, SPAWN_TRACK_MS, SPAWN_WAIT_MS, TITLE_BREAK, readOutcome, sessionNewCommand, validAlias, validTemplate, type SpawnArgs, type SpawnOutcome } from "./spawn.js";
 import type { SpawnAttempt } from "./send-journal.js";
 import type { Clock } from "./tools.js";
 export { SendMarkers } from "./reply-state.js";
@@ -283,6 +283,25 @@ export class WriteGate {
       const r = (await this.gc.write("submit", id, { message: this.cfg.provenance ? this.label(ctx, text) : text, intent: sendIntent ?? intent }, key)) as Record<string, unknown>;
       return r;
     }, undefined, replyWords, opts);
+  }
+
+  /**
+   * Reads the outcome of an accepted (202) write for a short, bounded time and returns its request.failed, if it has one. A write that
+   * returns no request_id and event_cursor, a pending or succeeded outcome, a 404 and any read error all return undefined: the caller
+   * then reports the acceptance exactly as before, so a failure to look never turns an accepted send into a refusal.
+   */
+  private async sendFailure(r: Record<string, unknown>): Promise<{ code: string; message: string } | undefined> {
+    const requestId = typeof r.request_id === "string" && REQUEST_ID.test(r.request_id) ? r.request_id : undefined;
+    const cursor = typeof r.event_cursor === "string" && REQUEST_ID.test(r.event_cursor) ? r.event_cursor : undefined;
+    if (!requestId || !cursor) return undefined;
+    for (let i = 0; i < SEND_CHECK_POLLS; i++) {
+      if (i > 0) await new Promise<void>((done) => setTimeout(done, SEND_CHECK_POLL_MS));
+      let raw: unknown;
+      try { raw = await this.gc.get(`/request/${encodeURIComponent(requestId)}`, { after_seq: cursor }, SPAWN_STATUS_TIMEOUT_MS); }
+      catch { return undefined; }
+      if ((raw as { state?: unknown } | null)?.state !== "pending") return readSendFailure(raw, requestId);
+    }
+    return undefined;
   }
 
   /** follow_up when the session's turn is running and it supports follow-ups (queued for the turn boundary), else undefined. */
@@ -802,6 +821,15 @@ export class WriteGate {
       this.unresolvedSends.set(baseRkey, sentAt);   // until accepted or proven refused; an unknown outcome keeps it for the window
       try {
         const r = await send(String(hit.id), key, sendIntent);
+        const failure = await this.sendFailure(r);
+        if (failure) {
+          // The 202 was only an acceptance: the request then failed, so the message was neither sent nor queued.
+          this.journal?.drop(this.grant(ctx), rkey);
+          this.unresolvedSends.delete(baseRkey);
+          log("send_failed", false, hit.id);
+          return { text: clip(`Gas City accepted the message for ${speakName(label)} but could not deliver it: ${clip(redactText(failure.message || failure.code), 120).replace(/[.\s]+$/, "")}. Nothing was sent.`, 280),
+            structured: { sent: false, reason: "send_failed", session: hit.id, name: label, error_code: clip(redactText(failure.code), 64), error_message: clip(redactText(failure.message), 300), request_id: typeof r.request_id === "string" ? redactText(r.request_id) : undefined, idempotency_key: key } };
+        }
         const requestId = typeof r.request_id === "string" ? redactText(r.request_id) : undefined;
         this.journal?.finish(this.grant(ctx), rkey, "accepted", requestId && REQUEST_ID.test(requestId) ? requestId : undefined);
         this.unresolvedSends.delete(baseRkey);
