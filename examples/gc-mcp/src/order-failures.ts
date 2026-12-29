@@ -2,6 +2,9 @@
 // scrub, and the check that drops an order whose newest finished run succeeded after its last failure (orders/history outcome labels).
 import { redactText } from "./redact.js";
 import type { GcClient } from "./gc-client.js";
+import { EVENT_PAGE_SIZE, getEventsPage, newEventsWalk, projectEvent } from "./events-page.js";
+
+export { EVENT_PAGE_SIZE };
 
 /** The fields of one event that the recap reads. */
 export interface WindowEvent {
@@ -10,8 +13,7 @@ export interface WindowEvent {
   payload?: { bead?: { no_history?: boolean; ephemeral?: boolean } } | null;
 }
 
-export const EVENT_PAGE_SIZE = 1000;          // the API's most per page
-export const WINDOW_MAX_PAGES = 10;           // at most 10,000 events are counted
+export const WINDOW_MAX_EVENTS = 10_000;      // at most this many events are requested, however the pages are sized
 export const WINDOW_BUDGET_MS = 5_000;
 export const REASON_SPOKEN_MAX = 60;
 export const REASON_STRUCTURED_MAX = 300;
@@ -32,26 +34,27 @@ export interface WindowRead {
   oldest?: string;                 // ts of the oldest event read
 }
 
-interface EventsPage { items?: WindowEvent[] | null; next_cursor?: string }
-
 /**
- * Every event in `since` (a Go duration), newest first, 1,000 to a page, until the window is read, `maxPages` pages are read or `budgetMs` has passed.
+ * Every event in `since` (a Go duration), newest first, up to 1,000 to a page, until the window is read, `maxEvents` events have been requested or `budgetMs` has passed.
+ * A page too large for the client's response cap is halved and retried at the same cursor (events-page.ts), and each page counts the limit it asked for.
  * A failure on the first page is thrown; a failure on a later page ends the walk as truncated, so what was read still counts.
+ * Every attempt after the first, a halving retry of the first page included, is bounded by what is left of `budgetMs`.
  */
-export async function readWindow(gc: GcClient, since: string, o: { maxPages?: number; budgetMs?: number; now?: () => number } = {}): Promise<WindowRead> {
-  const maxPages = o.maxPages ?? WINDOW_MAX_PAGES, budgetMs = o.budgetMs ?? WINDOW_BUDGET_MS, now = o.now ?? Date.now;
-  const started = now();
+export async function readWindow(gc: GcClient, since: string, o: { maxEvents?: number; budgetMs?: number; now?: () => number } = {}): Promise<WindowRead> {
+  const maxEvents = o.maxEvents ?? WINDOW_MAX_EVENTS, budgetMs = o.budgetMs ?? WINDOW_BUDGET_MS, now = o.now ?? Date.now;
+  const started = now(), walk = newEventsWalk();
   const events: WindowEvent[] = [];
-  let cursor: string | undefined, pages = 0, truncated = false;
-  while (pages < maxPages) {
+  let cursor: string | undefined, pages = 0, requested = 0, truncated = false;
+  while (requested < maxEvents) {
     const left = budgetMs - (now() - started);
     if (pages > 0 && left <= 0) { truncated = true; break; }
-    let r: EventsPage;
-    try { r = await gc.get<EventsPage>("/events", { since, limit: EVENT_PAGE_SIZE, cursor }, pages === 0 ? undefined : Math.max(left, 1)); }
+    let read: Awaited<ReturnType<typeof getEventsPage>>;
+    try { read = await getEventsPage(gc, walk, { since, cursor }, (attempt) => (pages === 0 && attempt === 0 ? undefined : attempt === 0 ? left : budgetMs - (now() - started))); }
     catch (e) { if (pages === 0) throw e; truncated = true; break; }
     pages++;
-    events.push(...(r.items ?? []));
-    cursor = r.next_cursor || undefined;
+    requested += read.limit;
+    for (const e of read.page.items ?? []) events.push(projectEvent(e));
+    cursor = read.page.next_cursor || undefined;
     if (!cursor) break;
   }
   if (cursor) truncated = true;

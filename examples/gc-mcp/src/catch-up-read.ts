@@ -2,16 +2,18 @@
 // time budget that every leg of one answer shares. Nothing here decides what an answer says; catch-up-sections.ts and catch-up.ts do that.
 import { GcError, type GcClient } from "./gc-client.js";
 import type { Mark } from "./catch-up-state.js";
-import { EVENT_PAGE_SIZE, type WindowEvent } from "./order-failures.js";
+import { getEventsPage, newEventsWalk, projectEvent, type EventsPage } from "./events-page.js";
+import type { WindowEvent } from "./order-failures.js";
 
 /** One answer never takes longer than this: a leg that has not finished is treated as one that failed. */
 export const HARD_BUDGET_MS = 15_000;
-/** bead.closed is the one read that can overflow: it stops at this many milliseconds or pages, and what it did not reach becomes a stored gap. */
+/** bead.closed is the one read that can overflow: it stops at this many milliseconds or requested events, and what it did not reach becomes a stored gap. */
 export const CLOSED_BUDGET_MS = 8_000;
-export const CLOSED_MAX_PAGES = 30;
-export const FAILED_MAX_PAGES = 10;
-/** The API lists newest first and cannot start below a seq, so reading a stretch that lies below newer events pages past them first. Those pages do not count toward `maxPages`, only toward this and the time budget. */
-export const MAX_SKIP_PAGES = 100;
+/** The caps count events requested, not pages: a page that had to shrink for the response cap does not shrink what one answer reads. */
+export const CLOSED_MAX_EVENTS = 30_000;
+export const FAILED_MAX_EVENTS = 10_000;
+/** The API lists newest first and cannot start below a seq, so reading a stretch that lies below newer events pages past them first. Those pages do not count toward `maxEvents`, only toward this and the time budget. */
+export const MAX_SKIP_EVENTS = 100_000;
 export const FAILED_BUDGET_MS = 10_000;
 /** The API's `since` is the window plus this much, so the server over-reads and the seq bound cuts exactly. */
 export const SINCE_SLACK_MS = 2 * 60_000;
@@ -54,32 +56,33 @@ export interface EventRead {
   pages: number;
 }
 
-interface EventsPage { items?: WindowEvent[] | null; next_cursor?: string }
-
 /**
  * Events of `type` with from < seq <= through (a `from` with seq 0 is bounded by time instead), newest first, read page by page until `from` is reached,
- * `maxPages` pages with events inside the window are read (pages of newer events only are skipped, up to MAX_SKIP_PAGES) or `budgetMs` has passed. A failure on the first page is thrown; on a later page it ends the walk early, which the result says.
+ * `maxEvents` events have been requested by pages with events inside the window (pages of newer events only are skipped, up to MAX_SKIP_EVENTS) or `budgetMs` has passed.
+ * A page too large for the client's response cap is halved and retried at the same cursor (events-page.ts); each page counts the limit it asked for.
+ * A failure on the first page is thrown; on a later page it ends the walk early, which the result says.
  */
-export async function readEventsBetween(gc: GcClient, hard: Hard, o: { type: string; from: Mark; through: Mark; now: number; maxPages: number; budgetMs: number }): Promise<EventRead> {
+export async function readEventsBetween(gc: GcClient, hard: Hard, o: { type: string; from: Mark; through: Mark; now: number; maxEvents: number; budgetMs: number }): Promise<EventRead> {
   const since = `${Math.max(60, Math.ceil((o.now - o.from.at + SINCE_SLACK_MS) / 1000))}s`;
-  const started = Date.now();
+  const started = Date.now(), walk = newEventsWalk();
   const events: WindowEvent[] = [];
-  let cursor: string | undefined, pages = 0, skipped = 0, reached = false;
-  while (pages < o.maxPages && skipped < MAX_SKIP_PAGES && !reached) {
-    const left = Math.min(hard.left(), o.budgetMs - (Date.now() - started));
-    if (pages + skipped > 0 && left <= 0) break;
-    let page: EventsPage;
-    try { page = await gc.get<EventsPage>("/events", { type: o.type, since, limit: EVENT_PAGE_SIZE, cursor }, pages + skipped === 0 ? hard.left() : Math.max(left, 1), undefined, hard.signal); }
-    catch (e) { if (pages + skipped === 0) throw e; break; }
+  let cursor: string | undefined, pages = 0, requested = 0, skipped = 0, reached = false;
+  while (requested < o.maxEvents && skipped < MAX_SKIP_EVENTS && !reached) {
+    const first = pages === 0 && requested + skipped === 0;
+    const timeout = () => (first ? hard.left() : Math.min(hard.left(), o.budgetMs - (Date.now() - started)));
+    if (!first && timeout() <= 0) break;
+    let read: Awaited<ReturnType<typeof getEventsPage>>;
+    try { read = await getEventsPage(gc, walk, { type: o.type, since, cursor }, timeout, hard.signal); }
+    catch (e) { if (first) throw e; break; }
     let inside = false;
-    for (const e of page.items ?? []) {
+    for (const e of read.page.items ?? []) {
       if (e.seq > o.through.seq) continue;   // it arrived after the watermark (or lies above the stretch being read)
       inside = true;
       if (o.from.seq > 0 ? e.seq <= o.from.seq : Date.parse(e.ts) <= o.from.at) { reached = true; break; }
-      events.push(e);
+      events.push(projectEvent(e));
     }
-    if (inside) pages++; else skipped++;
-    cursor = page.next_cursor || undefined;
+    if (inside) { pages++; requested += read.limit; } else skipped += read.limit;
+    cursor = read.page.next_cursor || undefined;
     if (!cursor) reached = true;
   }
   if (reached) return { events, reachedFrom: true, pages };
