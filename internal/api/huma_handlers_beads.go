@@ -1233,7 +1233,9 @@ func (s *Server) humaHandleBeadAssign(ctx context.Context, input *BeadAssignInpu
 }
 
 // humaHandleBeadClaim is the Huma-typed handler for POST /v0/bead/{id}/claim.
-// It atomically claims the bead for input.Body.Actor on the controller's warm
+// An owned row is refused (refuseOwnedClaim) unless it is an order's run root,
+// and the claim has no status condition of its own: ClaimAs answers a closed
+// or other-held row. It atomically claims the bead for input.Body.Actor on the controller's warm
 // store (the actor is conveyed in the request, not the controller's identity),
 // so worker agents can claim through the controller instead of dialing remote
 // Dolt directly. A lost race is a 200 with claimed=false carrying the current
@@ -1245,8 +1247,11 @@ func (s *Server) humaHandleBeadClaim(_ context.Context, input *BeadClaimInput) (
 	if actor == "" {
 		return nil, apierr.InvalidRequest.Msg("claim requires a non-empty actor")
 	}
-	store, _, err := s.resolveBeadOwner(id)
+	store, current, err := s.resolveBeadOwner(id)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseOwnedClaim(id, current); err != nil {
 		return nil, err
 	}
 	claimer, ok := beads.As[beads.ActorClaimer](store)
@@ -1372,7 +1377,7 @@ func genericRefused(b beads.Bead) bool {
 
 // refuseOwned refuses a generic write to b, a row genericRefused names: the
 // generic bead API never writes one, whatever the write (create, update of
-// any field, close, delete, reopen, assign, sling, convoy membership). The
+// any field, close, delete, reopen, assign, claim, sling, convoy membership). The
 // owner's routes do, and bd is the escape hatch. verb names the write, where
 // is the refused field's errors[] location.
 func refuseOwned(id, verb, where string, b beads.Bead) error {
@@ -1398,6 +1403,19 @@ func refuseOwnedClose(id, verb string, b beads.Bead) error {
 	return refuseOwned(id, verb, "path.id", b)
 }
 
+// refuseOwnedClaim is refuseOwned for a generic claim, which one owned row
+// takes: an order's run root, the work item its worker holds on a root-only
+// formula run (see runRootStepWrite). It has no status condition: ClaimAs
+// answers a closed or other-held root with claimed=false and writes nothing,
+// and a repeated claim by the holder is a no-op. Every other owned row is
+// refused, closed or held or not.
+func refuseOwnedClaim(id string, b beads.Bead) error {
+	if orderRunRoot(b) {
+		return nil
+	}
+	return refuseOwned(id, "claims", "path.id", b)
+}
+
 // orderRunRoot reports b, an owned row, as an order's run root: a run record
 // (orders.IsRunRecord) whose only owned mark is its order-run label, so no
 // tracking bead (its order-tracking label) and nothing else owned.
@@ -1414,7 +1432,7 @@ func orderRunRoot(b beads.Bead) bool {
 
 // runRootStepWrite reports a generic update as the step write of the worker
 // on an order's run root, the one write refuseGenericWrite lets through on a
-// row genericRefused names besides the close. A root-only formula order pours
+// row genericRefused names besides the close and the claim. A root-only formula order pours
 // one bead that is both its run record and its worker's claimed work item,
 // and its worker's stamp, report and outcome are metadata writes to it.
 //
@@ -1485,7 +1503,7 @@ func ownerOf(b beads.Bead) (kind, owner string) {
 	case strings.HasPrefix(label, "gc:nudge"):
 		return "queued nudge", "the nudge queue (gc nudge, the session message routes)"
 	case label == "order-tracking" || strings.HasPrefix(label, "order-run:"):
-		return "order run record", "order dispatch, and bd (bd update, bd close) or the workflow's teardown (DELETE /v0/city/{cityName}/workflow/{id}, POST /v0/city/{cityName}/runs/{id}/cancel) for an operator; a run's root alone also takes a generic close and, while claimed and in progress, its worker's metadata-only step writes"
+		return "order run record", "order dispatch, and bd (bd update, bd close) or the workflow's teardown (DELETE /v0/city/{cityName}/workflow/{id}, POST /v0/city/{cityName}/runs/{id}/cancel) for an operator; a run's root alone also takes a generic close, a generic claim for its worker and, once held and in progress, its worker's metadata-only step writes"
 	case strings.HasPrefix(label, "gc:extmsg-"):
 		return "external-messaging row", "the extmsg routes (/v0/city/{cityName}/extmsg/...)"
 	}
