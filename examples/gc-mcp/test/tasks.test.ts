@@ -9,6 +9,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { TasksClientExtension } from "@modelcontextprotocol/client/ext/tasks";
 import { GcClient } from "../src/gc-client.js";
 import { boot, CB, CLAUDE, type Booted } from "./fixtures/e2e.js";
+import { acceptedBody, submitOutcomeResponse } from "./fixtures/request-outcome.js";
 
 const MODERN = "2026-07-28";
 const FINAL = "The migration is done; all 615 tests pass.";
@@ -37,7 +38,8 @@ function agent(o: { lookupCostMs?: number; interim?: boolean } = {}) {
   ];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     const p = new URL(url).pathname;
-    if (init?.method === "POST") { s.posts.push({ path: p, body: init.body ? JSON.parse(String(init.body)) : undefined }); return Response.json({ request_id: `req-${s.posts.length}`, status: "accepted", id: "s1" }, { status: 202 }); }
+    if (init?.method === "POST") { s.posts.push({ path: p, body: init.body ? JSON.parse(String(init.body)) : undefined }); return Response.json(acceptedBody(`req-${s.posts.length}`, { id: "s1" }), { status: 202 }); }
+    { const o = submitOutcomeResponse(p); if (o) return o; }
     if (p.endsWith("/sessions")) { slow(); return Response.json({ total: 1, items: [{ id: "s1", alias: "helper", template: "helper", state: "active", running: true }] }); }
     if (p.endsWith("/transcript")) return Response.json({ id: "s1", format: "conversation", turns: turns() });
     if (/\/session\/s1$/.test(p)) return Response.json({ id: "s1", alias: "helper", state: "active", running: true, ...(s.ended ? { turn: { state: "ended" }, activity: "idle", last_active: new Date(s.endedAt).toISOString() } : { turn: { state: "running" }, activity: "working", last_active: new Date().toISOString() }) });

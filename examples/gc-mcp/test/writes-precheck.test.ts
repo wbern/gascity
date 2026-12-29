@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { GcClient } from "../src/gc-client.js";
 import { WRITE_SCOPE, WriteGate, type Precheck, type WriteConfig } from "../src/writes.js";
+import { acceptedBody, submitOutcomeResponse } from "./fixtures/request-outcome.js";
 
 const SESSIONS = { total: 3, items: [
   { id: "gc2-wisp-aaa", state: "active", alias: "overseer", template: "ops/overseer", running: true },
@@ -18,7 +19,8 @@ function supervisor() {
   const reads: string[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     const p = new URL(url).pathname;
-    if (init?.method === "POST") { posts.push({ path: p, body: JSON.parse(String(init.body)) }); return Response.json({ request_id: `req-${posts.length}`, status: "accepted" }, { status: 202 }); }
+    if (init?.method === "POST") { posts.push({ path: p, body: JSON.parse(String(init.body)) }); return Response.json(acceptedBody(`req-${posts.length}`), { status: 202 }); }
+    { const o = submitOutcomeResponse(p); if (o) return o; }
     reads.push(p);
     if (p.endsWith("/sessions")) return Response.json(SESSIONS);
     return Response.json({ id: p.split("/").at(-1), state: "active", running: true, turn: { state: "running" }, submission_capabilities: { supports_follow_up: true } });

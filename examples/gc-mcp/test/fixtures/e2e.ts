@@ -9,6 +9,7 @@ import { createApp, listen, type AppOpts } from "../../src/app.js";
 import { GcClient } from "../../src/gc-client.js";
 import { hashPassphrase } from "../../src/oauth.js";
 import * as F from "./index.js";
+import { acceptedBody, submitOutcomeResponse } from "./request-outcome.js";
 
 export const PASS = "correct horse battery staple";
 export const CLAUDE = "claude-client-id-0123456789ab";
@@ -31,7 +32,8 @@ export function supervisor() {
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const p = new URL(url).pathname;
     calls.push({ method: String(init?.method), path: p, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    if (init?.method === "POST") return new Response(JSON.stringify({ request_id: "req-1", status: "accepted", id: "gc-1" }), { status: 202 });
+    if (init?.method === "POST") return new Response(JSON.stringify(acceptedBody("req-1", { id: "gc-1" })), { status: 202 });
+    { const o = submitOutcomeResponse(p); if (o) return o; }
     const body = p.endsWith("/sessions") ? SESSIONS : p.endsWith("/usage") ? F.usage : F.status;
     return new Response(JSON.stringify(body), { status: 200 });
   }) as unknown as typeof fetch;

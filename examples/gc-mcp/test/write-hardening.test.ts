@@ -8,6 +8,7 @@ import { AuditLog, clientTag } from "../src/audit.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { acceptedBody, submitOutcomeResponse } from "./fixtures/request-outcome.js";
 
 const DOMAIN = ["mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling"] as const;
 const ARGS: Record<(typeof DOMAIN)[number], Record<string, unknown>> = {
@@ -32,8 +33,9 @@ function setup(cfg: Partial<WriteConfig> = {}, opts: { mailFrom?: string; mailGe
   const posts: Post[] = [], gets: string[] = [], audit: any[] = [];
   const fetchImpl = (async (u: string, o: RequestInit) => {
     const p = new URL(u).pathname.replace(/^\/v0\/city\/[^/]+/, "");
-    if (o?.method === "POST") { posts.push({ path: p, body: JSON.parse(String(o.body)) }); return new Response(JSON.stringify({ id: "created-1", status: "accepted", request_id: "r1" }), { status: 202 }); }
+    if (o?.method === "POST") { posts.push({ path: p, body: JSON.parse(String(o.body)) }); return new Response(JSON.stringify(acceptedBody("r1", { id: "created-1" })), { status: 202 }); }
     gets.push(p);
+    { const out = submitOutcomeResponse(p); if (out) return out; }
     const ss = opts.sessions ?? SESS, as = opts.agents ?? AGENTS;
     if (p === "/sessions") return new Response(JSON.stringify(opts.sessionsBody ?? { items: ss, total: ss.length, partial: !!opts.sessionsPartial }), { status: 200 });
     if (p === "/agents") return opts.agentsFail ? new Response("{}", { status: 500 }) : new Response(JSON.stringify(opts.agentsBody ?? { items: as, total: as.length }), { status: 200 });

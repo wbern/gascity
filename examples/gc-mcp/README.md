@@ -149,8 +149,13 @@ idempotency key. Follow-ups may go at any time (gcw-nlcd0): a `default` send to 
 (read from `GET /session/{id}`, 2 s, after the rate limit and step-up; queued for the turn's end) and the answer adds "FYI it looks busy, so this is queued
 for when its current turn ends; one reply may answer both" (`requested_intent`, `queued_for_turn_end`, `reply_may_merge`): reply matching is by time, so two
 queued messages answered in one turn resolve both handles to that one reply. A repeat is refused while any earlier send of the same message is in flight
-or has an unknown outcome (in memory and in the durable journal). An explicit intent is never changed. A sent message is confirmed only as sent
-("Sent to X.") with no line saying a reply is pending or will be reported; an empty wait_for_reply window is silent and its structured continue_wait carries on. Any `gc:read` token reads any session's replies (the default session only fills in an omitted name).
+or has an unknown outcome (in memory and in the durable journal). An explicit intent is never changed. A send is accepted (202) before Gas City delivers it, so send_to_session follows
+`GET /request/{id}` for up to 3 s (reads 150 ms apart, at most 21) and says only what Gas City reported: "Sent to X." (`delivery: "confirmed"`), "Queued for X..." (`queued`),
+"accepted ... still delivering" (`pending`: wait_for_reply reads the request once more and answers `reason: "not_delivered"` if it failed), or "delivery isn't confirmed" (`unconfirmed`:
+a 404, a read error, no cursor or outcome_unknown). A request.failed that proves nothing landed (`resolve_failed`, `turn_interrupt_unsupported`, a runtime unavailable before any write) is
+`sent: false, reason: "send_failed"` and the same message may be sent again; `timeout`, `internal_error` and an unknown interrupt outcome may have partly landed, so the journal
+keeps them unknown and nothing resends them. respond_to_session is synchronous, except that a respond the conversation lane holds open past 20 s is answered provisionally "accepted": that case is not followed (known gap).
+A confirmed send has no line saying a reply is pending or will be reported; an empty wait_for_reply window is silent and its structured continue_wait carries on. Any `gc:read` token reads any session's replies (the default session only fills in an omitted name).
 
 Simple connect (optional, `GC_MCP_ALLOW_DCR=1`): the server accepts dynamic client registration (RFC 7591), so Claude or ChatGPT needs only the server URL, then you type the owner
 passphrase: no client id, no redirect URI to copy. A registration is accepted ONLY if every redirect URI is an exact, canonical Claude callback, ChatGPT connector callback

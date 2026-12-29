@@ -299,7 +299,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         if (next?.arguments && wait > SEND_WAIT_MAX_S) next.arguments.max_seconds = d.voiceHoldS ?? wait;
         const answered = ws.reply_available === true || ws.turn_complete === true;
         const problem = ws.reason !== "wait_deadline" && (ws.error === true || ws.wait_stopped === true || ws.found === false || ws.reason !== undefined);
-        return { text: answered || problem ? waited.text : sent.text, structured: { ...waited.structured, sent: true, send: sent.structured } };
+        return { text: answered || problem ? waited.text : sent.text, structured: { ...waited.structured, sent: ws.reason !== "not_delivered", send: sent.structured } };
       },
     },
     {

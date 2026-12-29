@@ -6,6 +6,7 @@ import { disambiguation, normalize, resolveIn, type SessionRef } from "../src/se
 import { buildVoiceTools, CHAT_PAGE_CHARS, MAX_PAGE_CHARS, MAX_WAIT_S, MIN_PAGE_CHARS, POLL_MS, VOICE_HOLD_MAX_S, WAIT_DEFAULT_S, SPOKEN_MAX, chunkAt } from "../src/voice.js";
 import { clean } from "../src/text.js";
 import { MAX_WRITE_TEXT, REPLY_WORDS_MAX, REPLY_WORDS_MIN, SendMarkers, WRITE_SCOPE, WriteGate, withReplyWords, type WriteConfig } from "../src/writes.js";
+import { acceptedBody, submitOutcomeResponse } from "./fixtures/request-outcome.js";
 
 const T0 = 1_800_000_000_000;
 const SESS: SessionRef[] = [
@@ -27,7 +28,8 @@ function world(over: { sessions?: SessionRef[]; transcripts?: Record<string, any
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const u = new URL(url), p = u.pathname, method = String(init?.method);
     calls.push({ method, path: p, query: u.search, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])) });
-    if (method === "POST") return new Response(JSON.stringify({ request_id: "req-1", status: "accepted" }), { status: 202 });
+    if (method === "POST") return new Response(JSON.stringify(acceptedBody("req-1")), { status: 202 });
+    { const o = submitOutcomeResponse(p); if (o) return o; }
     if (p.endsWith("/sessions")) return new Response(JSON.stringify({ total: sessions.length, items: sessions }), { status: 200 });
     let m = /\/session\/([^/]+)\/transcript$/.exec(p);
     if (m) return new Response(JSON.stringify(over.pages?.[m[1]] ?? { format: "conversation", turns: transcripts[m[1]] ?? [] }), { status: 200 });
