@@ -11,7 +11,7 @@ import { assistantTurnsOf, type Turn } from "./voice.js";
 import { checkRecovered, groupFailures, type FailureGroup } from "./order-failures.js";
 import { type CatchUpStore, type CatchUpState, type GapNext, type Mark, type Range } from "./catch-up-state.js";
 import {
-  CLOSED_BUDGET_MS, CLOSED_MAX_PAGES, FAILED_BUDGET_MS, FAILED_MAX_PAGES, FIRST_WINDOW_MS, MAX_WINDOW_MS, hardBudget, leg, readEventsBetween, readHead, type Hard, type Leg,
+  CLOSED_BUDGET_MS, CLOSED_MAX_EVENTS, FAILED_BUDGET_MS, FAILED_MAX_EVENTS, FIRST_WINDOW_MS, MAX_WINDOW_MS, hardBudget, leg, readEventsBetween, readHead, type Hard, type Leg,
 } from "./catch-up-read.js";
 import {
   TRANSCRIPT_PARALLEL, TRANSCRIPT_TIMEOUT_MS, buildBroken, buildLanded, buildMoving, buildNeedsYou, itemsOf, movingCandidates, sectionViews,
@@ -76,11 +76,11 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const gapOlder = !!o.gap && o.gap.to.at < o.now - MAX_WINDOW_MS;
     const gap = o.gap && !gapOlder ? { from: { seq: o.gap.from.seq, at: Math.max(o.gap.from.at, o.now - MAX_WINDOW_MS) }, to: o.gap.to } : undefined;
     const gapClamped = !!o.gap && !gapOlder && o.gap.from.at < o.now - MAX_WINDOW_MS;
-    const events = (type: string, range: { from: Mark; through: Mark }, maxPages: number, budgetMs: number) => leg(hard, () => readEventsBetween(gc, hard, { type, ...range, now: o.now, maxPages, budgetMs }));
+    const events = (type: string, range: { from: Mark; through: Mark }, maxEvents: number, budgetMs: number) => leg(hard, () => readEventsBetween(gc, hard, { type, ...range, now: o.now, maxEvents, budgetMs }));
 
-    const failedLeg = events("order.failed", { from, through }, FAILED_MAX_PAGES, FAILED_BUDGET_MS);
-    const closedLeg = events("bead.closed", { from, through }, CLOSED_MAX_PAGES, CLOSED_BUDGET_MS);
-    const gapLeg = gap ? events("bead.closed", { from: gap.from, through: gap.to }, CLOSED_MAX_PAGES, CLOSED_BUDGET_MS) : undefined;
+    const failedLeg = events("order.failed", { from, through }, FAILED_MAX_EVENTS, FAILED_BUDGET_MS);
+    const closedLeg = events("bead.closed", { from, through }, CLOSED_MAX_EVENTS, CLOSED_BUDGET_MS);
+    const gapLeg = gap ? events("bead.closed", { from: gap.from, through: gap.to }, CLOSED_MAX_EVENTS, CLOSED_BUDGET_MS) : undefined;
     const sessionsLeg = leg(hard, () => listPages<SessionRef>(gc, "/sessions", {}, 5, 200, hard.left, hard.signal));
     const pendingLeg = leg(hard, () => gc.get("/pending", {}, hard.left(), undefined, hard.signal));
     const gatesLeg = leg(hard, () => listPages<any>(gc, "/beads", { type: "gate", status: "open" }, 3, 200, hard.left, hard.signal));
