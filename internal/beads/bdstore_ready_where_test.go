@@ -8,8 +8,8 @@ import (
 )
 
 // readyWhereRunner answers `bd ready` with two candidates that each carry a
-// closed blocking dependency, and counts the blocker lookups (bd list / bd
-// query) the work-outcome veto issues.
+// closed blocking dependency, and counts the blocker lookups (the batched bd
+// show) the work-outcome veto issues.
 type readyWhereRunner struct {
 	ready, lookups int
 	blockedOutcome bool
@@ -23,16 +23,13 @@ func (r *readyWhereRunner) run(_, _ string, args ...string) ([]byte, error) {
 {"id":"bd-mine","status":"open","issue_type":"task","assignee":"me","dependency_count":1,"dependencies":[{"issue_id":"bd-mine","depends_on_id":"bd-blocker","type":"blocks"}]},
 {"id":"bd-other","status":"open","issue_type":"task","assignee":"someone-else","dependency_count":1,"dependencies":[{"issue_id":"bd-other","depends_on_id":"bd-blocker","type":"blocks"}]}
 ]`), nil
-	case "list":
+	case "show":
 		r.lookups++
 		metadata := ""
 		if r.blockedOutcome {
 			metadata = `,"metadata":{"gc.work_outcome":"blocked"}`
 		}
 		return []byte(`[{"id":"bd-blocker","status":"closed","issue_type":"task"` + metadata + `}]`), nil
-	case "query":
-		r.lookups++
-		return []byte(`[]`), nil
 	default:
 		return nil, fmt.Errorf("unexpected bd command: %v", args)
 	}
