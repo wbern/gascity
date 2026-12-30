@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading Notes
 
+- **Fork-only: gc-mcp `peek_external_session` pages long terminal output instead of silently cutting its start.**
+  A fresh peek still returns the last 4,000 characters, but now says in plain words that the start is cut off, the
+  total, and the exact call that reads it (`snapshot` + `offset 0`), and hints when the line limit may hide more
+  above. The tool gains optional `snapshot` and `offset` and its line limit rises from 120 to 1000. Snapshots are
+  redacted, in memory only, bound to the caller and name, and expire. The tool definition changes, so Claude's
+  "Always allow" for this one tool resets once at deploy (re-allow logged in the gc-mcp runbook).
+
 - **Fork-only: gc-mcp freezes the voice-loop tool definitions (allow once).**
   Clients ask "allow this tool?", and Claude is reported to reset an "Always
   allow" when a tool's description or argument descriptions change. Ours changed

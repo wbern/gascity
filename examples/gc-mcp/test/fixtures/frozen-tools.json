@@ -444,7 +444,7 @@
     "peek_external_session": {
       "name": "peek_external_session",
       "title": "See an external agent's terminal",
-      "description": "Use when the person asks what one of their external agents is doing or said. Returns the last lines of its terminal (default 30, at most 120; the last 4000 characters, secrets redacted). name is from list_external_sessions. Needs an unlock.",
+      "description": "Use when the person asks what one of their external agents is doing or said. Returns the last lines of its terminal (default 30, at most 1000; secrets redacted). Long output comes in pages: follow the snapshot and offset it gives. name is from list_external_sessions. Needs an unlock.",
       "inputSchema": {
         "type": "object",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -455,9 +455,22 @@
             "maxLength": 48
           },
           "lines": {
+            "description": "How many terminal lines to read from the bottom; not with snapshot",
             "type": "integer",
             "minimum": 1,
-            "maximum": 120
+            "maximum": 1000
+          },
+          "snapshot": {
+            "description": "The snapshot id from an earlier answer, to read another page of it",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "offset": {
+            "description": "Where in the snapshot to start reading; needs snapshot",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 262144
           }
         },
         "required": [
