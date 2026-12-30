@@ -203,6 +203,14 @@ describe("scoped supersede and cursor closing (merge gate B1, B2)", () => {
     expect(s.get(answeredId(H1))).toBeUndefined();
     expect(s.get(answeredId(H2))).toBeDefined();
   });
+  it("supersedeOlder keeps the items the keep rule names, and only those", () => {
+    const s = new NoticeStore({ file: tmp(), now: () => T0 });
+    s.upsert(item({ handle: H1 }), T0 + DAY);
+    s.upsert(item({ handle: H2 }), T0 + DAY);
+    expect(s.supersedeOlder("s1", H3, () => true, (i) => i.handle === H2)).toBe(1);
+    expect(s.get(answeredId(H1))).toBeUndefined();
+    expect(s.get(answeredId(H2))).toBeDefined();
+  });
   it("an open cursor can be closed once and a closed one stays closed", () => {
     const s = new NoticeStore({ file: tmp(), now: () => T0 });
     s.advanceCursor(H1, "aaaaaaaaaaaa", T0 + 5, T0 + DAY, false);

@@ -143,10 +143,11 @@ export class NoticeStore {
     if (!hit.length) return 0;
     return this.commit(() => { for (const i of hit) this.items.set(i.id, { ...i, announced: true, seen: true }); }) ? hit.length : 0;
   }
-  /** A new send to this session supersedes older handles' unannounced items (an announced item stays reachable). Only items `owns` accepts: another client's items on the same session stay. */
-  supersedeOlder(session: string, newestHandle: string, owns: (i: StoredNotice) => boolean): number {
+  /** A new send to this session supersedes older handles' unannounced items (an announced item stays reachable). Only items `owns` accepts: another client's items on the same session stay.
+   *  `keep` names the unheard earlier answers that survive (see notice-seen.ts keptEarlier); without it every older unannounced item goes. */
+  supersedeOlder(session: string, newestHandle: string, owns: (i: StoredNotice) => boolean, keep?: (i: StoredNotice) => boolean): number {
     this.expire();
-    const drop = this.off ? [] : [...this.items.values()].filter((i) => i.session === session && i.handle !== newestHandle && !i.announced && owns(i));
+    const drop = this.off ? [] : [...this.items.values()].filter((i) => i.session === session && i.handle !== newestHandle && !i.announced && owns(i) && !keep?.(i));
     if (!drop.length) return 0;
     return this.commit(() => { for (const i of drop) this.items.delete(i.id); }) ? drop.length : 0;
   }
