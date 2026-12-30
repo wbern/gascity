@@ -268,6 +268,7 @@ fixture too: that is expected and needs the same review.
 
 - re-allow: wait_for_reply@72f8d8a0, briefing@c9be723f, send_to_session@adabe575, respond_to_session@f6665794, stop_turn@f4230d4e, unlock@c5505778, list_external_sessions@e141092a, peek_external_session@b6b409c8 (gcw-1tnxu, first frozen release: always wait_for_reply, briefing; with write tools listed also send_to_session, respond_to_session, stop_turn; with step-up also unlock; with external sessions also list_external_sessions, peek_external_session; ChatGPT needs one app refresh)
 - unchanged: session_state@377c3ce1, what_is_working_on@08139836, latest_reply@5837e0fe, read_more@3d8b8f7c, whos_next@3d2ecd1d, catch_up@f36062cf, lock_now@e289e2cc, unlock_status@ff248ab1 (gcw-1tnxu, first frozen release: only readOnlyHint false added to the tools that write or change server state, so no re-allow is expected)
+- re-allow: peek_external_session@4128b36d (gcw-267mt, peek_external_session gains optional snapshot and offset and says long output comes in pages; Claude's "Always allow" for this one tool resets once at deploy)
 
 ## 9. Rollback
 `touch <state>/DISABLED` (instant), then disable the nginx vhost (or delete the HostUp DNS record) and
@@ -481,7 +482,7 @@ account has no sudo password; the bounds are the unlock (30 minutes idle, 4 hour
 | Tool | Does |
 |---|---|
 | `list_external_sessions()` | the shared sessions by name (`source: "external"`, tmux server and session), plus ignored tags and servers that are not running |
-| `peek_external_session(name, lines?)` | `tmux capture-pane -p -J` of the session's active pane: the last `lines` (default 30, at most 120), at most the last 4000 characters, redacted |
+| `peek_external_session(name, lines?, snapshot?, offset?)` | `tmux capture-pane -p -J` of the session's active pane: the last `lines` (default 30, at most 1000), redacted; output over 4000 characters comes in pages: the answer returns the last 4000 and says so, with a `snapshot` id and `offset` (the snapshot is a redacted copy held in memory only, at most 262,144 characters, bound to the caller and the name, 30 minutes since its last read and 4 hours at most, 4 per caller and name and 16 in all); `peek_external_session(name, snapshot, offset)` reads that copy forward with no new capture |
 | `send_to_external_session(name, text)` | `tmux send-keys -l` with the text (line breaks sent as spaces; other control characters refused; at most 4000 characters), 500 ms, then `Enter` |
 
 **Gating.** All three, including the listing, need an active step-up unlock of the caller's grant (exactly like `run_command`) and stop with the

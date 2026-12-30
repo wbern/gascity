@@ -106,7 +106,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   if (o.external && !stepup) throw new Error("external sessions need step-up (GC_MCP_STEPUP_TOTP=1)");
   let writeGate: WriteGate | undefined;
   const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
-  const external = o.external && stepup ? new ExternalGate(new ExternalTmux(o.external), stepup, () => !!writeGate?.active, (e) => audit.write(e)) : undefined;
+  const external = o.external && stepup ? new ExternalGate(new ExternalTmux(o.external), stepup, () => !!writeGate?.active, (e) => audit.write(e), now) : undefined;
   const deps = writesOn
     ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...catchUp, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), ...(external ? { external } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
     : { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...catchUp };
