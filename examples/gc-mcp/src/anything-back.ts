@@ -13,7 +13,7 @@ import { labelOf, type SessionRef } from "./sessions.js";
 import { clean, clip, guard, speakName, type ToolResult } from "./text.js";
 import type { Deps, ToolDef } from "./tools.js";
 import { assistantTurnsOf, CURSOR_MAX_CHARS, deriveState, MAX_WAIT_S, POLL_MS, realClock, replyId, SPOKEN_MAX, turnState, UNTRUSTED_MARK, WAIT_DEFAULT_S, type Turn, type TurnState } from "./voice.js";
-import { ConversationUnavailable } from "./wait-transcript.js";
+import { allTurnsOf, ConversationUnavailable } from "./wait-transcript.js";
 import type { WriteCtx } from "./writes.js";
 
 export { CURSOR_MAX_CHARS };
@@ -113,7 +113,7 @@ const BAD_CURSOR: ToolResult = { text: "That cursor is not valid, so nothing was
 /** One look at one agent: its small session record, then (only if that says something may be new) its transcript. Used by anything-back and by the notice
  *  refresher. `words` is the reply's word count (set with a preview, kept out of the entry so anything-back's answer is unchanged). `shared`, when given, is
  *  consulted and filled with successful transcript reads only; anything-back never passes it. */
-export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHandle, c: Cursor, cache: Cache, budget?: (cap: number) => number, shared?: SharedTurnCache): Promise<{ entry: Entry; fetched: boolean; words?: number }> {
+export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHandle, c: Cursor, cache: Cache, budget?: (cap: number) => number, shared?: SharedTurnCache, until?: number): Promise<{ entry: Entry; fetched: boolean; words?: number }> {
   let detail: any = null, unreadable: string | undefined;
   try { detail = await d.gc.get(`/session/${encodeURIComponent(h.session)}`, {}, budget?.(3000)); }
   catch (e) { if (!(e instanceof GcError)) throw e; unreadable = e.kind; }
@@ -132,10 +132,12 @@ export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHa
   }
   const turn: TurnState = turnState(detail, ref);
   // Text written while the turn runs is progress, never the answer: the transcript is not read until the turn is over.
-  if (turn === "running") return done({ ...base, status: "working", state, turn_state: turn });
+  // With `until` (an earlier send's answer, looked for after a newer send) the agent may be running its NEXT turn, so that is no reason to stop.
+  if (turn === "running" && until === undefined) return done({ ...base, status: "working", state, turn_state: turn });
   const boundary = Math.max(h.since, c.at[h.handle] ?? -Infinity);
   const active = Date.parse(String(detail.last_active ?? ""));
   if (Number.isFinite(active) && active <= boundary) return done({ ...base, status: "nothing_new", state, turn_state: turn });
+  if (until !== undefined) return earlierAnswer(d, h, c, base, state, turn, until, budget, done);
   const sig = `${detail.last_active}|${detail.activity}|${detail.turn?.state}|${ps}|${detail.state}`;
   let cached = cache.get(h.session), fetched = false;
   if (!cached || (cached.sig !== sig && cached.reads < MAX_FETCHES_PER_AGENT)) {
@@ -163,6 +165,37 @@ export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHa
   if (c.seen[h.handle] === id) return done({ ...base, status: "nothing_new", state, turn_state: turn, already_reported: id }, fetched);
   return done({ ...base, status: turn === "ended" ? "answered" : "new_output", state, turn_state: turn, ...(turn === "ended" ? { turn_complete: true, interim: false } : {}),
     reply_id: id, at: last.timestamp, preview: clip(full, PREVIEW_CHARS), untrusted: true, read_more: { tool: "read_more", arguments: { session: h.session, offset: 0, reply_id: id } } }, fetched, wordCount(full));
+}
+
+/** A tool result in the conversation projection: a user-role entry, but not something the person said. */
+const TOOL_RESULT = /^\s*\[(?:result|tool_result)\b/i;
+const isRole = (t: Turn, re: RegExp) => re.test(String(t.role ?? ""));
+
+/** The answer to an EARLIER send, looked for after a newer send (`until` is that send's time). Only replies at or before `until` count, and only a turn that ended: the
+ *  last assistant message in (since, until] is the answer when the next real entry is the person's own message (the newer send was delivered after it), or when nothing follows and
+ *  the agent's turn is over. A message the person sent while the turn was running is queued and is not a user entry in the projection, so text that is followed by more assistant
+ *  text is mid-turn and never an answer. "nothing_new" is final (no answer, and none can still appear in the window); "working" is not (the turn may yet end with nothing after). */
+async function earlierAnswer(d: Deps, h: OpenHandle, c: Cursor, base: { name: string; session: string; handle: string }, state: unknown, turn: TurnState, until: number,
+  budget: ((cap: number) => number) | undefined, done: (entry: Entry, fetched?: boolean, words?: number) => { entry: Entry; fetched: boolean; words?: number }) {
+  let turns: Turn[] | ConversationUnavailable | GcError;
+  try { turns = await allTurnsOf(d.gc, h.session, budget?.(4000)) as Turn[]; }
+  catch (e) { if (e instanceof ConversationUnavailable || e instanceof GcError) turns = e; else throw e; }
+  if (turns instanceof GcError) return done({ ...base, status: "transcript_unavailable", state, turn_state: turn, reason: turns.kind }, true);
+  if (turns instanceof ConversationUnavailable) return done({ ...base, status: "transcript_unavailable", state, turn_state: turn, reason: "conversation_unavailable", available_projection: turns.projection }, true);
+  const ms = (t: Turn) => Date.parse(String(t.timestamp ?? ""));
+  let idx = -1;
+  turns.forEach((t, i) => { if (isRole(t, /assistant|agent/i) && ms(t) > h.since && ms(t) <= until) idx = i; });
+  if (idx < 0) return done({ ...base, status: "nothing_new", state, turn_state: turn }, true);
+  let next = idx + 1;
+  while (next < turns.length && isRole(turns[next], /user/i) && TOOL_RESULT.test(String(turns[next].text ?? ""))) next++;   // tool results are not messages
+  const follower = turns[next];
+  const answered = follower ? isRole(follower, /user/i) : turn === "ended";
+  if (!answered) return done({ ...base, status: follower ? "nothing_new" : "working", state, turn_state: turn }, true);
+  const last = turns[idx];
+  const full = clean(last.text), id = replyId(last.timestamp, full);
+  if (c.seen[h.handle] === id) return done({ ...base, status: "nothing_new", state, turn_state: turn, already_reported: id }, true);
+  return done({ ...base, status: "answered", state, turn_state: turn, turn_complete: true, interim: false, reply_id: id, at: last.timestamp, preview: clip(full, PREVIEW_CHARS), untrusted: true,
+    read_more: { tool: "read_more", arguments: { session: h.session, offset: 0, reply_id: id } } }, true, wordCount(full));
 }
 
 /** latest_reply and wait_for_reply with the cross-handle answer. Only their handlers change: their definitions, cursor argument included, are the frozen ones in src/voice.ts. */

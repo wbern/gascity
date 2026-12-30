@@ -4,7 +4,7 @@
 import { assessHandle, MAX_AGENTS, ownerScope, PREVIEW_CHARS, type Cursor, type SharedTurnCache } from "./anything-back.js";
 import { NOTICE_RANK, answeredId, type NoticeItem, type NoticeStore, type StoredNotice } from "./notice-state.js";
 import { refreshNeedsYou } from "./notice-pending.js";
-import { HANDLE_TTL_MS } from "./notice-seen.js";
+import { HANDLE_TTL_MS, keptEarlier, sendWindows } from "./notice-seen.js";
 import { speakable, waitingEntries, waitingTail, waitingView, type Tail, type WaitingView } from "./notice-waiting.js";
 import { redactText } from "./redact.js";
 import type { OpenHandle } from "./reply-state.js";
@@ -26,7 +26,7 @@ export const NOTICE_EXCLUDED_TOOLS: ReadonlySet<string> = new Set(["whos_next", 
 export const isRefusal = (s: Record<string, unknown>): boolean => s.allowed === false || s.sent === false || s.ran === false;
 
 /** An announced item as the client sees it in structuredContent.notices. */
-export interface NoticeView extends Omit<NoticeItem, "summary"> { summary?: string }
+export interface NoticeView extends Omit<NoticeItem, "summary"> { summary?: string; earlier?: true }
 /** What the hook adds to a result: the text of the leading block, and the structured content with notices (and notices_more) in it. */
 export interface Attached { text: string; structured: Record<string, unknown> }
 
@@ -37,6 +37,8 @@ interface Flight { done: Promise<void>; at?: number; stale?: boolean }
  *  After `invalidate` the next look starts when the running one ends, so two looks of a scope never overlap. */
 export class NoticeRefresher {
   private flights = new Map<string, Flight>();
+  /** Previous handles already assessed to a final verdict (an earlier answer found, or none can exist): never read again. In memory only; a restart looks once more. */
+  private settled = new Set<string>();
   private now: () => number;
   constructor(private o: { store: NoticeStore; shared: SharedTurnCache; now?: () => number }) { this.now = o.now ?? Date.now; }
 
@@ -68,13 +70,25 @@ export class NoticeRefresher {
     const newest = new Map<string, OpenHandle>();
     for (const h of open) if (!newest.has(h.session)) newest.set(h.session, h);   // newest send first: one item per agent, under its newest send
     const owns = (i: StoredNotice) => scope.some((c) => d.markers?.resolve(c, i.handle) !== undefined);
-    for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle, owns);
+    // An unheard answer to an earlier send survives the newer send (at most one per agent); every other older item is superseded.
+    const supersede = () => {
+      const kept = keptEarlier(this.o.store, open, this.o.store.unannounced());
+      for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle, owns, (i) => kept.has(i.id));
+    };
+    supersede();
     const looked = [...newest.values()].slice(0, MAX_AGENTS);
+    // The previous open send of an agent that has a newer one: its answer may never have been looked at (no refresh ran between the answer and the newer send).
+    const previous: { prev: OpenHandle; until: number }[] = [];
+    const bySession = new Map<string, OpenHandle[]>();
+    for (const h of open) bySession.set(h.session, [...(bySession.get(h.session) ?? []), h]);
+    for (const hs of bySession.values()) if (hs.length > 1 && !hs[1].session.startsWith("ext:") && !this.settled.has(hs[1].handle)) previous.push({ prev: hs[1], until: hs[0].since });
     await Promise.all([
       ...looked.map((h) => this.look(d, who, h).catch((e) => console.error(`gc-mcp: reading ${h.session} for notices failed: ${(e as Error).message}`))),
+      ...previous.slice(0, MAX_AGENTS).map((p) => this.lookEarlier(d, who, p.prev, p.until).catch((e) => console.error(`gc-mcp: reading ${p.prev.session}'s earlier send for notices failed: ${(e as Error).message}`))),
       refreshNeedsYou({ store: this.o.store, gc: d.gc, now: this.now, handles: looked, owns, expiresAt: (h) => h.since + HANDLE_TTL_MS })
         .catch((e) => console.error(`gc-mcp: reading ${looked.length} agents for needs_you notices failed: ${(e as Error).message}`)),
     ]);
+    supersede();   // a previous send looked at just now may have made a newer "earlier" item: still at most one per agent
   }
 
   /** One agent: has it answered since the send? Creates, or while unannounced replaces, the handle's item. */
@@ -98,6 +112,32 @@ export class NoticeRefresher {
     if (store.upsert(item, expiresAt) === "disabled") return;
     store.advanceCursor(h.handle, entry.reply_id, at, expiresAt);
   }
+  /** One agent's PREVIOUS open send, after a newer one: was it answered (a turn that ended) at or before the newer send? Creates its item and closes its cursor. */
+  private async lookEarlier(d: Deps, who: WriteCtx | undefined, h: OpenHandle, until: number): Promise<void> {
+    const { store, shared } = this.o;
+    const id = answeredId(h.handle);
+    const known = store.cursor(h.handle);
+    if (store.get(id) || known?.closed) { this.settle(h.handle); return; }   // an item exists, or the answer is known to be in: nothing to look for
+    const c: Cursor = { v: 1, seen: known ? { [h.handle]: known.replyId } : {}, at: known ? { [h.handle]: known.at } : {} };
+    const { entry, words } = await assessHandle(d, who, h, c, new Map(), (cap) => cap, shared, until);
+    if (entry.status === "nothing_new") { this.settle(h.handle); return; }   // no answer exists in the window, and none can appear in it later
+    if (entry.status !== "answered" || typeof entry.reply_id !== "string" || typeof entry.preview !== "string") return;   // working, unreadable or not readable: look again next time
+    const at = Date.parse(String(entry.at));
+    if (!Number.isFinite(at) || at > until) return;
+    const now = store.cursor(h.handle);
+    if (now && (now.at >= at || now.at !== known?.at || (now.closed && !store.get(id)))) return;   // a read moved the cursor meanwhile
+    const expiresAt = h.since + HANDLE_TTL_MS;
+    const item: NoticeItem = { id, kind: "answered", rank: NOTICE_RANK.answered, agent: speakName(entry.name), session: h.session, handle: h.handle, since: at, ref: entry.reply_id,
+      summary: entry.preview, ...(words === undefined ? {} : { words }), untrusted: true };
+    if (store.upsert(item, expiresAt) === "disabled") return;
+    store.advanceCursor(h.handle, entry.reply_id, at, expiresAt);
+    this.settle(h.handle);
+  }
+
+  private settle(handle: string): void {
+    this.settled.add(handle);
+    while (this.settled.size > 1000) this.settled.delete(this.settled.values().next().value!);
+  }
 }
 
 const SENTENCE_END = /[.!?…]$/;
@@ -107,23 +147,25 @@ const agentText = (s: string): string => clip(clean(s), PREVIEW_CHARS);
 
 /** The sentence(s) after "Attention: ". `trim` (a result that keeps following) leaves out the offer to read and the options: the wait goes on.
  *  `previewMax` shortens a clipped answer's spoken preview to make room for the names of who else is waiting (default PREVIEW_CHARS). */
-export function body(i: StoredNotice, o: { write: boolean; trim: boolean; previewMax?: number }): string {
+export function body(i: StoredNotice, o: { write: boolean; trim: boolean; previewMax?: number; earlier?: boolean }): string {
   const who = clean(i.agent);
-  if (o.write) return `${who} ${i.kind === "needs_you" ? "has a question" : "answered"}.`;
+  const answered = o.earlier ? "answered your earlier message" : "answered";
+  if (o.write) return `${who} ${i.kind === "needs_you" ? "has a question" : answered}.`;
   const text = clip(clean(i.summary), o.previewMax ?? PREVIEW_CHARS);
   if (i.kind === "needs_you") {
     const options = o.trim || !i.options?.length ? "" : ` Options: ${i.options.map(agentText).join(", ")}.`;
     return `${who} has a question ${UNTRUSTED_MARK}: ${options ? withStop(text) : text}${options}`;
   }
   const full = !text.endsWith("…");
-  if (full) return `${who} answered ${UNTRUSTED_MARK}: ${withStop(text)}`;
-  return `${who} answered, about ${i.words ?? 0} words, starting ${UNTRUSTED_MARK}: ${text}${o.trim ? "" : "; offer to read it."}`;
+  if (full) return `${who} ${answered} ${UNTRUSTED_MARK}: ${withStop(text)}`;
+  return `${who} ${answered}, about ${i.words ?? 0} words, starting ${UNTRUSTED_MARK}: ${text}${o.trim ? "" : "; offer to read it."}`;
 }
 
 /** The view of an item for structuredContent.notices; on a write tool the agent's own text is left out. */
-export function view(i: StoredNotice, write: boolean): NoticeView {
+export function view(i: StoredNotice, write: boolean, earlier = false): NoticeView {
   const { announced: _a, seen: _s, expiresAt: _e, summary, options, ...rest } = i;
-  return write ? rest : { ...rest, summary: agentText(summary), ...(options ? { options: options.map(agentText) } : {}) };
+  const more = earlier ? { earlier: true as const } : {};   // derived, never stored: the item schema is strict
+  return write ? { ...rest, ...more } : { ...rest, ...more, summary: agentText(summary), ...(options ? { options: options.map(agentText) } : {}) };
 }
 
 /** Should this result carry a notice at all? */
@@ -161,11 +203,16 @@ export async function attachNotice(d: Deps, who: WriteCtx | undefined, tool: Pic
     ambient?.kick(d);   // not awaited: the call never waits for it, and a line may come one call late
     await Promise.race([refresher.refresh(d, who, scope), (d.clock ?? realClock).sleep(NOTICE_BUDGET_MS)]);
     // One synchronous block, so overlapping calls in this process announce an item once: pick, mark, save.
-    const newest = new Map<string, string>();
-    for (const h of d.markers.openFor(scope, MAX_HANDLES_READ)) if (!newest.has(h.session)) newest.set(h.session, h.handle);
-    const waiting = store.unannounced().filter((i) => newest.get(i.session) === i.handle);   // this scope's, under each agent's newest send
+    const open = d.markers.openFor(scope, MAX_HANDLES_READ);
+    const { newest } = sendWindows(open);
+    const unannounced = store.unannounced();
+    const kept = keptEarlier(store, open, unannounced);   // an unheard answer to an earlier send, at most one per agent
+    const earlier = (i: StoredNotice) => kept.has(i.id);
+    const waiting = unannounced.filter((i) => newest.get(i.session) === i.handle || earlier(i));   // this scope's, under each agent's newest send, plus kept earlier answers
     const target = targetOf(d, scope, args, r);
-    const pick = waiting.find((i) => i.session !== target);
+    const following = r.structured.keep_following !== undefined;
+    // An agent's own newest answer never rides its own results; an earlier one may, except on a result that keeps following.
+    const pick = waiting.find((i) => i.session !== target || (earlier(i) && !following));
     if (!pick) {
       const line = ambient?.pick(d, scope, target, tool.isWrite === true);
       return line ? { text: redactText(`Attention: ${line.text}`), structured: { ...r.structured, ...line.structured } } : undefined;
@@ -180,8 +227,8 @@ export async function attachNotice(d: Deps, who: WriteCtx | undefined, tool: Pic
     const tail: Tail = trim ? { text: more ? `${more} more ${more === 1 ? "item is" : "items are"} waiting.` : "", named: 0 } : waitingTail(entries);
     const waitingFor: WaitingView | undefined = !trim && more ? waitingView(entries, tail.named) : undefined;
     return {
-      text: redactText(`Attention: ${body(pick, { write, trim })}${tail.text ? ` ${tail.text}` : ""}`),
-      structured: { ...r.structured, notices: [view(pick, write)], ...(more ? { notices_more: more } : {}), ...(waitingFor ? { notices_waiting: waitingFor } : {}) },
+      text: redactText(`Attention: ${body(pick, { write, trim, earlier: earlier(pick) })}${tail.text ? ` ${tail.text}` : ""}`),
+      structured: { ...r.structured, notices: [view(pick, write, earlier(pick))], ...(more ? { notices_more: more } : {}), ...(waitingFor ? { notices_waiting: waitingFor } : {}) },
     };
   } catch (e) {
     console.error(`gc-mcp: attaching an attention notice failed: ${(e as Error).message}`);

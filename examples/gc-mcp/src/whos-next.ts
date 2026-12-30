@@ -1,6 +1,7 @@
 // Attention notices: whos_next, the pull side. The person asks "who's next?" and gets the ONE best unseen item, announced or not, starting with the item itself:
 // no list and no preamble (decision D11). Who else is waiting comes last, by name (notice-waiting.ts). Reading an item out marks it announced and seen, so it never rides a later notice.
 import { body, callerScope, view } from "./notices.js";
+import { sendWindows } from "./notice-seen.js";
 import { speakable, waitingEntries, waitingTail, waitingView, MAX_NAMED, type Tail } from "./notice-waiting.js";
 import { PREVIEW_CHARS } from "./anything-back.js";
 import { redactText } from "./redact.js";
@@ -33,6 +34,8 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
       const scope = callerScope(d, who);
       if (scope.length) await refresher.refresh(d, who, scope);   // never raced against a budget: the person asked for this answer
       const owns = (handle: string) => scope.some((c) => markers.resolve(c, handle) !== undefined);
+      const newest = sendWindows(markers.openFor(scope, 50)).newest;
+      const earlier = (i: { session: string; handle: string }) => newest.has(i.session) && newest.get(i.session) !== i.handle;   // an answer to an older send, still unheard
       const waiting = store.enabled ? store.unseen().filter((i) => owns(i.handle)) : [];
       const pick = waiting[0];
       if (!pick && store.enabled && d.ambient?.eligible(who?.principal ?? who?.client)) {
@@ -48,20 +51,20 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
       const others = speakable(d, waiting.slice(1));
       const more = others.length;
       const entries = waitingEntries(pick, others);
-      const { text, tail } = whosNextFit(pick, entries);
+      const { text, tail } = whosNextFit(pick, entries, earlier(pick));
       return {
         text: redactText(text),
-        structured: { notices: [view(pick, false)], ...(more ? { notices_more: more, notices_waiting: waitingView(entries, tail.named) } : {}) },
+        structured: { notices: [view(pick, false, earlier(pick))], ...(more ? { notices_more: more, notices_waiting: waitingView(entries, tail.named) } : {}) },
       };
     }),
   }];
 }
 
 /** The item with the tail after it, at most SPOKEN_MAX characters when it can be: three names, then two, then one; then a clipped answer gives up preview. A question is never shortened. */
-export function whosNextFit(pick: Parameters<typeof body>[0], entries: Parameters<typeof waitingTail>[0]): { text: string; tail: Tail } {
+export function whosNextFit(pick: Parameters<typeof body>[0], entries: Parameters<typeof waitingTail>[0], earlier = false): { text: string; tail: Tail } {
   const join = (previewMax: number, count: number) => {
     const tail = waitingTail(entries, count);
-    return { text: `${body(pick, { write: false, trim: false, previewMax })}${tail.text ? ` ${tail.text}` : ""}`, tail };
+    return { text: `${body(pick, { write: false, trim: false, previewMax, earlier })}${tail.text ? ` ${tail.text}` : ""}`, tail };
   };
   for (let count = Math.min(MAX_NAMED, entries.length); count >= 1; count--) {
     const out = join(PREVIEW_CHARS, count);

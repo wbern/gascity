@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   above. The tool gains optional `snapshot` and `offset` and its line limit rises from 120 to 1000. Snapshots are
   redacted, in memory only, bound to the caller and name, and expire. The tool definition changes, so Claude's
   "Always allow" for this one tool resets once at deploy (re-allow logged in the gc-mcp runbook).
+- **Fork-only: gc-mcp attention notices keep an unheard earlier answer when a newer send supersedes it.**
+  An agent's answer that was never announced or read used to be dropped as soon as the
+  person sent that agent something new, and a notice about an agent never rode a result
+  about that same agent. Now one unheard earlier answer per agent (a turn that ended, at
+  or before the newer send) survives, and may ride that agent's own send or final wait
+  result as "<agent> answered your earlier message". Only with
+  `GC_MCP_ATTENTION_NOTICES`; no tool definition changes and no stored-state format change.
 
 - **Fork-only: gc-mcp freezes the voice-loop tool definitions (allow once).**
   Clients ask "allow this tool?", and Claude is reported to reset an "Always

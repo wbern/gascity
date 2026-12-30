@@ -40,3 +40,10 @@ export function waitTranscript(gc: GcClient, id: string, since: number, onPage?:
   return turns.filter(t => String(t.text ?? '').trim() !== '' && !/^\s*\[[A-Za-z_ -]{1,24}\]\s*$/.test(String(t.text ?? '')));
  };
 }
+
+/** Every turn of a session's latest conversation segment, any role (assistant text, the person's own messages, tool results), without the placeholder lines. Notices use it to tell an
+ * answer (followed by the person's next message) from mid-turn text. Throws ConversationUnavailable for a fallback projection. */
+export async function allTurnsOf(gc: GcClient, id: string, timeoutMs?: number): Promise<TranscriptTurn[]> {
+ const page: any = await gc.get(`/session/${encodeURIComponent(id)}/transcript`, {format:'conversation',tail:1}, timeoutMs, TRANSCRIPT_MAX_BYTES);
+ return conversationTurns(page).filter(t => String(t.text ?? '').trim() !== '' && !/^\s*\[[A-Za-z_ -]{1,24}\]\s*$/.test(String(t.text ?? '')));
+}

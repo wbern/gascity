@@ -132,7 +132,7 @@ describe("attention notices: answered", () => {
     expect(got.att!.structured.notices).toEqual([expect.objectContaining({ summary: "Final answer." })]);
   });
 
-  it("a new send supersedes the old handle's unannounced item", async () => {
+  it("a new send keeps the old handle's unheard answer as an earlier item and supersedes it only once it is no longer news (gcw-569gk)", async () => {
     const w = world();
     const h1 = w.send("s1");
     w.reply("s1", "Answer to the first send.");
@@ -141,22 +141,37 @@ describe("attention notices: answered", () => {
     w.advance(1_000);
     const h2 = w.send("s1");
     w.advance(11_000);
-    expect((await w.call()).att).toBeUndefined();
-    expect(w.store.get(answeredId(h1))).toBeUndefined();
+    const early = await w.call();
+    expect(early.att!.text).toBe(`Attention: luna answered your earlier message ${UNTRUSTED_MARK}: Answer to the first send.`);
+    expect(handleOfNotice(early.att!.structured as any)).toBe(h1);
     w.reply("s1", "Answer to the second send.");
     w.advance(11_000);
     const got = await w.call();
     expect(handleOfNotice(got.att!.structured as any)).toBe(h2);
   });
 
-  it("a send made inside the refresh's 10 s still supersedes at once: the old handle's item is not announced", async () => {
+  it("a read of the old answer before the new send closes it: the new send supersedes nothing that is still news", async () => {
+    const w = world();
+    const h1 = w.send("s1");
+    w.reply("s1", "Answer to the first send.");
+    await w.call({ structured: { id: "s1" } });
+    await w.real("latest_reply", { session: "s1" });
+    w.advance(1_000);
+    w.send("s1");
+    w.advance(11_000);
+    expect((await w.call()).att).toBeUndefined();
+    expect(w.store.get(answeredId(h1))?.seen).toBe(true);
+  });
+
+  it("a send made inside the refresh's 10 s: the old handle's unheard answer is announced as an earlier one at once", async () => {
     const w = world();
     const h1 = w.send("s1");
     w.reply("s1", "Answer to the first send.");
     await w.call({ structured: { id: "s1" } });          // refreshed just now; the item for h1 exists
     w.send("s1");                                          // no time passes, so the next call reuses that refresh
-    expect((await w.call()).att).toBeUndefined();
-    expect(w.store.get(answeredId(h1))?.announced).toBe(false);
+    const got = await w.call();
+    expect(got.att!.text).toContain("answered your earlier message");
+    expect(w.store.get(answeredId(h1))?.announced).toBe(true);
   });
 
   it("an agent still working is not news", async () => {
