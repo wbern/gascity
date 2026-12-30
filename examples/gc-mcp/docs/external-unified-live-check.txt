@@ -1,0 +1,72 @@
+GC_MCP_EXTERNAL_UNIFIED live check, 2026-12-30 (GC3 / clodcod, Linux), tmux 3.6, node v24.18.0, Claude Code 2.1.322.
+Driver: scripts/live-external-unified.mjs. It uses a REAL tmux server of its own (tmux -L gcmcplive<random>, never any other socket; only that server is killed),
+REAL ps, REAL /proc and REAL state files, and the real tool handlers (send_to_session, wait_for_reply, peek_external_session) with the real clock. The OAuth and HTTP layers are
+covered by test/external-unified.test.ts and are not part of this run. Handles and snapshot ids are replaced by <handle> and <snapshot>; long lines are cut.
+
+What each run shows
+  1. fake agent + provider state dir configured   -> turn_complete via provider_idle
+  2. fake agent, no state dir                      -> terminal_quiet after the settle window, never turn_complete
+  3. fake agent, scrollback saturated (history-limit 200, 420 lines of output) -> delta "approximate", said in the answer; tmux itself had dropped the oldest lines
+  4. real Claude Code panes                        -> see the findings at the end
+
+=== 1. node scripts/live-external-unified.mjs --agent fake --state-dirs on
+tmux -L gcmcplive<rand>: agent=fake, provider state dirs: /tmp/gcmcp-live-<rand>/sessions
+unlocked
++1.5s send: {"ok":true,"sent":true,"found":true,"id":"ext:gcmcplive<rand>:0:steve","session":"ext:gcmcplive<rand>:0:steve","name":"steve","source":"external","length":16,"handle":"<h>","delivery":"typed","completion":"not_proven",
++9.3s wait -> reply_available=true turn_complete=true evidence=provider_idle reason=- quiet_ms=- total_chars=36980 keep_following=false
+paragraph 000: lorem ipsum dolor sit amet, consectetur adipiscing elit, More: call peek_external_session with name steve, snapshot <snapshot>, offset 90.
++9.5s paged 11 pages; total_chars=36980; reassembled=36980; final offset=36980
+coverage: every paragraph/number is present
+snapshot is one per handle: <snapshot> (turn_complete=true, evidence=provider_idle)
+
+=== 2. node scripts/live-external-unified.mjs --agent fake --state-dirs off
+tmux -L gcmcplive<rand>: agent=fake, provider state dirs: none (terminal fallback only)
+unlocked
++1.4s send: {"ok":true,"sent":true,"found":true,"id":"ext:gcmcplive<rand>:0:steve","session":"ext:gcmcplive<rand>:0:steve","name":"steve","source":"external","length":16,"handle":"<h>","delivery":"typed","completion":"not_proven",
++13.7s wait -> reply_available=true turn_complete=- evidence=terminal_quiet reason=- quiet_ms=6081 total_chars=36980 keep_following=false
+paragraph 000: lorem ipsum dolor sit More: call peek_external_session with name steve, snapshot <snapshot>, offset 55.
++13.9s paged 11 pages; total_chars=36980; reassembled=36980; final offset=36980
+coverage: every paragraph/number is present
+snapshot is one per handle: <snapshot> (turn_complete=false, evidence=terminal_quiet)
+
+=== 3. node scripts/live-external-unified.mjs --agent fake --state-dirs on --history-limit 200
+tmux -L gcmcplive<rand>: agent=fake, provider state dirs: /tmp/gcmcp-live-<rand>/sessions
+unlocked
++1.4s send: {"ok":true,"sent":true,"found":true,"id":"ext:gcmcplive<rand>:0:steve","session":"ext:gcmcplive<rand>:0:steve","name":"steve","source":"external","length":16,"handle":"<h>","delivery":"typed","completion":"not_proven",
++9.3s wait -> reply_available=true turn_complete=true evidence=provider_idle reason=- quiet_ms=- total_chars=21297 keep_following=false
+delta=approximate capped=false
++9.4s paged 7 pages; total_chars=21297; reassembled=21297; final offset=21297
+coverage: 178 MISSING (expected: tmux itself dropped the oldest lines of a saturated scrollback; the answer says delta approximate)
+snapshot is one per handle: <snapshot> (turn_complete=true, evidence=provider_idle)
+
+=== 4a. node scripts/live-external-unified.mjs --agent claude   (CLAUDE_CONFIG_DIR=~/.claude, state dir ~/.claude/sessions)
+tmux -L gcmcplive<rand>: agent=claude, provider state dirs: /home/fishyguy/.claude/sessions
+claude pane ready:
+unlocked
++4.0s send: {"ok":true,"sent":true,"found":true,"id":"ext:gcmcplive<rand>:0:steve","session":"ext:gcmcplive<rand>:0:steve","name":"steve","source":"external","length":78,"handle":"<h>","delivery":"typ
++7.3s wait -> reply_available=true turn_complete=true evidence=provider_idle reason=- quiet_ms=- total_chars=1128 keep_following=false
++7.3s paged 2 pages; total_chars=1128; reassembled=1126; final offset=1128
+coverage: 2394 MISSING
+
+=== 4b. node scripts/live-external-unified.mjs --agent claude --claude-config-dir ~/.claude-client
+tmux -L gcmcplive<rand>: agent=claude, provider state dirs: /home/fishyguy/.claude-client/sessions
+claude pane ready:
+unlocked
++2.9s send: {"ok":true,"sent":true,"found":true,"id":"ext:gcmcplive<rand>:0:steve","session":"ext:gcmcplive<rand>:0:steve","name":"steve","source":"external","length":78,"handle":"<h>","delivery":"typed","completion":"no
++10.7s wait -> reply_available=true turn_complete=- evidence=terminal_quiet reason=- quiet_ms=6172 total_chars=771 keep_following=false
++10.8s paged 2 pages; total_chars=771; reassembled=769; final offset=771
+coverage: 2394 MISSING
+
+=== Findings
+ * 1: busy -> idle in a real <pid>.json written by a real process under a real pane. The file passed every check (pid equals its name, startedAt before Enter, procStart equal to field 22 of
+   /proc/<pid>/stat, statusUpdatedAt after Enter, two idle looks 1.5 s apart). 420 paragraphs (36,980 characters) came back as one snapshot read in 11 pages that tile it; every paragraph is present.
+ * 2: with no state directory the same script ends as terminal_quiet after 6 s of stillness (quiet_ms 6081), reply_available true, no turn_complete, and the answer carries the call that resumes.
+ * 3: a saturated scrollback is not trusted by position, the first words are not in what tmux kept, so the answer is the last part of the terminal and says "the exact start was not found".
+ * 4: REAL CLAUDE CODE PANES (2.1.322). Two findings, one limitation:
+     - Claude Code runs on the ALTERNATE SCREEN (alternate_on=1). tmux keeps no scrollback for it, so only the visible screen can be read: the answer says so ("Only the visible screen can be read.")
+       and sets delta "approximate". A long reply that has scrolled out of Claude Code's own viewport is NOT recoverable through tmux. The provider_idle/terminal_quiet turn end is unaffected.
+     - The real provider state file (~/.claude/sessions/<pid>.json, found among the pane's descendants) was accepted by every check in 4a (provider_idle). In 4b the turn failed at once
+       ("Not logged in", the file never showed a busy phase after Enter), so the rule correctly did NOT call it complete, and the quiet-terminal fallback answered (terminal_quiet).
+     - LIMITATION: this host has no Claude login (claude auth status: loggedIn false for both config directories), so no real model reply was produced: the long-reply paging was NOT
+       verified against a real Claude Code, and no Codex pane was run. The first-lines anchor on a real TUI is therefore still unverified (65% confidence, as the bead said). What would settle it:
+       the same command on a host where claude is logged in, e.g. node scripts/live-external-unified.mjs --agent claude --claude-config-dir <logged-in dir>.

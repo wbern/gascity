@@ -539,7 +539,7 @@ stale file can never end a turn. `busy` always blocks (b). (b) Otherwise the pan
 name, ONE per handle, replaced in place, never spending the per-name slots), and the first page comes back: the whole text when it fits the voice budget, else a spoken page with the exact
 `peek_external_session` call (`name`, `snapshot`, `offset`) that reads on. The position is trusted only when the alternate screen is off, history did not shrink or fill, and the first lines still
 hold the first 32 characters of what was sent; otherwise that text is searched for in the whole history; otherwise the last 1000 lines come back and `delta: "approximate"` says so (on the alternate
-screen only the visible screen can be read). A retried wait without `after_reply_id` returns the same `reply_id` and snapshot; `after_reply_id` means "wait until the pane differs from the one
+screen only the visible screen can be read; live, Claude Code 2.1.322 draws on the alternate screen, so for it only what is on its screen at that moment can be returned, see `docs/external-unified-live-check.txt`). A retried wait without `after_reply_id` returns the same `reply_id` and snapshot; `after_reply_id` means "wait until the pane differs from the one
 delivered as that reply".
 
 **Waits and the unlock.** Every wait is gated first and audited as `external_peek` (`wait`, `wait_reply`, ...), and never resets the idle timer. A lock landing mid-chain ends the chain with
