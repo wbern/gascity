@@ -6,6 +6,7 @@
 // With no open handles in scope both tools answer exactly as before.
 import { z } from "zod";
 import { readVerdict } from "./access.js";
+import { isExtKey, parseKey } from "./external-route.js";
 import { GcError } from "./gc-client.js";
 import { redactText } from "./redact.js";
 import type { OpenHandle } from "./reply-state.js";
@@ -67,7 +68,7 @@ export function ownerScope(ownerIds: readonly (string | undefined)[]): (clientId
   return (id) => (!id ? [] : owners.includes(id) ? [...owners] : [id]);
 }
 
-type Status = "answered" | "new_output" | "working" | "waiting_for_input" | "reporting_error" | "nothing_new" | "state_unknown" | "transcript_unavailable" | "not_readable";
+type Status = "answered" | "new_output" | "working" | "waiting_for_input" | "reporting_error" | "nothing_new" | "state_unknown" | "transcript_unavailable" | "not_readable" | "external";
 const NEWS: readonly Status[] = ["answered", "new_output", "waiting_for_input", "reporting_error"];
 type Looked = Turn[] | ConversationUnavailable | GcError;
 /** One call's reads, per session: anything-back's own, never shared between calls. */
@@ -105,6 +106,7 @@ function phrase(e: Entry): string {
     case "state_unknown": return `${n}'s state could not be read`;
     case "transcript_unavailable": return `${n}'s reply cannot be read here`;
     case "not_readable": return `${n} is not readable here`;
+    case "external": return `${n} is an external agent; wait on its handle`;
   }
 }
 
@@ -225,14 +227,17 @@ export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): Too
   const aggregate = (kind: "latest" | "wait") => guard(async ({ a, c, open }: { a: Record<string, unknown>; c: Cursor; open: OpenHandle[] }) => {
     const newest = new Map<string, OpenHandle>();
     for (const h of open) if (!newest.has(h.session)) newest.set(h.session, h);   // open is newest first: one answer per agent, under its newest send
-    const agents = [...newest.values()];
+    // An external agent's handle is listed (with the wait call) only to an unlocked caller, and never read here; with the switch off it is not listed at all.
+    const external = [...newest.values()].filter((h) => isExtKey(h.session) && d.unified !== undefined && who !== undefined && d.unified.unlocked(who)).slice(0, MAX_AGENTS)
+      .map((h): Entry => ({ name: clip(parseKey(h.session, d.unified!.sockets)?.name ?? "external", 60), session: h.session, handle: h.handle, status: "external", source: "external", continue_wait: { tool: "wait_for_reply", arguments: { handle: h.handle } } }));
+    const agents = [...newest.values()].filter((h) => !isExtKey(h.session));
     const picked = agents.slice(0, MAX_AGENTS), omitted = agents.length - picked.length;
     const cache: Cache = new Map();
     let fetches = 0;
     const round = async (budget?: (cap: number) => number) => {
       const looks = await Promise.all(picked.map((h) => assessHandle(d, who, h, c, cache, budget)));
       fetches += looks.filter((l) => l.fetched).length;
-      return looks.map((l) => l.entry);
+      return [...looks.map((l) => l.entry), ...external];
     };
     if (kind === "latest") return answer(await round(), c, omitted, { fetches });
     const start = clock.now();

@@ -197,9 +197,10 @@ export function taskRuntime(store: GcTaskStore): TaskRuntime {
  * Runs a tool for a request that may take a task. Only wait_for_reply (with a handle, and only when one short look does not already
  * hold the final answer) becomes a task; every gate has run before a task exists. send_to_session never does (gcw-nlcd0).
  */
-export async function runMaybeAsTask(t: ToolDef, args: Record<string, unknown>, ctx: ServerContext, tasks: TaskRuntime | undefined, who: WriteCtx | undefined): Promise<ToolResult | { task: CallToolResult }> {
+export async function runMaybeAsTask(t: ToolDef, args: Record<string, unknown>, ctx: ServerContext, tasks: TaskRuntime | undefined, who: WriteCtx | undefined, isExternal?: (handle: string) => boolean): Promise<ToolResult | { task: CallToolResult }> {
   const declared = !!tasks && declaresTasksExtension(ctx) && !!who?.principal;
-  if (declared && t.name === "wait_for_reply" && typeof args.handle === "string") {
+  // An external agent's handle is never a task (decided by the marker's ext: prefix, before any probe): its probe is built with read scope and no token family, so it would read as locked forever.
+  if (declared && t.name === "wait_for_reply" && typeof args.handle === "string" && !isExternal?.(args.handle)) {
     const r = await t.handler({ ...args, max_seconds: 1 });
     const first = r.structured as Record<string, unknown>;
     if (first.turn_complete === true || first.continue_wait === undefined || isFailureReason(first.reason)) return r;

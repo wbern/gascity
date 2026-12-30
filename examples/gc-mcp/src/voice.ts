@@ -356,6 +356,13 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       return cancelled();
     }
     const stopped = trackingStatus(); if (stopped) return stopped;
+    // GC_MCP_EXTERNAL_UNIFIED: a handle whose send went to an external terminal is waited on there (cancel, unknown handle and a conflicting boundary are answered above, without tmux).
+    if (d.unified && who && tracked && a.handle && d.unified.isExternalHandleKey(tracked.session)) return d.unified.wait(who, { handle: a.handle, max_seconds: wait / 1000, ...(a.after_reply_id ? { after_reply_id: a.after_reply_id } : {}) }, tracked);
+    if (d.unified && who && !tracked && a.session) {
+      const routed = await d.unified.route(who, { session: a.session, flag: "found" });
+      if (routed.kind === "refuse") return routed.result;
+      if (routed.kind === "external") return d.unified.waitByName(who, routed.name, { max_seconds: wait / 1000, since: a.since, after_reply_id: a.after_reply_id });
+    }
     // A send whose request Gas City had not settled is read once before waiting (gcw-egwly): a failed delivery is said now, not after a wait for a reply that cannot come.
     const unsettled = tracked && a.handle ? d.markers?.requestOf(client, a.handle) : undefined;
     if (unsettled?.state === "unresolved" && unsettled.requestId && unsettled.cursor && who && d.writes) {
@@ -376,7 +383,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       catch (e) { const stopped = trackingStatus(); if (stopped) return stopped; if (e instanceof GcError && e.kind === "timeout") return timedOut(); throw e; }
       const stoppedAfterLookup = trackingStatus(); if (stoppedAfterLookup) return stoppedAfterLookup;
       if (clock.now() >= deadline) return timedOut();
-      if ("say" in f) return { ...f.say, structured: { ...f.say.structured, waited_ms: clock.now() - start } };
+      if ("say" in f) { const said = { ...f.say, structured: { ...f.say.structured, waited_ms: clock.now() - start } }; return d.unified && who ? d.unified.noteLocked(who, said, "found") : said; }
       if (tracked && String(f.hit.id) !== tracked.session) return { text: "The original send target is unavailable. This handle cannot follow a replacement agent. Do not resend automatically.", structured: { found: false, reason: "handle_target_unavailable", complete: false, completion: "not_proven", handle: a.handle } };
       const hit = f.hit, label = clip(clean(labelOf(hit)), 60);
       // "since when": the caller's marker, else the last time THIS client sent to this session, else now (the next reply from here on)

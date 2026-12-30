@@ -246,6 +246,14 @@ outside this server, so `readOnlyHint: true` is truthful), but they sit behind t
 (it resets the step-up idle timer, up to the hard cap) and is audited as a write. On Always allow, text injected through another connector could read an external terminal and keep the unlock window
 open with no prompt. Recommendation: leave both on Needs approval unless you accept that. Whether a gated read should reset the idle timer at all is a later decision.
 
+**With `GC_MCP_EXTERNAL_UNIFIED=1`, two Always-allowed tools reach external terminals.** `send_to_session` then also types into an external agent when the person names one
+(`external:<name>`, or the plain name when no city session has it), and `wait_for_reply` returns that agent's terminal text. Both work **only while the caller is unlocked** (locked, they answer
+`Locked.` and touch no tmux, ps or file), and no tool definition changes: there is no re-allow line for the switch. This widens what an Always-allowed `send_to_session` can do, the same way
+it can already type into every city session: while unlocked, text injected through another connector could type into an external terminal. A wait never resets the unlock's idle timer
+(a peek and a send still do), so an Always-allowed wait cannot keep the window open. Hands-free paging of a long external reply needs `peek_external_session` on **Always allow** (the reply
+comes back as the first page; the rest is read with `peek_external_session`, name, snapshot and offset); on Needs approval the person approves each page. Leave the switch off (the default)
+if you do not accept that.
+
 **Annotations.** Every tool states `readOnlyHint`, `destructiveHint` and `openWorldHint`. Writes say `readOnlyHint: false` and `destructiveHint: true`; `unlock` and `lock_now` change only this
 server's own state (`destructiveHint: false`, `openWorldHint: false`). The hints are advisory (MCP schema), and the server never lowers `destructiveHint` to save a prompt.
 
@@ -385,6 +393,9 @@ The remaining switches, each with the default shown; anything but `0` or `1` sto
 | `GC_MCP_AMBIENT_AGENTS` | empty | Comma list of exact qualified agent names (at most 8, no `*`) that ambient notices may speak about, e.g. `gas-city-wbern/architect,gas-city-infra/devops`. Each becomes a server-side `actor=` filter on `/events`. With the flag on and none listed, startup logs `ambient notices on, no agents listed: nothing is announced`. A name the read deny list matches is dropped with a warning |
 | `GC_MCP_VOICE_REPLY_BUDGET` | `1` | `wait_for_reply` returns a `reply_words` send's final reply whole when it fits `clamp(reply_words*8, 280, 1200)` characters, saying to speak it as-is; longer replies, sends without `reply_words` and interim progress keep the spoken page |
 | `GC_MCP_VOICE_HOLD_S` | unset | Whole seconds, 21 to 120, otherwise the service refuses to start. A legacy-era request (no Tasks) may hold one `wait_for_reply` up to this long instead of 20 s: the definition never changes (its description names no maximum and its schema maximum is the constant 120); one wait may be held up to N, and a `continue_wait` on a keep_following result (and on a `send_to_session` wait) asks for N. `send_to_session`'s own schema, a Tasks-era request and the anything-back wait cap are unchanged. Keep N below the edge's `proxy_read_timeout` (195 s in the GC2 template); a client that aborts a long call shows as one spoken error, and the wait is read-only, so retrying is safe |
+| `GC_MCP_EXTERNAL_UNIFIED` | `0` | `1` lets `send_to_session` and `wait_for_reply` serve the owner's external agents too (see "Unified send and wait" under External sessions). Needs `GC_MCP_EXTERNAL_TMUX_SOCKETS` (refused at startup without it) and, because a send handle's key carries the tmux server name, no `_` in any listed server name. Only `0` or `1`. Off: nothing is built, and every result, definition and notice is byte-identical to before. No tool definition changes either way: no re-allow. Startup logs `EXTERNAL UNIFIED ON ...` |
+| `GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS` | unset | Comma-separated absolute directories that hold `<pid>.json` files an agent program writes about its own state (for Claude Code: `<CLAUDE_CONFIG_DIR>/sessions`, e.g. `/home/me/.claude/sessions`). Unset: no provider signal, only the quiet-terminal fallback. Only read with `GC_MCP_EXTERNAL_UNIFIED=1`; a relative path or one with `..` refuses to start. The gc-mcp user must be able to read them |
+| `GC_MCP_EXTERNAL_SETTLE_MS` | `6000` | Milliseconds a terminal must stay unchanged before it counts as quiet (`terminal_quiet`): 2000 to 60000, otherwise refuses to start. Only with `GC_MCP_EXTERNAL_UNIFIED=1` |
 | `GC_MCP_VOICE_QUIET_FOLLOW` | `0` | Legacy era only. A keep_following result (an empty wait window) carries the text `No news yet. Say nothing; call wait_for_reply again now.` as its first block instead of no text, a directive to the model rather than speech. A result with a reply in hand, or past the budget, is unchanged. If the app speaks it aloud, set it back to `0` |
 | `GC_MCP_CATALOG` | `1` | Lists `list_skills` (the skills catalog, or one agent's skills, with scope, origin and receiving agents), `read_skill` (a skill's SKILL.md or another of its files, in spoken or chat pages with `continue_read`) and `agent_info` (one agent's description, provider and model, state, held work, skills and prompt template). `0`: none of the three is listed, so tools/list is exactly as before |
 Not verified: how ChatGPT voice mode treats tool latency and the acknowledgement; whether the transcript's assistant turns arrive in the shape the tests model; the 1.5 s poll interval against a busy supervisor.
@@ -497,6 +508,56 @@ A send also records `length` and the 80-character redacted preview, like `send_t
 **Residual risk.** A shared session is the owner's own agent with the owner's permissions: typed text is a prompt it may act on. A send is not
 journaled or deduplicated, has no reply tracking (`peek_external_session` is the way to see the answer), and does not check whether the agent is
 mid-turn or showing a menu, where `Enter` may pick the highlighted option. The pane is redacted best effort, like `run_command`'s output.
+
+#### Unified send and wait (`GC_MCP_EXTERNAL_UNIFIED=1`, OFF by default)
+
+With the switch on, the person says the name they already use: `send_to_session` types into an external agent and returns a handle, and `wait_for_reply` on that handle says when it is done and
+returns what it printed. The model learns nothing new. Where to set it: on the Mac, in `~/.config/gc-mcp/env` (the env file the service reads), e.g. `GC_MCP_EXTERNAL_UNIFIED=1`; on GC3 the unit's
+environment. Needs `GC_MCP_EXTERNAL_TMUX_SOCKETS`; the unlock still gates every external call.
+
+**Which agent does a name mean.** A handle of an external send is external. `external:<name>` is external only. A plain name is external only when the caller holds `gc:write`, is unlocked, and an
+external agent has exactly that name (the lookup is capped at 1.5 s; a timeout means "no external names"); a city session with that exact name makes it ambiguous and nothing is done (the answer
+offers `external:<name>` and the city id); an incomplete city list refuses rather than guesses. No name is always the city default. Locked, an unmatched name gets the city's "no match" plus
+`external_locked: true` and "External agents are locked; unlock to check them." (said for every unmatched name, so it reveals nothing). `session_state`, `latest_reply`, `read_more`,
+`list_sessions` and `catch_up` do no routing: an external name gets their unchanged no-match answer.
+
+**The send.** Same gate and audit as `send_to_external_session` (`external_send`, length, preview; a rejected send is audited with its reason). It records the pane (`#{pane_id}`, `#{pane_pid}`)
+and where its cursor stood, makes the handle (key `ext:<tmux server>:<tmux session number>:<name>`), types the line, hashes the screen, presses Enter, and answers
+`sent: true, handle, source: "external", delivery: "typed", completion: "not_proven", continue_wait`. `intent: interrupt_now` is refused (nothing typed); `follow_up` is typed as is and reported
+as `requested_intent`. An identical send within 60 s returns the first result with `replayed: true` unless `repeat` (and a replay after `lock_now` answers Locked, never the cached text).
+`send_to_external_session` calls the same function and also returns the handle.
+
+**When is the turn over.** (a) With `GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS`: the agent program's own state file, found among the pane's process and its descendants (`ps -A -o pid=,ppid=`, depth 4, 64
+processes; the shallowest process with a file wins, two at one depth mean no signal). The file must be a regular file (no symlink, at most 64 KiB), its `pid` must equal its name, `startedAt` must not be
+after the Enter, and `procStart`, when present, must match the process (Linux: field 22 of `/proc/<pid>/stat`; elsewhere `ps -o lstart=`). Only `status` (`idle` or `busy`) and an integer
+`statusUpdatedAt` (epoch ms) are read, nothing from the environment. `turn_complete` needs `idle` on two looks 1.5 s apart AND (`statusUpdatedAt` at or after the Enter, or a `busy` seen after it): a
+stale file can never end a turn. `busy` always blocks (b). (b) Otherwise the pane: unchanged for the settle time (default 6 s) after it changed from just before Enter is `terminal_quiet`:
+`reply_available: true`, `turn_state: "unknown"`, never `turn_complete`, with `quiet_ms` and a `continue_wait` that can resume. A pane that never changes after Enter for 20 s answers
+`reason: "no_reaction"` (the Enter was probably swallowed). `terminal_quiet` is wrong for a silent long tool call or a status line that ticks; it is labelled and never claims completion.
+
+**The reply.** The text from the line the cursor was on before the send to the end, redacted and with control characters removed, is held as a snapshot (memory only, bound to the caller and the
+name, ONE per handle, replaced in place, never spending the per-name slots), and the first page comes back: the whole text when it fits the voice budget, else a spoken page with the exact
+`peek_external_session` call (`name`, `snapshot`, `offset`) that reads on. The position is trusted only when the alternate screen is off, history did not shrink or fill, and the first lines still
+hold the first 32 characters of what was sent; otherwise that text is searched for in the whole history; otherwise the last 1000 lines come back and `delta: "approximate"` says so (on the alternate
+screen only the visible screen can be read). A retried wait without `after_reply_id` returns the same `reply_id` and snapshot; `after_reply_id` means "wait until the pane differs from the one
+delivered as that reply".
+
+**Waits and the unlock.** Every wait is gated first and audited as `external_peek` (`wait`, `wait_reply`, ...), and never resets the idle timer. A lock landing mid-chain ends the chain with
+`Locked.` (`allowed: false`, no `continue_wait`). `cancel_wait`, an unknown handle and a conflicting boundary are answered before the gate, so a locked caller can cancel. A wait on a name with no
+handle of the caller's uses the caller's newest open send to that agent, else answers `handle_required` and points at `peek_external_session`: an Always-allowed wait never reads a terminal the
+caller did not send to. A tag removed, a tmux session replaced, or the pane's program replaced answers `handle_target_unavailable` with no content. After a gc-mcp restart (the tracker is in memory)
+a handle answers `external_baseline_lost`, with no `continue_wait` and a pointer to `peek_external_session`. A tmux server that runs as another user or under a private `/tmp` (a systemd unit with
+`PrivateTmp=true`) is not reachable: share one user and a `TMUX_TMPDIR` outside `/tmp`. Not verified on GC3.
+
+**Notices** (with `GC_MCP_ATTENTION_NOTICES`). An external answer is one content-free item, announced once and only to an unlocked caller, never on its own agent's results: "X answered." or "X's terminal
+has gone quiet.", with the wait call. No pane text is ever written to `notice-state.json` (`summary` is empty; the item carries `source: "external"`, and `quiet: true` for a quiet terminal). A peek of
+the agent or a delivered wait marks it seen. When a newer send to the same agent supersedes an undelivered earlier answer, that output is kept as a snapshot and announced once as "X answered your
+earlier message; it has not been read out" with the `peek_external_session` call that reads it. External handles are never Tasks and are listed by `latest_reply`/`wait_for_reply` without a handle only
+to an unlocked caller (`status: "external"`). Rollback: with the switch off, `ext:` handles still in `reply-state.json` answer `unknown_handle` or no match, and are skipped by notices; an
+older binary reading a `notice-state.json` that holds `source`/`quiet` fields turns notices off only (delete the file).
+
+**Residual risk.** The provider state file format is not a documented interface; the quiet-terminal fallback is the mitigation. External sends spend no write rate bucket: the unlock is the only
+brake. Whoever can send as the owner while unlocked can type into an external terminal, exactly as they can into a city session today.
 
 ## Simple connect: dynamic client registration (optional, OFF by default)
 

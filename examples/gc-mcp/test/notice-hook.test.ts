@@ -357,14 +357,14 @@ describe("attention notices: exclusions", () => {
   const seeded = () => { const w = world(); w.send("s1"); w.reply("s1", "Everything is green."); return w; };
 
   it("an excluded tool never carries a notice", async () => {
-    for (const name of ["whos_next", "unlock", "lock_now", "unlock_status", "run_command", "list_external_sessions", "peek_external_session", "send_to_external_session"]) {
+    for (const name of ["whos_next", "unlock", "lock_now", "unlock_status", "run_command"]) {
       expect(NOTICE_EXCLUDED_TOOLS.has(name)).toBe(true);
       const w = seeded();
       expect((await w.call({ name })).att, name).toBeUndefined();
       expect(w.store.unannounced().length, name).toBeLessThanOrEqual(1);
     }
     expect(NOTICE_EXCLUDED_TOOLS.has("catch_up")).toBe(true);   // its needs-you section already covers notices
-    expect(NOTICE_EXCLUDED_TOOLS.size).toBe(9);
+    expect(NOTICE_EXCLUDED_TOOLS.size).toBe(6);   // the three external tools left the set: they carry notices with GC_MCP_EXTERNAL_UNIFIED
   });
 
   it("an error result and a refusal never carry one, but found:false and wait_stopped results do", async () => {

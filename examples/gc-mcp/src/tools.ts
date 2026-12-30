@@ -19,6 +19,7 @@ import { MAX_OPTION_CHARS } from "./pending.js";
 import { buildStepUpTools, unlockState } from "./stepup-tools.js";
 import type { StepUp } from "./stepup.js";
 import { buildShellTool, type ShellGate } from "./shell-tools.js";
+import type { ExternalUnified } from "./external-unified.js";
 import { buildExternalTools, type ExternalGate } from "./external.js";
 import { buildTaskTools, type GcTaskStore } from "./tasks.js";
 import { withCliEquivalent } from "./tool-manifest.js";
@@ -64,6 +65,7 @@ export interface Deps {
   clock?: Clock;                // tests inject a fake clock; production uses Date.now and setTimeout
   stepup?: StepUp;              // GC_MCP_STEPUP_TOTP=1: writes need a spoken-TOTP unlock; adds unlock, lock_now and unlock_status for gc:write tokens
   shell?: ShellGate;            // GC_MCP_SHELL=1 (needs step-up): adds run_command for gc:write tokens
+  unified?: ExternalUnified;    // GC_MCP_EXTERNAL_UNIFIED (needs external sessions): send_to_session and wait_for_reply also serve the owner's external agents (src/external-unified.ts)
   external?: ExternalGate;      // GC_MCP_EXTERNAL_TMUX_SOCKETS (needs step-up): adds list/peek/send for the owner's tagged tmux sessions outside Gas City
   tasks?: GcTaskStore;          // MCP tasks (2026-07-28 clients that declare the extension); adds task_status
   // A behaviour switch, ON unless false. It changes no tool definition.
@@ -288,7 +290,15 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         if (wait !== undefined && !(Number.isInteger(wait) && wait >= 1 && wait <= MAX_WAIT_S)) return { text: `wait must be a whole number of seconds from 1 to ${MAX_WAIT_S}, so nothing was sent.`, structured: { sent: false, reason: "bad_wait" } };
         const said = voice ? withVoiceLine(String(a.text)) : String(a.text);
         const text = n === undefined ? said : withReplyWords(said, n);
-        const sent = await gate.submit(who, a.session === undefined ? undefined : String(a.session), text, a.intent ?? "default", n, { repeat: a.repeat === true });
+        const u = d.unified;
+        // GC_MCP_EXTERNAL_UNIFIED: the name may be one of the owner's external agents; the city path below is untouched unless one is the clear answer.
+        const routed = u ? await u.route(who, { session: a.session === undefined ? undefined : String(a.session), flag: "sent" }) : undefined;
+        if (routed?.kind === "refuse") return routed.result;
+        const named = a.session === undefined ? undefined : String(a.session);
+        const first = u && routed?.kind === "external"
+          ? await u.send(who, routed.name, text, { intent: a.intent ?? "default", replyWords: n, repeat: a.repeat === true, found: routed.found })
+          : await gate.submit(who, named, text, a.intent ?? "default", n, { repeat: a.repeat === true });
+        const sent = u && routed?.kind !== "external" && first.structured.sent !== true ? u.noteLocked(who, first, "sent") : first;
         if (wait === undefined || sent.structured.sent !== true || typeof sent.structured.handle !== "string") return sent;
         // The same wait as wait_for_reply on the new handle: its result, with the send's own result under send.
         const waited = await guard((w) => waitForReply(d, who, w))({ handle: sent.structured.handle, max_seconds: Math.min(wait, SEND_WAIT_MAX_S) });
@@ -337,6 +347,6 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
       handler:async a=>{const{id,...body}=a;return gate.operation(who,kind,needsId?String(id):'city',body);},
     });
   }
-  const writes = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who) : [])];
+  const writes = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who, d.unified) : [])];
   return withCliEquivalent(withSeenMarking([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])], d.noticeStore, d, who));
 }
