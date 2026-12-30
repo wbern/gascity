@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading Notes
 
+- **Fork-only: gc-mcp `send_to_session` and `wait_for_reply` can serve the owner's external tmux agents (`GC_MCP_EXTERNAL_UNIFIED=1`, default off).**
+  With the switch on (it needs `GC_MCP_EXTERNAL_TMUX_SOCKETS`), saying an external agent's name types into its terminal and answers with a handle; `wait_for_reply` reports when its turn ended (from
+  the agent program's own state file when `GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS` is set, else from a terminal that stopped changing, labelled as a guess) and returns what it printed, paged through
+  `peek_external_session`. Only while unlocked; a wait never extends the unlock; external answers become content-free attention notices. Off, every result is byte-identical. No tool definition
+  changes, so nothing needs re-allowing. A socket name with `_` is refused at startup with the switch on. `docs/runbook.md` has the rules and the residual risks.
 - **Fork-only: gc-mcp `peek_external_session` pages long terminal output instead of silently cutting its start.**
   A fresh peek still returns the last 4,000 characters, but now says in plain words that the start is cut off, the
   total, and the exact call that reads it (`snapshot` + `offset 0`), and hints when the line limit may hide more

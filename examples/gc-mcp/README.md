@@ -214,6 +214,13 @@ Set `GC_MCP_RECAP_AGENT` to an agent's name (what `GC_MCP_DEFAULT_SESSION` takes
 
 The target's state is read first (`/session/{id}` and `/session/{id}/pending`), after the gates and before the rate limit is spent, so a locked or denied target gets the gate's own answer and its state is never read, and no refusal uses a rate token. An idle target is sent `follow_up` when it supports follow-ups and `default` when it does not (an idle agent cannot be interrupted, and core rejects `follow_up` without support). A working or unknown target is not sent to: the answer says it is busy, and offers to queue only when it supports follow-ups; with `queue: true` the request goes as `follow_up`, or is refused with "can't take a queued request". A target waiting for input, stuck, reporting an error or not running is never sent to, with or without `queue`. A target the owner may write to but not read gets "I can't read <name>'s state" and nothing about whether it is busy. `interrupt_now` is never used. The offer at the end of `catch_up` costs one or two reads of the default target's state, run alongside the recap's own reads; it is left out whenever the request would not go, and it never delays or blocks the pending window. `structuredContent.dig_deeper` carries `{ agent, state, queue }` when it is offered.
 
+### One send and one wait for city and external agents (`GC_MCP_EXTERNAL_UNIFIED`, off by default)
+With `GC_MCP_EXTERNAL_UNIFIED=1` (needs `GC_MCP_EXTERNAL_TMUX_SOCKETS`, so also step-up), the person says an agent's name as they always do: `send_to_session` types into one of their external tmux
+agents and answers with a handle, and `wait_for_reply` on it says when the agent is done and returns what it printed, paged through `peek_external_session`; only the detection differs underneath
+(the agent program's own state file when `GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS` names where it is, else a terminal that stopped changing for `GC_MCP_EXTERNAL_SETTLE_MS`, 6000 by default, which is
+labelled as a guess and never as completion). Everything is gated by the unlock, audited, and a wait never keeps the unlock alive. Off (the default), nothing changes, byte for byte; on or off, no tool
+definition changes and nothing needs re-allowing. See `docs/runbook.md`, "Unified send and wait".
+
 ### Skills catalog (`GC_MCP_CATALOG`, on by default)
 
 `list_skills(agent?)` answers "which skills exist?" and "which skills does builder get?": a spoken count naming a few, and in structuredContent

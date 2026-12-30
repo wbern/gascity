@@ -24,6 +24,22 @@ function startMain(env: Record<string, string>) {
 }
 const secretFile = (mode: number) => { const f = path.join(tmp(), "totp"); fs.writeFileSync(f, base32Encode(Buffer.alloc(20, 9)) + "\n"); fs.chmodSync(f, mode); return f; };
 
+describe("gc-mcp startup with GC_MCP_EXTERNAL_UNIFIED", () => {
+  const external = () => ({ GC_MCP_EXTERNAL_TMUX_SOCKETS: "ken", GC_MCP_STEPUP_TOTP: "1", GC_MCP_WRITES_ENABLED: "1", GC_MCP_TOTP_SECRET_FILE: secretFile(0o600) });
+  it("the flag without sockets refuses to start, naming both variables", () => {
+    const r = startMain({ GC_MCP_EXTERNAL_UNIFIED: "1" });
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("GC_MCP_EXTERNAL_UNIFIED=1 needs GC_MCP_EXTERNAL_TMUX_SOCKETS");
+  });
+  it("a value other than 0 or 1, and a socket with _, refuse to start", () => {
+    expect(startMain({ ...external(), GC_MCP_EXTERNAL_UNIFIED: "2" }).err).toContain("GC_MCP_EXTERNAL_UNIFIED must be 0 or 1");
+    expect(startMain({ ...external(), GC_MCP_EXTERNAL_TMUX_SOCKETS: "a_b", GC_MCP_EXTERNAL_UNIFIED: "1" }).err).toContain('no room for "_"');
+  });
+  it("a relative state dir refuses to start naming the variable", () => {
+    expect(startMain({ ...external(), GC_MCP_EXTERNAL_UNIFIED: "1", GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS: "sessions" }).err).toContain("GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS");
+  });
+});
+
 describe("gc-mcp startup with step-up settings", () => {
   it("refuses GC_MCP_STEPUP_TOTP other than 0 or 1", () => {
     const r = startMain({ GC_MCP_STEPUP_TOTP: "yes" });

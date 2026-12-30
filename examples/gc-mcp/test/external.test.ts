@@ -44,6 +44,30 @@ describe("configuration from the environment", () => {
   });
 });
 
+describe("GC_MCP_EXTERNAL_UNIFIED configuration", () => {
+  const base = { GC_MCP_EXTERNAL_TMUX_SOCKETS: "ken", GC_MCP_STEPUP_TOTP: "1" };
+  it("off by default and inert: the settings are neither required nor parsed, and the result is byte-identical to before", () => {
+    expect(externalFromEnv(base)).toEqual({ sockets: ["ken"] });
+    expect(externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "0", GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS: "relative", GC_MCP_EXTERNAL_SETTLE_MS: "1" })).toEqual({ sockets: ["ken"] });
+    expect(externalFromEnv({})).toBeUndefined();
+  });
+  it("on: provider state dirs are absolute, settle is 2000-60000 (default 6000), with sockets and nothing else changed", () => {
+    expect(externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "1" })).toEqual({ sockets: ["ken"], unified: { stateDirs: [], settleMs: 6000 } });
+    expect(externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "1", GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS: "/home/a/.claude/sessions/, /srv/x", GC_MCP_EXTERNAL_SETTLE_MS: "2000" }))
+      .toEqual({ sockets: ["ken"], unified: { stateDirs: ["/home/a/.claude/sessions", "/srv/x"], settleMs: 2000 } });
+  });
+  it("refuses at startup: any value but 0 or 1, no sockets, a socket with _, a relative or traversing state dir, a settle out of range", () => {
+    expect(() => externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "yes" })).toThrow(/GC_MCP_EXTERNAL_UNIFIED must be 0 or 1/);
+    expect(() => externalFromEnv({ GC_MCP_EXTERNAL_UNIFIED: "1", GC_MCP_STEPUP_TOTP: "1" })).toThrow(/GC_MCP_EXTERNAL_UNIFIED=1 needs GC_MCP_EXTERNAL_TMUX_SOCKETS/);
+    expect(() => externalFromEnv({ ...base, GC_MCP_EXTERNAL_TMUX_SOCKETS: "ken,my_server", GC_MCP_EXTERNAL_UNIFIED: "1" })).toThrow(/no room for "_"/);
+    for (const dirs of ["sessions", "/a/../b", "~/x", "/ok,rel"]) expect(() => externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "1", GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS: dirs }), dirs).toThrow(/GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS/);
+    for (const ms of ["1999", "60001", "abc", "6e3", "-5"]) expect(() => externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "1", GC_MCP_EXTERNAL_SETTLE_MS: ms }), ms).toThrow(/GC_MCP_EXTERNAL_SETTLE_MS/);
+  });
+  it("an underscore socket is fine while the switch is off", () => {
+    expect(externalFromEnv({ ...base, GC_MCP_EXTERNAL_TMUX_SOCKETS: "my_server" })).toEqual({ sockets: ["my_server"] });
+  });
+});
+
 describe("ExternalTmux", () => {
   it("lists only sessions with a non-empty @gc-agent, by that name, with an argument array and no shell", async () => {
     const f = fakeTmux({ ken: { list: KEN, tags: KEN_TAGS } });

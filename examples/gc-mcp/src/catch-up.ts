@@ -5,7 +5,7 @@ import { z } from "zod";
 import { GcError, type GcClient } from "./gc-client.js";
 import { listPages, type SessionRef } from "./sessions.js";
 import { clip, guard, plural, type ToolResult } from "./text.js";
-import { callerScope } from "./notices.js";
+import { callerScope, visibleTo } from "./notices.js";
 import { ConversationUnavailable } from "./wait-transcript.js";
 import { assistantTurnsOf, type Turn } from "./voice.js";
 import { checkRecovered, groupFailures, type FailureGroup } from "./order-failures.js";
@@ -110,7 +110,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (gapRead && !gapRead.ok) unavailable.push("earlier closed work");
 
     const notices = d.noticeStore?.enabled && d.markers
-      ? (() => { const scope = callerScope(d, who), markers = d.markers!; return d.noticeStore.unseen().filter((n) => scope.some((c) => markers.resolve(c, n.handle) !== undefined)); })()
+      ? (() => { const scope = callerScope(d, who), markers = d.markers!; return d.noticeStore.unseen().filter((n) => scope.some((c) => markers.resolve(c, n.handle) !== undefined) && visibleTo(d, who, n)); })()
       : [];
     const sessions = sess.ok ? sess.value.items : [];
     const failedEvents = failed.ok ? failed.value.events : [];

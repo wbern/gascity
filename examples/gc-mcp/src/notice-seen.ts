@@ -2,6 +2,7 @@
 // or exactly the item's reply), or names the item's handle, marks that session's items seen. Applied in buildTools on both return paths, not in server.ts,
 // so it also runs when the Tasks probe calls wait_for_reply's handler directly. It only observes: the tool's own result is returned untouched.
 import { ownerScope } from "./anything-back.js";
+import { isExtKey } from "./external-route.js";
 import type { NoticeStore, StoredNotice } from "./notice-state.js";
 import type { OpenHandle } from "./reply-state.js";
 import type { Deps, ToolDef, ToolResult } from "./tools.js";
@@ -54,7 +55,7 @@ export function repliesDelivered(structured: unknown, depth = 0): Delivered[] {
       if (a && typeof a.reply_id === "string" && typeof a.session === "string") out.push({ session: a.session, replyId: a.reply_id, at: at(a.at), final: a.turn_complete === true && a.interim !== true, ...(typeof a.handle === "string" ? { handle: a.handle } : {}) });
     }
   } else if (s.found === true && s.changed !== true && typeof s.reply_id === "string" && typeof s.id === "string") {
-    out.push({ session: s.id, replyId: s.reply_id, at: at(s.at), final: s.turn_complete === true && s.interim !== true, ...(typeof s.handle === "string" ? { handle: s.handle } : {}) });
+    out.push({ session: s.id, replyId: s.reply_id, at: at(s.at), final: (s.turn_complete === true && s.interim !== true) || s.source === "external", ...(typeof s.handle === "string" ? { handle: s.handle } : {}) });
   }
   if (depth === 0 && s.result) out.push(...repliesDelivered(s.result, 1));
   return out;
@@ -89,6 +90,20 @@ export function markSeenFrom(store: NoticeStore, result: ToolResult, d?: Deps, w
   } catch (e) { console.error(`gc-mcp: marking notices seen failed: ${(e as Error).message}`); }
 }
 
+/** A successful look at an external agent's terminal marks that agent's external items seen and closes its open handles' cursors: the person has looked, so nothing about it is news. */
+export function markPeeked(store: NoticeStore, result: ToolResult, d?: Deps, who?: WriteCtx): void {
+  try {
+    const s = result.structured;
+    if (s.ok !== true || s.source !== "external" || typeof s.name !== "string" || !d?.markers) return;
+    const scope = (d.scopeOf ?? ownerScope([]))(who?.principal ?? who?.client ?? "");
+    const owns = (handle: string) => scope.some((c) => d.markers?.resolve(c, handle) !== undefined);
+    const named = (session: string) => isExtKey(session) && session.endsWith(`:${s.name}`);
+    store.markSeenWhere((i) => i.source === "external" && owns(i.handle) && named(i.session));
+    for (const h of d.markers.openFor(scope, MAX_HANDLES_READ)) if (named(h.session)) store.closeCursor(h.handle);
+    if (d.noticeRefresher && scope.length) { d.noticeRefresher.invalidate(scope); void d.noticeRefresher.refresh(d, who, scope); }
+  } catch (e) { console.error(`gc-mcp: marking an external peek seen failed: ${(e as Error).message}`); }
+}
+
 /** The tool whose success answers a waiting agent. */
 export const RESPOND_TOOL = "respond_to_session";
 
@@ -110,6 +125,7 @@ export function markAnsweredFrom(store: NoticeStore, result: ToolResult, args: u
 export function withSeenMarking(tools: ToolDef[], store: NoticeStore | undefined, d?: Deps, who?: WriteCtx): ToolDef[] {
   if (!store) return tools;
   return tools.map((t) => {
+    if (t.name === "peek_external_session" && d?.unified !== undefined) return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markPeeked(store, r, d, who); return r; } };
     if (REPLY_READ_TOOLS.has(t.name)) return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markSeenFrom(store, r, d, who); return r; } };
     if (t.name === RESPOND_TOOL) return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markAnsweredFrom(store, r, args, d, who); return r; } };
     return t;

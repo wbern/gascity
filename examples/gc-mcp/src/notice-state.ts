@@ -28,6 +28,9 @@ const itemSchema = z.object({
   words: z.number().int().nonnegative().optional(),
   options: z.array(z.string().max(MAX_OPTION_CHARS)).max(MAX_OPTIONS).optional(),
   untrusted: z.literal(true),
+  // An external agent's answer (GC_MCP_EXTERNAL_UNIFIED): content-free, summary is empty; quiet = its terminal went still, which is not proof it finished.
+  source: z.literal("external").optional(),
+  quiet: z.literal(true).optional(),
 }).strict();
 /** One thing that wants the person's attention. Everything in summary and options came from an agent and is untrusted. */
 export type NoticeItem = z.infer<typeof itemSchema>;

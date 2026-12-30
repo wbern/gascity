@@ -1,6 +1,6 @@
 // Attention notices: whos_next, the pull side. The person asks "who's next?" and gets the ONE best unseen item, announced or not, starting with the item itself:
 // no list and no preamble (decision D11). Who else is waiting comes last, by name (notice-waiting.ts). Reading an item out marks it announced and seen, so it never rides a later notice.
-import { body, callerScope, view } from "./notices.js";
+import { body, callerScope, view, visibleTo } from "./notices.js";
 import { sendWindows } from "./notice-seen.js";
 import { speakable, waitingEntries, waitingTail, waitingView, MAX_NAMED, type Tail } from "./notice-waiting.js";
 import { PREVIEW_CHARS } from "./anything-back.js";
@@ -36,7 +36,7 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
       const owns = (handle: string) => scope.some((c) => markers.resolve(c, handle) !== undefined);
       const newest = sendWindows(markers.openFor(scope, 50)).newest;
       const earlier = (i: { session: string; handle: string }) => newest.has(i.session) && newest.get(i.session) !== i.handle;   // an answer to an older send, still unheard
-      const waiting = store.enabled ? store.unseen().filter((i) => owns(i.handle)) : [];
+      const waiting = store.enabled ? store.unseen().filter((i) => owns(i.handle) && visibleTo(d, who, i)) : [];
       const pick = waiting[0];
       if (!pick && store.enabled && d.ambient?.eligible(who?.principal ?? who?.client)) {
         d.ambient.touch();

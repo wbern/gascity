@@ -19,11 +19,14 @@ import { StepUp, type StepUpSettings } from "./stepup.js";
 import { ShellRunner, type ShellSettings } from "./shell.js";
 import { ShellGate } from "./shell-tools.js";
 import { ExternalGate, ExternalTmux, type ExternalSettings } from "./external.js";
+import { buildUnified, realTurnIO } from "./external-unified.js";
 import { AuditLog, clientTag } from "./audit.js";
 import { parseCidr, inAnyCidr } from "./cidr.js";
 import type { Deps } from "./tools.js";
 import { ownerScope, SharedTurnCache } from "./anything-back.js";
 import { NoticeStore } from "./notice-state.js";
+import { listPages, type SessionRef } from "./sessions.js";
+import { realClock } from "./voice.js";
 import { CatchUpStore } from "./catch-up-state.js";
 import { NoticeRefresher } from "./notices.js";
 import { AmbientNotices, deniedAgents } from "./notice-ambient.js";
@@ -106,9 +109,15 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   if (o.external && !stepup) throw new Error("external sessions need step-up (GC_MCP_STEPUP_TOTP=1)");
   let writeGate: WriteGate | undefined;
   const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
-  const external = o.external && stepup ? new ExternalGate(new ExternalTmux(o.external), stepup, () => !!writeGate?.active, (e) => audit.write(e), now) : undefined;
+  const extTmux = o.external && stepup ? new ExternalTmux(o.external) : undefined;
+  const external = extTmux && stepup ? new ExternalGate(extTmux, stepup, () => !!writeGate?.active, (e) => audit.write(e), now) : undefined;
+  // GC_MCP_EXTERNAL_UNIFIED: send_to_session and wait_for_reply also serve external agents. Off, nothing is built and no code path changes.
+  const clock = o.deps.clock ?? realClock;
+  const unified = external && extTmux && stepup && o.external?.unified ? buildUnified({ gate: external, tmux: extTmux, stepup, markers, clock, sockets: o.external.sockets, settings: o.external.unified, ...(o.external.unified.procs ? { io: realTurnIO(extTmux, () => clock.now(), o.external.unified.procs) } : {}),
+    cityList: async () => { const r = await listPages<SessionRef>(o.deps.gc, "/sessions", {}, 5, 200); return { items: r.items, complete: !(r.partial || r.truncated) }; },
+    scopeOf, voiceReplyBudget: () => o.deps.voiceReplyBudget !== false, noticeStore: () => (notices as { noticeStore?: NoticeStore }).noticeStore }) : undefined;
   const deps = writesOn
-    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...catchUp, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), ...(external ? { external } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
+    ? { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...catchUp, ...(stepup ? { stepup } : {}), ...(shell ? { shell } : {}), ...(external ? { external } : {}), ...(unified ? { unified } : {}), writes: writeGate = new WriteGate(o.deps.gc, { ...o.writes!, controlDir: o.writes!.controlDir ?? o.controlDir, journalFile: o.writes!.journalFile ?? o.sendJournalFile, defaultSession: o.writes!.defaultSession ?? o.deps.defaultSession, ...(stepup ? { confirm: stepup.confirm } : {}) }, (e) => audit.write(e), now, markers) }
     : { ...o.deps, readDeny, markers, briefings, scopeOf, ...notices, ...ambient, ...catchUp };
   // MCP tasks follow a reply through wait_for_reply's own logic, one short look per tasks/get, as the client that sent it.
   const replyTool = (t: ReplyTask) => buildTools(deps, { client: t.client, principal: t.principal, scopes: [SCOPE] }).find((x) => x.name === "wait_for_reply")!;

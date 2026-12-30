@@ -25,6 +25,7 @@ import { StepUp } from "../src/stepup.js";
 import { ShellGate } from "../src/shell-tools.js";
 import { ShellRunner } from "../src/shell.js";
 import { ExternalGate, ExternalTmux } from "../src/external.js";
+import { buildUnified } from "../src/external-unified.js";
 import { NoticeStore } from "../src/notice-state.js";
 import { NoticeRefresher } from "../src/notices.js";
 import { SharedTurnCache } from "../src/anything-back.js";
@@ -56,18 +57,18 @@ afterEach(() => { s?.close(); s = undefined; dirs.splice(0).forEach((d) => fs.rm
 interface Settings {
   writes: boolean; domainWrites: boolean;
   stepup: undefined | { idleMs: number; maxMs: number };
-  shellTimeoutMs: number | undefined; external: boolean;
+  shellTimeoutMs: number | undefined; external: boolean; unified: boolean;
   notices: boolean; noticesMidWait: boolean; ambientNotices: boolean;
   catchUpOn: boolean; recapAgent: string | undefined;
   catalog: boolean; whatsNewFull: boolean; voiceQuietFollow: boolean; voiceReplyBudget: boolean;
   voiceHoldS: number | undefined;
 }
 const ALL_OFF: Settings = {
-  writes: false, domainWrites: false, stepup: undefined, shellTimeoutMs: undefined, external: false, notices: false, noticesMidWait: false, ambientNotices: false,
+  writes: false, domainWrites: false, stepup: undefined, shellTimeoutMs: undefined, external: false, unified: false, notices: false, noticesMidWait: false, ambientNotices: false,
   catchUpOn: false, recapAgent: undefined, catalog: false, whatsNewFull: false, voiceQuietFollow: false, voiceReplyBudget: false, voiceHoldS: undefined,
 };
 const ALL_ON: Settings = {
-  writes: true, domainWrites: true, stepup: { idleMs: 1_800_000, maxMs: 14_400_000 }, shellTimeoutMs: 45_000, external: true, notices: true, noticesMidWait: true, ambientNotices: true,
+  writes: true, domainWrites: true, stepup: { idleMs: 1_800_000, maxMs: 14_400_000 }, shellTimeoutMs: 45_000, external: true, unified: true, notices: true, noticesMidWait: true, ambientNotices: true,
   catchUpOn: true, recapAgent: "recap", catalog: true, whatsNewFull: true, voiceQuietFollow: true, voiceReplyBudget: true, voiceHoldS: 90,
 };
 const READ = { client: "app", principal: "p", fam: "f", scopes: ["gc:read"] };
@@ -87,7 +88,13 @@ function depsFor(o: Settings): Deps {
     ...(o.notices ? { attentionNotices: true, noticesMidWait: o.noticesMidWait, ambientNotices: o.ambientNotices, noticeStore: store, noticeRefresher: new NoticeRefresher({ store, shared: new SharedTurnCache() }) } : {}),
     ...(stepup ? { stepup } : {}),
     ...(stepup && o.shellTimeoutMs !== undefined ? { shell: new ShellGate(new ShellRunner({ cwd: noticeDir, timeoutMs: o.shellTimeoutMs }), stepup, () => true, audit, SECRET) } : {}),
-    ...(stepup && o.external ? { external: new ExternalGate(new ExternalTmux({ sockets: ["ken"] }), stepup, () => true, audit) } : {}),
+    ...(stepup && o.external ? (() => {
+      const tmux = new ExternalTmux({ sockets: ["ken"] }), external = new ExternalGate(tmux, stepup, () => true, audit);
+      // GC_MCP_EXTERNAL_UNIFIED: the switch changes what send_to_session and wait_for_reply DO, never what they SAY.
+      const unified = o.unified ? buildUnified({ gate: external, tmux, stepup, markers, clock: { now: () => 0, sleep: async () => {} }, sockets: ["ken"], settings: { stateDirs: [], settleMs: 6000 },
+        cityList: async () => ({ items: [], complete: true }), scopeOf: (c) => [c], voiceReplyBudget: () => true }) : undefined;
+      return { external, ...(unified ? { unified } : {}) };
+    })() : {}),
   };
   return d;
 }
@@ -122,13 +129,13 @@ const flips = (base: Settings, over: Partial<Settings>[]): [string, Settings][] 
 /** Each setting moved alone, to a value other than the baseline's. */
 const FLIPS_FROM_OFF: Partial<Settings>[] = [
   { writes: true }, { writes: true, domainWrites: true }, { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 } },
-  { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, shellTimeoutMs: 30_000 }, { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, external: true },
+  { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, shellTimeoutMs: 30_000 }, { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, external: true }, { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, external: true, unified: true },
   { notices: true }, { notices: true, noticesMidWait: true }, { notices: true, ambientNotices: true }, { catchUpOn: true }, { catchUpOn: true, writes: true, recapAgent: "recap" },
   { catalog: true }, { whatsNewFull: true }, { voiceQuietFollow: true }, { voiceReplyBudget: true }, { voiceHoldS: 21 }, { voiceHoldS: 120 },
 ];
 const FLIPS_FROM_ON: Partial<Settings>[] = [
   { writes: false }, { domainWrites: false }, { stepup: undefined }, { stepup: { idleMs: 60_000, maxMs: 120_000 } }, { shellTimeoutMs: 120_000 }, { shellTimeoutMs: undefined },
-  { external: false }, { notices: false }, { noticesMidWait: false }, { ambientNotices: false }, { catchUpOn: false }, { recapAgent: undefined }, { catalog: false },
+  { external: false }, { unified: false }, { notices: false }, { noticesMidWait: false }, { ambientNotices: false }, { catchUpOn: false }, { recapAgent: undefined }, { catalog: false },
   { whatsNewFull: false }, { voiceQuietFollow: false }, { voiceReplyBudget: false }, { voiceHoldS: undefined }, { voiceHoldS: 21 }, { voiceHoldS: 120 },
 ];
 
