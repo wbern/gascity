@@ -13,7 +13,7 @@ export const HANDLE_TTL_MS = 86_400_000;
 const MAX_HANDLES_READ = 50;
 
 /** The tools whose result can hand the person an agent's reply. */
-export const REPLY_READ_TOOLS: ReadonlySet<string> = new Set(["latest_reply", "read_more", "read_session", "wait_for_reply", "task_status", "peek_external_session"]);
+export const REPLY_READ_TOOLS: ReadonlySet<string> = new Set(["latest_reply", "read_more", "read_session", "wait_for_reply", "task_status"]);
 
 /** Per session, the scope's open sends newest first, from which a handle's WINDOW is read: it ends at the `since` of the next newer send to that session
  *  (Infinity for the newest). A reply after the window belongs to a newer send: it neither moves this handle's cursor nor marks this handle's item seen. */
@@ -125,7 +125,7 @@ export function markAnsweredFrom(store: NoticeStore, result: ToolResult, args: u
 export function withSeenMarking(tools: ToolDef[], store: NoticeStore | undefined, d?: Deps, who?: WriteCtx): ToolDef[] {
   if (!store) return tools;
   return tools.map((t) => {
-    if (t.name === "peek_external_session") return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markPeeked(store, r, d, who); return r; } };
+    if (t.name === "peek_external_session" && d?.unified !== undefined) return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markPeeked(store, r, d, who); return r; } };
     if (REPLY_READ_TOOLS.has(t.name)) return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markSeenFrom(store, r, d, who); return r; } };
     if (t.name === RESPOND_TOOL) return { ...t, handler: async (args: unknown): Promise<ToolResult> => { const r = await t.handler(args); markAnsweredFrom(store, r, args, d, who); return r; } };
     return t;

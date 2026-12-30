@@ -202,6 +202,9 @@ export class ExternalGate {
   constructor(private tmux: ExternalTmux, private stepup: StepUp, private writesActive: () => boolean, private audit: (e: AuditEvent) => void, private now: () => number = Date.now) {}
 
   /** The shared gate: scope, kill switch, unlock. Returns the elevation, or the refusal answer (already audited). */
+  /** The owner's kill switch: false means nothing here may touch tmux, ps or a file. */
+  get active(): boolean { return this.writesActive(); }
+
   /** (also used by ExternalUnified) */
   gate(who: WriteCtx, intent: Intent, log: (result: string, ok: boolean) => void) {
     const refuse = (reason: string, text: string): ToolResult => { log(reason, false); return { text, structured: { ok: false, reason } }; };

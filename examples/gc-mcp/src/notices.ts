@@ -212,6 +212,9 @@ function targetOf(d: Deps, scope: readonly string[], args: unknown, r: ToolResul
   return undefined;
 }
 
+/** An external agent's item is the business of an unlocked caller only (and of nobody with the switch off, e.g. after a rollback). Every other item is visible. */
+export const visibleTo = (d: Deps, who: WriteCtx | undefined, i: { source?: string }): boolean => i.source !== "external" || (d.unified !== undefined && who !== undefined && d.unified.unlocked(who));
+
 /** Whose open sends count as the caller's: the owner's static clients share one scope. */
 export const callerScope = (d: Deps, who: WriteCtx | undefined): string[] => (d.scopeOf ?? ownerScope([]))(who?.principal ?? who?.client ?? "");
 
@@ -233,8 +236,7 @@ export async function attachNotice(d: Deps, who: WriteCtx | undefined, tool: Pic
     const unannounced = store.unannounced();
     const kept = keptEarlier(store, open, unannounced);   // an unheard answer to an earlier send, at most one per agent
     const earlier = (i: StoredNotice) => kept.has(i.id);
-    const extOk = d.unified !== undefined && who !== undefined && d.unified.unlocked(who);   // an external item is for an unlocked caller only
-    const waiting = unannounced.filter((i) => (newest.get(i.session) === i.handle || earlier(i)) && (i.source !== "external" || extOk));   // this scope's, under each agent's newest send, plus kept earlier answers
+    const waiting = unannounced.filter((i) => (newest.get(i.session) === i.handle || earlier(i)) && visibleTo(d, who, i));   // an external item is for an unlocked caller only   // this scope's, under each agent's newest send, plus kept earlier answers
     const target = targetOf(d, scope, args, r);
     const following = r.structured.keep_following !== undefined;
     // An agent's own newest answer never rides its own results; an earlier one may, except on a result that keeps following.

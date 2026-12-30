@@ -59,15 +59,18 @@ export class ExternalUnified {
 
   get sockets(): readonly string[] { return this.d.sockets; }
   /** The person has an active unlock for external agents (a read: it extends nothing). */
-  unlocked(who: WriteCtx): boolean { return who.scopes.includes(WRITE_SCOPE) && this.d.stepup.privileged(who).ok; }
+  unlocked(who: WriteCtx): boolean { return who.scopes.includes(WRITE_SCOPE) && this.d.gate.active && this.d.stepup.privileged(who).ok; }
   isExternalHandleKey(session: string): boolean { return parseKey(session, this.d.sockets) !== undefined; }
 
   // ---- routing ----------------------------------------------------------------------------------------------------------------------------------------
   route(who: WriteCtx, i: Omit<RouteInput, "who">): Promise<Routed> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     return routeSession({ who, ...i }, {
       sockets: this.d.sockets, unlocked: (w) => this.unlocked(w),
       discover: () => this.d.gate.discoverFor(),
-      cityList: this.d.cityList, sleep: (ms) => new Promise<void>((r) => { setTimeout(r, ms).unref(); }),   // a real-time cap on a real tmux call, whatever the wait clock is
+      cityList: this.d.cityList,
+      sleep: (ms) => new Promise<void>((r) => { timer = setTimeout(r, ms); timer.unref(); }),   // a real-time cap on a real tmux call, whatever the wait clock is
+      cancel: () => clearTimeout(timer),
     });
   }
   /** Rule 5: external agents are locked and the city says no match. Only for a caller who holds gc:write. */
@@ -201,8 +204,10 @@ export class ExternalUnified {
       if (obs.kind === "gone") return unavailable();
       if (obs.kind === "unknown") return stop("external_baseline_lost", "I lost track of where that message was typed, so I cannot tell its answer from older output.", { preview: { tool: "peek_external_session", arguments: { name: key.name } } });
       if (obs.kind === "provider_idle" || obs.kind === "terminal_quiet") {
+        if (!g.p.alive()) return { text: LOCKED_TEXT, structured: { ok: false, allowed: false, reason: "not_unlocked", handle: a.handle } };   // a lock landed during the look: read nothing
         const ex = await this.extract(info).catch(() => undefined);
         if (!ex) return unavailable();
+        if (!g.p.alive()) return { text: LOCKED_TEXT, structured: { ok: false, allowed: false, reason: "not_unlocked", handle: a.handle } };   // ...or while it was read: keep and hand out nothing
         const { text, capped } = this.cap(ex.text);
         const replyId = sha(`${a.handle}\u0000${sha(text)}`).slice(0, 12);
         const snap = this.d.gate.keepForHandle(who, key.name, a.handle, { text, capped, replyId });
@@ -282,6 +287,8 @@ export class ExternalUnified {
    *  else the last PEEK_MAX_LINES (said so). Redacted, controls stripped. */
   private async extract(info: SendInfo): Promise<{ text: string; delta: "exact" | "approximate" | "screen" }> {
     const { socket } = info.target;
+    const here = (await this.d.gate.find(info.target.name)).hit;   // the tag and the tmux session are still the ones the send went to
+    if (!here || here.socket !== socket || here.id !== info.target.id) throw new Error("gone");
     const now = await this.d.tmux.paneById(socket, info.paneId);
     if (!now || now.panePid !== info.panePid) throw new Error("gone");
     const clean = (rows: string[]) => redactText(rows.join("\n")).replace(CONTROLS, "").replace(/\s+$/, "");
@@ -308,6 +315,8 @@ export class ExternalUnified {
     if (!who || !this.unlocked(who)) return undefined;
     const info = this.sends.get(h.handle);
     if (!info || !this.d.tracker.has(h.handle)) return undefined;
+    const here = (await this.d.gate.find(info.target.name).catch(() => ({ hit: undefined }))).hit;
+    if (!here || here.socket !== info.target.socket || here.id !== info.target.id) return undefined;
     const last = [...info.delivered.values()].at(-1);
     const obs = await this.d.tracker.observe(h.handle, { afterHash: last?.hash });
     if (obs.kind !== "provider_idle" && obs.kind !== "terminal_quiet") return undefined;

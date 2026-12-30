@@ -32,6 +32,8 @@ export interface RouteDeps {
   /** The whole city session list once; complete is false when a page failed or was cut. */
   cityList: () => Promise<{ items: SessionRef[]; complete: boolean }>;
   sleep: (ms: number) => Promise<void>;
+  /** Called when the capped lookup is over, so the timer behind `sleep` does not outlive it. */
+  cancel?: () => void;
 }
 export interface RouteInput {
   who: WriteCtx;
@@ -53,8 +55,9 @@ const refusal = (flag: "sent" | "found" | undefined, text: string, more: Record<
 
 /** Discovery with the cap: a hang or a failure is "no external names". */
 async function discoverCapped(d: RouteDeps): Promise<Discovery | undefined> {
-  const timeout = d.sleep(EXTERNAL_RESOLVE_TIMEOUT_MS).then(() => undefined);
-  try { return await Promise.race([d.discover().catch(() => undefined), timeout]); } catch { return undefined; }
+  let stop = () => {};
+  const timeout = new Promise<undefined>((r) => { stop = () => r(undefined); d.sleep(EXTERNAL_RESOLVE_TIMEOUT_MS).then(() => r(undefined), () => r(undefined)); });
+  try { return await Promise.race([d.discover().catch(() => undefined), timeout]); } catch { return undefined; } finally { stop(); d.cancel?.(); }
 }
 
 export async function routeSession(i: RouteInput, d: RouteDeps): Promise<Routed> {
