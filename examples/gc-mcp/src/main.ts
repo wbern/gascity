@@ -126,7 +126,7 @@ if (shell) console.error(`gc-mcp: SHELL ON (run_command as ${os.userInfo().usern
 let external: ReturnType<typeof externalFromEnv>;
 try { external = externalFromEnv(process.env); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 if (external) console.error(`gc-mcp: EXTERNAL SESSIONS ON (tmux servers ${external.sockets.join(", ")}; @gc-agent-tagged sessions only; needs an unlock)`);
-if (external?.unified) console.error(`gc-mcp: EXTERNAL UNIFIED ON (send_to_session and wait_for_reply also serve external agents, only while unlocked; provider state ${external.unified.stateDirs.length ? external.unified.stateDirs.join(", ") : "not configured (terminal-quiet fallback only)"}; settle ${external.unified.settleMs} ms)`);
+if (external?.unified) console.error(`gc-mcp: EXTERNAL UNIFIED ON (send_to_session and wait_for_reply also serve external agents, only while unlocked; provider state ${external.unified.stateDirs.length ? external.unified.stateDirs.join(", ") : "not configured (terminal-quiet fallback only)"}; settle ${external.unified.settleMs} ms${external.unified.replySource ? "; reply source: transcript (a provider turn end reads the agent's own transcript, else the terminal)" : ""})`);
 if (stepup) console.error(`gc-mcp: STEP-UP ON (spoken TOTP; idle ${stepup.idleMs / 1000}s, hard ${stepup.maxMs / 1000}s). Lock all: ${path.join(stateDir, LOCK_FILE)}`);
 
 // What an omitted `session` means (voice: nobody says session ids). Empty = no default: tools then ask "which session?".

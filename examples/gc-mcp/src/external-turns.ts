@@ -4,6 +4,7 @@
 // Every file read is untrusted; nothing here reads a process environment (it holds secrets, and /proc/<pid>/environ is not portable).
 import fs from "node:fs";
 import { constants as FS } from "node:fs";
+import { detectProvider, type ProviderRef, type ProviderReplySource } from "./provider-reply.js";
 
 export const EXTERNAL_IDLE_CONFIRM_MS = 1500;
 export const EXTERNAL_SETTLE_MS = 6000;
@@ -30,11 +31,13 @@ export interface TurnIO {
   /** The text of a state file, or undefined unless it is a regular file within the size cap. */
   readState: (path: string) => Promise<string | undefined>;
 }
-export interface TurnSettings { stateDirs: string[]; settleMs: number; idleConfirmMs: number; noReactionMs: number; pollMs: number; maxRecords?: number }
+export interface TurnSettings { stateDirs: string[]; settleMs: number; idleConfirmMs: number; noReactionMs: number; pollMs: number; maxRecords?: number;
+  /** Provider reply sources (GC_MCP_EXTERNAL_REPLY_SOURCE=transcript): the state file that passed the identity checks is offered to each; the first that recognises it names the agent's transcript. */
+  providers?: readonly ProviderReplySource[] }
 export interface TurnRegistration { target: TurnTarget; sentAt: number; enterAt: number; mark: string }
 export type Observation =
   | { kind: "unknown" | "gone" | "none" | "no_reaction"; hash?: string }
-  | { kind: "provider_idle"; hash: string }
+  | { kind: "provider_idle"; hash: string; provider?: ProviderRef }
   | { kind: "terminal_quiet"; hash: string; quietMs: number };
 
 /** A state file read as text: a regular file (never a symlink, never a directory), at most PROVIDER_STATE_MAX_BYTES. Anything else, or any failure, is undefined. */
@@ -57,7 +60,7 @@ interface Rec extends TurnRegistration {
   /** The last real look, kept for the poll cache, and the look in flight. */
   last?: { at: number; afterHash?: string; obs: Observation }; flight?: Promise<Observation>;
 }
-interface Signal { status: "busy" | "idle"; updatedAt?: number }
+interface Signal { status: "busy" | "idle"; updatedAt?: number; provider?: ProviderRef }
 
 const collapse = (s: string) => s.replace(/\s+/g, " ").trim();
 
@@ -99,7 +102,7 @@ export class TurnTracker {
       const fresh = (sig.updatedAt !== undefined && sig.updatedAt >= r.enterAt) || r.busySeen;   // a stale file can never end a turn
       if (fresh && (afterHash === undefined || p.hash !== afterHash)) {
         r.idleFirstAt ??= now;
-        if (now - r.idleFirstAt >= this.s.idleConfirmMs) return { kind: "provider_idle", hash: p.hash };
+        if (now - r.idleFirstAt >= this.s.idleConfirmMs) return { kind: "provider_idle", hash: p.hash, ...(sig.provider ? { provider: sig.provider } : {}) };
         return { kind: "none", hash: p.hash };   // the agent says idle and the second look is a moment away: wait for the stronger answer, not the guess
       }
     }
@@ -111,12 +114,12 @@ export class TurnTracker {
     return { kind: "none", hash: p.hash };
   }
 
-  /** The provider's signal for the pane: from the shallowest process that has a state file; two at that depth, or any failed check, is no signal. */
-  private async signal(r: Rec, _now: number): Promise<Signal | undefined> {
+  /** The provider's state file for a pane: from the shallowest process that has one; two at that depth is none. */
+  private async findState(panePid: number): Promise<{ pid: number; dir: string; text: string } | undefined> {
     let table: Map<number, number>;
     try { table = await this.io.procs(); } catch { return undefined; }
-    const levels: number[][] = [[r.target.panePid]];
-    const seen = new Set<number>([r.target.panePid]);
+    const levels: number[][] = [[panePid]];
+    const seen = new Set<number>([panePid]);
     let count = 1;
     for (let depth = 1; depth <= MAX_DEPTH && count < MAX_PIDS; depth++) {
       const next: number[] = [];
@@ -128,30 +131,50 @@ export class TurnTracker {
       levels.push(next.sort((a, b) => a - b));
     }
     for (const pids of levels) {
-      const found: { pid: number; text: string }[] = [];
+      const found: { pid: number; dir: string; text: string }[] = [];
       for (const pid of pids) {
         for (const dir of this.s.stateDirs) {
-          const text = await this.io.readState(`${dir.replace(/\/+$/, "")}/${pid}.json`);
-          if (text !== undefined) { found.push({ pid, text }); break; }   // the first directory with that pid's file wins
+          const clean = dir.replace(/\/+$/, "") || "/";
+          const text = await this.io.readState(`${clean}/${pid}.json`);
+          if (text !== undefined) { found.push({ pid, dir: clean, text }); break; }   // the first directory with that pid's file wins
         }
       }
       if (found.length > 1) return undefined;
-      if (found.length === 1) return this.parse(found[0].pid, found[0].text, r);
+      if (found.length === 1) return found[0];
     }
     return undefined;
   }
 
-  private async parse(pid: number, text: string, r: Rec): Promise<Signal | undefined> {
+  /** The state file's object once it passes the identity checks: the file's pid is its name, the agent began no later than `limit`, and procStart matches the process. */
+  private async identity(pid: number, text: string, limit: number): Promise<Record<string, unknown> | undefined> {
     let j: unknown;
     try { j = JSON.parse(text); } catch { return undefined; }
     if (!j || typeof j !== "object" || Array.isArray(j)) return undefined;
     const o = j as Record<string, unknown>;
-    if (o.pid !== pid) return undefined;                                                           // the file's pid is its name
-    if (typeof o.startedAt !== "number" || !Number.isFinite(o.startedAt) || o.startedAt > r.enterAt) return undefined;   // the agent began before Enter
+    if (o.pid !== pid) return undefined;
+    if (typeof o.startedAt !== "number" || !Number.isFinite(o.startedAt) || o.startedAt > limit) return undefined;
     if (o.procStart !== undefined && !(await this.procStartMatches(pid, o.procStart))) return undefined;
-    if (o.status !== "busy" && o.status !== "idle") return undefined;
+    return o;
+  }
+
+  private async signal(r: Rec, _now: number): Promise<Signal | undefined> {
+    const f = await this.findState(r.target.panePid);
+    if (!f) return undefined;
+    const o = await this.identity(f.pid, f.text, r.enterAt);
+    if (!o || (o.status !== "busy" && o.status !== "idle")) return undefined;
     const u = o.statusUpdatedAt;
-    return { status: o.status, ...(typeof u === "number" && Number.isInteger(u) && u >= 0 ? { updatedAt: u } : {}) };   // integer epoch ms only
+    const provider = this.s.providers?.length ? detectProvider(this.s.providers, o, f.dir, f.pid) : undefined;
+    return { status: o.status, ...(typeof u === "number" && Number.isInteger(u) && u >= 0 ? { updatedAt: u } : {}), ...(provider ? { provider } : {}) };   // integer epoch ms only
+  }
+
+  /** The provider an agent in this pane is, by the same descent and identity checks as the turn signal; any string status (a shell included) will do, since no turn is judged. */
+  async providerRefFor(panePid: number): Promise<ProviderRef | undefined> {
+    if (!this.s.stateDirs.length || !this.s.providers?.length) return undefined;
+    const f = await this.findState(panePid);
+    if (!f) return undefined;
+    const o = await this.identity(f.pid, f.text, this.io.now());
+    if (!o || typeof o.status !== "string") return undefined;
+    return detectProvider(this.s.providers, o, f.dir, f.pid);
   }
 
   /** procStart is the process's start as the provider recorded it: Linux's clock-tick count (field 22 of /proc/<pid>/stat), or ps's lstart text. */

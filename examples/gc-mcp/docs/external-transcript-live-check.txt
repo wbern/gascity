@@ -1,0 +1,27 @@
+GC_MCP_EXTERNAL_REPLY_SOURCE=transcript live check, 2026-12-30 (GC3 / clodcod, Linux), tmux 3.6, node v24.18.0.
+Driver: scripts/live-external-transcript.mjs. A REAL tmux server of its own (tmux -L gcmcplive<random>; only that one is killed), real ps, real /proc, real files and the real tool handlers.
+Everything the agent says is SYNTHETIC: a fake agent that enters the ALTERNATE SCREEN (alternate_on=1, history_size=0, as Claude Code does), writes <synthetic CLAUDE_CONFIG_DIR>/sessions/<pid>.json
+busy -> idle (pid, sessionId, cwd, procStart from /proc, as a real state file), and appends a synthetic JSONL transcript under projects/<slug(cwd)>/<sessionId>.jsonl in the real Claude record shapes
+(prompt with promptSource, assistant text blocks sharing a message.id with end_turn, thinking and tool records, system/turn_duration). No real transcript was read, and none is printed here.
+GC3 has no Claude login, so a real Claude Code could not be driven (see docs/external-unified-live-check.txt); the real-Claude anchor on a typed prompt stays unverified until William's live check on GC2.
+
+tmux -L gcmcplive<rand>; synthetic config dir <tmp>/cfg/sessions; alternate_on=1, history_size=0
++6.5s [40k reply] evidence=provider_idle reply_source=transcript fallback=- delta=- total_chars=56638 turn_complete=true
+        paged 16 pages, 56638 characters reassembled; paragraphs missing: 0
++12.1s [tool turn] evidence=provider_idle reply_source=transcript fallback=- delta=- total_chars=588 turn_complete=true
+        thinking/tool markers present: false; text blocks only: true
++17.5s [no transcript] evidence=provider_idle reply_source=terminal fallback=anchor_not_found delta=approximate total_chars=40 turn_complete=true
+        the visible screen came back: true
++17.6s [plain peek] last_reply=present last_reply_unavailable=- last_reply_chars=588
+        snapshot id is a real id (true), 1 page(s), 588 characters read
+        same slot, same id on a second peek: true
+audit: wait_reply(transcript) wait_reply(transcript) wait_reply(terminal:anchor_not_found)
+
+Findings
+ * A 56,638-character reply on the alternate screen was read WHOLE from the transcript (16 pages that tile it, every paragraph present), reply_source transcript, no delta. The same pane's terminal
+   could only ever give the visible screen.
+ * A tool-call turn returned only its text blocks: the thinking, the tool input and the tool output markers are absent from the result and the pages.
+ * With no record for this turn in the transcript (the file exists, this turn is not in it) the answer fell back to the visible screen, labelled reply_source terminal, reply_source_fallback anchor_not_found,
+   and the audit line carries the source and the reason, never text.
+ * A plain peek of the alternate-screen pane returned its last finished reply under a real snapshot id, read in full; a second peek returned the same id (the dedicated slot).
+ * Each failure mode (no file, symlinks, foreign owner, anchor beyond 16 MiB, no turn end, no text, bad JSON, time budget) is covered by test/external-transcript.test.ts, not by this live run.
