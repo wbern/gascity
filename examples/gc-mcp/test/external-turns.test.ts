@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { TurnTracker, defaultStateReader, type TurnIO, type TurnTarget } from "../src/external-turns.js";
 import { claudeSource } from "../src/provider-reply-claude.js";
+import { realTurnIO } from "../src/external-unified.js";
+import type { ExternalTmux } from "../src/external.js";
 
 const DIR = "/state/sessions";
 const TARGET: TurnTarget = { socket: "ken", sessionId: "$3", name: "steve", paneId: "%7", panePid: 100 };
@@ -285,5 +287,43 @@ describe("provider references (transcript reply source)", () => {
     w.files.set("/home/me/.claude/sessions/101.json", claudeFile(101));
     expect(await tr.providerRefFor(100)).toBeUndefined();
     expect(w.calls.read).toBe(0);
+  });
+});
+
+describe("procStart on macOS: ps lstart is read in UTC", () => {
+  const UTC = "Tue Dec 22 15:27:03 2026", LOCAL = "Tue Dec 22 16:27:03 2026";   // Claude Code writes UTC; a CET host's ps prints local time
+  /** A ps that honours TZ the way the real one does, and records the environment it was given. */
+  const fakePs = () => {
+    const envs: (Record<string, string> | undefined)[] = [];
+    const ps = async (args: string[], env?: Record<string, string>) => {
+      envs.push(env);
+      if (args.includes("lstart=")) return `${env?.TZ === "UTC" ? UTC : LOCAL}\n`;
+      return "  100 1\n  101 100\n";
+    };
+    return { ps, envs };
+  };
+  const tmuxStub = {} as ExternalTmux;
+  it("the lstart call gets TZ=UTC, and the process-table call does not need it", async () => {
+    const f = fakePs();
+    const io = realTurnIO(tmuxStub, () => 0, { ps: f.ps });
+    expect(await io.lstart(101)).toBe(UTC);
+    expect(f.envs).toEqual([{ TZ: "UTC" }]);
+    await io.procs();
+    expect(f.envs[1]).toBeUndefined();
+  });
+  it("a state file whose procStart is the UTC text is accepted on a host whose local time differs; a local-time run would have mismatched", async () => {
+    const f = fakePs();
+    const file = JSON.stringify({ pid: 101, startedAt: 900_000, status: "idle", statusUpdatedAt: 1_000_200, procStart: UTC });
+    const base = world();
+    const run = async (ps: typeof f.ps) => {
+      const io: TurnIO = { ...base.io, ...realTurnIO(tmuxStub, () => base.w.t, { ps, readState: async (p) => (p === `${DIR}/101.json` ? file : undefined) }), probe: base.io.probe, now: base.io.now };
+      const tr = mk(io); reg(tr); base.w.pane.hash = "H1";
+      await at(base.w, tr, 100);
+      return (await at(base.w, tr, 1600)).kind;
+    };
+    expect(await run(f.ps)).toBe("provider_idle");
+    // the same host asked WITHOUT TZ=UTC prints local time and the file would be rejected
+    const local = async (args: string[]) => (args.includes("lstart=") ? `${LOCAL}\n` : "  100 1\n  101 100\n");
+    expect(await run(local)).not.toBe("provider_idle");
   });
 });

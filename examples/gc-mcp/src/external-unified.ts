@@ -423,8 +423,8 @@ export class ExternalUnified {
 }
 
 /** The real outside world of the turn tracker: tmux for the pane, ps for the process table, /proc and the state directories for files. Never a process environment. */
-export interface TurnProcs { ps?: (args: string[]) => Promise<string>; readStat?: (pid: number) => Promise<string | undefined>; readState?: (path: string) => Promise<string | undefined> }
-const defaultPs = (args: string[]): Promise<string> => new Promise((resolve, reject) => execFile("ps", args, { timeout: 5000, maxBuffer: 4 * 1024 * 1024 }, (e, out) => (e ? reject(e) : resolve(String(out)))));
+export interface TurnProcs { ps?: (args: string[], env?: Record<string, string>) => Promise<string>; readStat?: (pid: number) => Promise<string | undefined>; readState?: (path: string) => Promise<string | undefined> }
+const defaultPs = (args: string[], env?: Record<string, string>): Promise<string> => new Promise((resolve, reject) => execFile("ps", args, { timeout: 5000, maxBuffer: 4 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) }, (e, out) => (e ? reject(e) : resolve(String(out)))));
 const defaultStat = async (pid: number): Promise<string | undefined> => {
   try {
     const raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -445,7 +445,8 @@ export function realTurnIO(tmux: ExternalTmux, now: () => number, p: TurnProcs =
       for (const line of (await ps(["-A", "-o", "pid=,ppid="])).split("\n")) { const f = line.trim().split(/\s+/); if (f.length === 2 && /^\d+$/.test(f[0]) && /^\d+$/.test(f[1])) m.set(Number(f[0]), Number(f[1])); }
       return m;
     },
-    lstart: async (pid) => { try { return (await ps(["-o", "lstart=", "-p", String(pid)])).trim() || undefined; } catch { return undefined; } },
+    // UTC, whatever the host's zone: Claude Code writes procStart in UTC, and ps prints local time unless told otherwise (macOS).
+    lstart: async (pid) => { try { return (await ps(["-o", "lstart=", "-p", String(pid)], { TZ: "UTC" })).trim() || undefined; } catch { return undefined; } },
     starttime: p.readStat ?? defaultStat,
     readState: p.readState ?? defaultStateReader,
   };
