@@ -29,7 +29,8 @@ export interface ProviderReplySource {
   family: string;
   detect: (state: Record<string, unknown>, stateDir: string, pid: number) => ProviderRef | undefined;
   locate: (ref: ProviderRef, io: ReplyIO) => Promise<Located>;
-  reply: (lines: string[], q: ReplyQuery) => ReplyRead;
+  /** `reachedStart`: the lines begin at the start of the file (nothing earlier exists), so a first match is the first match there is. */
+  reply: (lines: string[], q: ReplyQuery, info: { reachedStart: boolean }) => ReplyRead;
 }
 
 export const sha256 = (s: string): string => crypto.createHash("sha256").update(s).digest("hex");
@@ -77,6 +78,10 @@ export async function readProviderReply(ref: ProviderRef, q: ReplyQuery, d: Read
     const f = await d.io.open(loc.path);
     if (!f) return { ok: false, reason: "open_failed" };
     try {
+      // The path may have been swapped between locate and open: the real path must still be inside the root.
+      let real: string;
+      try { real = await d.io.realpath(loc.path); } catch { return { ok: false, reason: "not_found" }; }
+      if (real !== loc.path && !real.startsWith(`${loc.root}/`)) return { ok: false, reason: "outside_root" };
       const st = f.stat();
       if (!st.file) return { ok: false, reason: "not_regular" };
       if (st.uid !== d.io.uid) return { ok: false, reason: "foreign_owner" };
@@ -87,7 +92,7 @@ export async function readProviderReply(ref: ProviderRef, q: ReplyQuery, d: Read
         const stat = { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs };
         const src: TailSource = { size: st.size, read: (pos, len) => f.read(pos, len) };
         let found: ReplyRead | undefined;
-        const tail = await readTail(src, { now: d.now, budgetMs: d.budgetMs ?? TRANSCRIPT_BUDGET_MS, stop: (lines) => { const r = source.reply(lines, q); if (r.ok || r.reason !== "anchor_not_found") { found = r; return r; } return undefined; } });
+        const tail = await readTail(src, { now: d.now, budgetMs: d.budgetMs ?? TRANSCRIPT_BUDGET_MS, stop: (lines, info) => { const r = source.reply(lines, q, info); if (r.ok || r.reason !== "anchor_not_found") { found = r; return r; } return undefined; } });
         if (found) out = found.ok ? { ok: true, text: found.text, closed: found.closed, ...(found.turnInProgress ? { turnInProgress: true } : {}), ...(tail.capped ? { capped: true } : {}), stat } : { ok: false, reason: found.reason };
         else out = { ok: false, reason: tail.budget ? "budget" : "anchor_not_found" };
         last = { key, out };

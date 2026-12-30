@@ -1,12 +1,14 @@
 // The Claude Code reply source over SYNTHETIC records: where a transcript lives, which prompt a send anchors to, where its turn ends, and which blocks are text.
 import { describe, it, expect } from "vitest";
 import { claudeSource, claudeSlug } from "../src/provider-reply-claude.js";
-import { sentHashOf, type FileStat, type ProviderRef, type ReplyIO } from "../src/provider-reply.js";
+import { readProviderReply, sentHashOf, type FileStat, type ProviderRef, type ReplyIO } from "../src/provider-reply.js";
+import { fakeTranscripts } from "./fixtures/external-world.js";
 import { SID, assistant, compactSummary, interrupt, noise, prompt, queued, text, thinking, toolResult, toolUse, turn, turnEnd, type Ctx } from "./fixtures/claude-transcript.js";
 
 const T = 1_800_000_000_000;
 const q = (line: string, sentAt = T, sessionId = SID) => ({ sentHash: sentHashOf(line), prefix: line.replace(/\s+/g, " ").trim().slice(0, 32), sentAt, sessionId });
-const read = (lines: string[], line: string, sentAt = T, sid = SID) => claudeSource.reply(lines, q(line, sentAt, sid));
+const START = { reachedStart: true };
+const read = (lines: string[], line: string, sentAt = T, sid = SID) => claudeSource.reply(lines, q(line, sentAt, sid), START);
 
 describe("slug", () => {
   it("every UTF-16 unit outside [A-Za-z0-9] becomes a hyphen", () => {
@@ -115,7 +117,7 @@ describe("reply: the anchor", () => {
   it("else the first prompt that contains the sent line's first words", () => {
     const c: Ctx = { at: T };
     const lines = turn(c, "write the quarterly report about the build farm (with a trailing note the sender did not type)", "REPORT");
-    const r = claudeSource.reply(lines, { sentHash: "0".repeat(64), prefix: "write the quarterly report about", sentAt: T, sessionId: SID });
+    const r = claudeSource.reply(lines, { sentHash: "0".repeat(64), prefix: "write the quarterly report about", sentAt: T, sessionId: SID }, START);
     expect(r).toMatchObject({ ok: true, text: "REPORT" });
   });
   it("no matching prompt, or only older ones, is anchor_not_found", () => {
@@ -189,17 +191,72 @@ describe("peek mode: the last finished reply", () => {
   it("the last closed turn, back to its prompt; turnInProgress when a prompt, queued_command or assistant record follows", () => {
     const c: Ctx = { at: T };
     const lines = [...turn(c, "one", "FIRST"), ...turn(c, "two", "SECOND")];
-    expect(claudeSource.reply(lines, { sessionId: SID })).toEqual({ ok: true, text: "SECOND", closed: true });
+    expect(claudeSource.reply(lines, { sessionId: SID }, START)).toEqual({ ok: true, text: "SECOND", closed: true });
     for (const tail of [prompt({ at: T + 99_000 }, "three"), queued({ at: T + 99_000 }, "three"), assistant({ at: T + 99_000 }, text("streaming..."), { id: "z" })]) {
-      expect(claudeSource.reply([...lines, tail], { sessionId: SID })).toEqual({ ok: true, text: "SECOND", closed: true, turnInProgress: true });
+      expect(claudeSource.reply([...lines, tail], { sessionId: SID }, START)).toEqual({ ok: true, text: "SECOND", closed: true, turnInProgress: true });
     }
   });
   it("no finished turn in the data is anchor_not_found (the reader goes further back)", () => {
     const c: Ctx = { at: T };
-    expect(claudeSource.reply([prompt(c, "just started")], { sessionId: SID })).toEqual({ ok: false, reason: "anchor_not_found" });
+    expect(claudeSource.reply([prompt(c, "just started")], { sessionId: SID }, START)).toEqual({ ok: false, reason: "anchor_not_found" });
   });
   it("tool-call turns read only text blocks in peek mode too", () => {
     const c: Ctx = { at: T };
-    expect(claudeSource.reply(turn(c, "check", "DONE", { tools: true }), { sessionId: SID })).toEqual({ ok: true, text: "Let me look.\n\nDONE", closed: true });
+    expect(claudeSource.reply(turn(c, "check", "DONE", { tools: true }), { sessionId: SID }, START)).toEqual({ ok: true, text: "Let me look.\n\nDONE", closed: true });
+  });
+});
+
+describe("T2: an anchor in a partial window is not trusted until nothing earlier can match", () => {
+  it("a first match with no earlier record in the window and the file's start not reached is anchor_not_found", () => {
+    const c: Ctx = { at: T };
+    const lines = turn(c, "go on", "ANSWER");
+    expect(claudeSource.reply(lines, q("go on"), { reachedStart: false })).toEqual({ ok: false, reason: "anchor_not_found" });
+    expect(claudeSource.reply(lines, q("go on"), { reachedStart: true })).toMatchObject({ ok: true, text: "ANSWER" });
+    const withEarlier = [...turn({ at: T - 60_000 }, "before", "OLDER"), ...lines];   // a record dated before sentAt - 2 s proves nothing earlier can match
+    expect(claudeSource.reply(withEarlier, q("go on"), { reachedStart: false })).toMatchObject({ ok: true, text: "ANSWER" });
+  });
+  it("the same text sent twice, the two prompts in different 1 MiB chunks: each send reads its OWN turn", async () => {
+    const clk = { t: T }; const tr = fakeTranscripts(clk);
+    const a: Ctx = { at: T };
+    const first = turn(a, "go on", "FIRST ANSWER");
+    const filler = Array.from({ length: 1300 }, () => JSON.stringify({ type: "attachment", sessionId: SID, attachment: { type: "hook", pad: "x".repeat(1000) } }));   // about 1.3 MiB, no record
+    a.at = T + 60_000;
+    const second = turn(a, "go on", "SECOND ANSWER");
+    tr.append([...first, ...filler, ...second]);
+    const deps = { io: tr.io, now: () => clk.t, sleep: async () => {}, sources: [claudeSource] };
+    const ref: ProviderRef = { family: "claude", stateDir: "/state/sessions", pid: 7, sessionId: SID, cwd: "/work/project" };
+    const one = await readProviderReply(ref, q("go on", T), deps);
+    const two = await readProviderReply(ref, q("go on", T + 60_000), deps);
+    expect(one).toMatchObject({ ok: true, text: "FIRST ANSWER" });
+    expect(two).toMatchObject({ ok: true, text: "SECOND ANSWER" });
+  });
+});
+
+describe("the last full reply never includes an interrupted turn", () => {
+  it("prompt, text, interrupt, prompt, text, end: the reply is the second prompt's text only", () => {
+    const c: Ctx = { at: T };
+    const lines = [prompt(c, "first try"), assistant({ at: T + 100 }, text("INTERRUPTED PART"), { id: "a" }), interrupt({ at: T + 200 }), prompt({ at: T + 300 }, "second try"), assistant({ at: T + 400 }, text("REAL ANSWER"), { id: "b", stop: "end_turn" }), turnEnd({ at: T + 500 })];
+    expect(claudeSource.reply(lines, { sessionId: SID }, START)).toEqual({ ok: true, text: "REAL ANSWER", closed: true });
+  });
+  it("with no prompt record in the turn, the first queued_command starts it", () => {
+    const lines = [queued({ at: T }, "queued one"), assistant({ at: T + 100 }, text("FROM QUEUE"), { id: "a", stop: "end_turn" }), turnEnd({ at: T + 200 })];
+    expect(claudeSource.reply(lines, { sessionId: SID }, START)).toMatchObject({ ok: true, text: "FROM QUEUE" });
+  });
+});
+
+describe("locate and open: caps and swaps", () => {
+  it("more than 5000 names in the projects directory is not_found, never a silent truncation", async () => {
+    const names = Array.from({ length: 5001 }, (_, i) => `d${i}`);
+    const f = fakeFs({ [ROOT]: { dir: true } }, { dirs: { [ROOT]: names } });
+    expect(await claudeSource.locate(REF, f.io)).toEqual({ reason: "not_found" });
+    expect(f.calls.filter((c) => c.startsWith("lstat")).length).toBeLessThan(10);   // nothing was scanned
+  });
+  it("a path that resolves outside the root after the open is refused", async () => {
+    const clk = { t: T }; const tr = fakeTranscripts(clk);
+    tr.append(turn({ at: T }, "hello", "HI"));
+    let n = 0;
+    const io: ReplyIO = { ...tr.io, realpath: async (p) => (p.endsWith(".jsonl") && ++n > 1 ? "/elsewhere/x.jsonl" : tr.io.realpath(p)) };
+    const ref: ProviderRef = { family: "claude", stateDir: "/state/sessions", pid: 7, sessionId: SID, cwd: "/work/project" };
+    expect(await readProviderReply(ref, q("hello", T), { io, now: () => 0, sleep: async () => {}, sources: [claudeSource] })).toEqual({ ok: false, reason: "outside_root" });
   });
 });

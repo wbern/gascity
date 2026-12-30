@@ -62,8 +62,9 @@ async function locate(ref: ProviderRef, io: ReplyIO): Promise<Located> {
   // Claude shortens a long path's name, and a cwd can change: one scan of the projects root for exactly one <entry>/<sessionId>.jsonl, never another config dir or "the newest file".
   let names: string[];
   try { names = await io.readdir(root); } catch { return { reason: "not_found" }; }
+  if (names.length > MAX_SCAN_ENTRIES) return { reason: "not_found" };   // too many to look through safely: never a silent truncation
   const hits: string[] = [];
-  for (const n of names.slice(0, MAX_SCAN_ENTRIES)) {
+  for (const n of names) {
     if (!n || n.includes("/") || n === "." || n === "..") continue;
     const ds = await io.lstat(path.join(root, n));
     if (!ds || !ds.dir || ds.symlink) continue;
@@ -140,7 +141,7 @@ function textOf(recs: Rec[], from: number, to: number): string {
   return parts.join("\n\n");
 }
 
-function reply(lines: string[], q: ReplyQuery): ReplyRead {
+function reply(lines: string[], q: ReplyQuery, info: { reachedStart: boolean }): ReplyRead {
   const recs = parse(lines, q.sessionId);
   const isStart = (r: Rec): r is Extract<Rec, { k: "prompt" | "queued" }> => r.k === "prompt" || r.k === "queued";
   if (q.sentHash === undefined) {   // peek mode: the last closed turn
@@ -149,8 +150,10 @@ function reply(lines: string[], q: ReplyQuery): ReplyRead {
     if (end < 0) return { ok: false, reason: "anchor_not_found" };
     let prev = -1;
     for (let i = end - 1; i >= 0; i--) if (recs[i].k === "end") { prev = i; break; }
+    // The turn's own prompt is the LAST prompt record in (prev, end): an earlier one was interrupted. Else the first queued_command.
     let start = -1;
-    for (let i = prev + 1; i < end; i++) if (isStart(recs[i])) { start = i; break; }
+    for (let i = end - 1; i > prev; i--) if (recs[i].k === "prompt") { start = i; break; }
+    if (start < 0) for (let i = prev + 1; i < end; i++) if (recs[i].k === "queued") { start = i; break; }
     if (start < 0) return { ok: false, reason: "anchor_not_found" };
     const t = textOf(recs, start, end);
     if (!t) return { ok: false, reason: "no_text" };
@@ -162,6 +165,9 @@ function reply(lines: string[], q: ReplyQuery): ReplyRead {
   let anchor = recs.findIndex((r) => isStart(r) && r.at >= since && sha256(collapseWs(r.text)) === q.sentHash);
   if (anchor < 0 && prefix) anchor = recs.findIndex((r) => isStart(r) && r.at >= since && collapseWs(r.text).includes(prefix));
   if (anchor < 0) return { ok: false, reason: "anchor_not_found" };
+  // The first match in a partial window is only the first match THERE: an earlier identical send may sit just before it. Trust it when the window starts at the file's start, or when a
+  // record dated before `since` is in the window (everything at or after `since` is then in it, so nothing earlier can match); else the reader goes further back.
+  if (!info.reachedStart && !recs.some((r) => r.at > 0 && r.at < since)) return { ok: false, reason: "anchor_not_found" };
   let endAt = -1;
   for (let i = anchor + 1; i < recs.length; i++) {
     const r = recs[i];

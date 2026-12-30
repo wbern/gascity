@@ -333,7 +333,7 @@ export class ExternalUnified {
         if (out.ok) {
           const c = this.cap(cleanText(out.text));
           const body: ReplyBody = { text: c.text, capped: c.capped || out.capped === true, delta: "exact", source: "transcript" };
-          if (out.closed) info.closedReply = body;
+          if (out.closed) { info.closedReply = body; info.memo = {}; }   // the raw, unredacted text is not kept once the redacted reply is
           return body;
         }
         fallback = out.reason;
@@ -352,8 +352,10 @@ export class ExternalUnified {
     if (!pane?.alternateOn) return undefined;
     const ref = await this.d.tracker.providerRefFor(pane.panePid);
     if (!ref) return undefined;
+    if (!this.unlocked(who)) return undefined;   // a lock landed during the capture: open nothing
     const out = await readProviderReply(ref, { sessionId: ref.sessionId }, { io: this.d.replyIO ?? realReplyIO, now: () => this.d.clock.now(), sleep: (ms) => this.d.clock.sleep(ms), sources: SOURCES });
     if (!out.ok) return { text: "", structured: { last_reply_unavailable: out.reason } };
+    if (!this.unlocked(who)) return undefined;   // ...or while it was read: keep and offer nothing
     const c = this.cap(cleanText(out.text));
     const replyId = sha(`last\u0000${ref.sessionId}\u0000${sha(c.text)}`).slice(0, 12);
     const snap = this.d.gate.keepLastReply(who, name, { text: c.text, capped: c.capped || out.capped === true, replyId });

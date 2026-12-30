@@ -218,6 +218,22 @@ describe("T1 a plain peek of an alternate-screen pane reads its last finished re
     expect(bare.structuredContent.last_reply_unavailable).toBeUndefined();
     expect(bare.structuredContent.last_reply).toBeUndefined();
   });
+  it("T10: a lock landing during the peek's capture: no transcript call follows and no last reply is offered", async () => {
+    const w = w0(); claude(w);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-trl-")); dirs.push(dir);
+    let armed = false;
+    const orig = w.procs.readState;
+    w.procs.readState = async (p: string) => { if (armed) fs.writeFileSync(path.join(dir, "STEPUP_LOCK"), ""); return orig(p); };
+    const { s: b, tok, unlock } = await start(w, {}, dir); await unlock();
+    const sent = await b.call(tok, "send_to_session", { session: "steve", text: "go" });
+    await b.call(tok, "wait_for_reply", { handle: sent.structuredContent.handle, max_seconds: 20 });
+    w.tr.calls.length = 0; armed = true;
+    const p = await b.call(tok, "peek_external_session", { name: "steve" });
+    expect(p.structuredContent.ok).toBe(true);
+    expect(p.structuredContent.last_reply).toBeUndefined();
+    expect(p.structuredContent.last_reply_unavailable).toBeUndefined();
+    expect(w.tr.calls).toEqual([]);
+  });
   it("a pane that is not on the alternate screen gets no pointer, and the switch terminal never reads a transcript", async () => {
     const plain = world({ transcript: true }); claude(plain);
     const a = await start(plain); await a.unlock(); plain.agentState("idle");
