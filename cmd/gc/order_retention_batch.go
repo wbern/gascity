@@ -21,7 +21,7 @@ import (
 //
 // The size bounds how far a step can run past the pass time budget, which is
 // checked before each step: one store read plus one batched delete of this
-// many ids. 200 keeps that to a few seconds on GC3 while still amortising the
+// many ids. 200 keeps that to a few seconds on GC3 while still amortizing the
 // store read across a few hundred deletes.
 const orderTrackingRetentionDeleteBatchSize = 200
 
@@ -53,7 +53,7 @@ var errRetentionGuardStoreRead = errors.New("order-tracking retention strand-gua
 // checked before each per-bead guard; once it reports true the remaining ids
 // are left unguarded (neither cleared nor refused) for a later pass, and
 // timedOut is set.
-func retentionStrandGuardBatch(store beads.Store, ids []string, expired func() bool) (cleared, refused []string, timedOut bool, err error) {
+func retentionStrandGuardBatch(store beads.OrdersStore, ids []string, expired func() bool) (cleared, refused []string, timedOut bool, err error) {
 	if len(ids) == 0 {
 		return nil, nil, false, nil
 	}
@@ -122,11 +122,11 @@ func retentionStrandGuardBatch(store beads.Store, ids []string, expired func() b
 // orphaned, the same end state as the per-bead dep unwind plus Delete). Any
 // other store, or a wrapper whose backing lacks the capability, is deleted one
 // bead at a time with expired checked before each delete, as before.
-func deleteClosedRetentionIDs(store beads.Store, ids []string, expired func() bool) (deleted int, timedOut bool, err error) {
+func deleteClosedRetentionIDs(store beads.OrdersStore, ids []string, expired func() bool) (deleted int, timedOut bool, err error) {
 	if len(ids) == 0 {
 		return 0, false, nil
 	}
-	if batcher, ok := store.(beads.BatchDeleter); ok {
+	if batcher, ok := beads.As[beads.BatchDeleter](store); ok {
 		n, batchErr := deleteClosedRetentionBatch(batcher, ids)
 		if !errors.Is(batchErr, beads.ErrBatchDeleteUnsupported) {
 			return n, false, batchErr

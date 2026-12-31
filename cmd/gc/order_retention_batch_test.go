@@ -124,7 +124,7 @@ func TestRetentionStrandGuardBatchMatchesPerBeadGuard(t *testing.T) {
 		// A candidate that is already gone goes through the per-bead path too.
 		ids := append(append([]string{}, candidates...), "gone-candidate")
 
-		cleared, refused, timedOut, err := retentionStrandGuardBatch(store, ids, nil)
+		cleared, refused, timedOut, err := retentionStrandGuardBatch(beads.OrdersStore{Store: store}, ids, nil)
 		if err != nil || timedOut {
 			t.Fatalf("seed %d: guard err=%v timedOut=%v", seedN, err, timedOut)
 		}
@@ -150,7 +150,7 @@ func TestRetentionStrandGuardBatchMatchesPerBeadGuard(t *testing.T) {
 	}
 }
 
-// TestRetentionStrandGuardBatchReadsOnceForPlainRuns pins the amortisation:
+// TestRetentionStrandGuardBatchReadsOnceForPlainRuns pins the amortization:
 // a batch of plain closed tracking runs (no members, no children, as GC3's
 // are) costs one store read, not two per run.
 func TestRetentionStrandGuardBatchReadsOnceForPlainRuns(t *testing.T) {
@@ -160,7 +160,7 @@ func TestRetentionStrandGuardBatchReadsOnceForPlainRuns(t *testing.T) {
 	for i := 0; i < 150; i++ {
 		ids = append(ids, fmt.Sprintf("plain-%03d", i))
 	}
-	cleared, refused, _, err := retentionStrandGuardBatch(store, ids, nil)
+	cleared, refused, _, err := retentionStrandGuardBatch(beads.OrdersStore{Store: store}, ids, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func (s *failingBatchStore) DeleteBatch(ids []string) error {
 	s.calls++
 	n := min(s.commit, len(ids))
 	for _, id := range ids[:n] {
-		_ = s.MemStore.Delete(id)
+		_ = s.Delete(id)
 	}
 	return &beads.BatchDeleteError{Committed: append([]string(nil), ids[:n]...), Err: errors.New("dolt: connection refused")}
 }
@@ -236,7 +236,7 @@ func TestDeleteClosedRetentionBatchReportsRealFailures(t *testing.T) {
 	for _, b := range seed {
 		ids = append(ids, b.ID)
 	}
-	deleted, timedOut, err := deleteClosedRetentionIDs(store, ids, nil)
+	deleted, timedOut, err := deleteClosedRetentionIDs(beads.OrdersStore{Store: store}, ids, nil)
 	if err == nil {
 		t.Fatal("want the batch failure reported")
 	}
@@ -250,7 +250,7 @@ func TestDeleteClosedRetentionBatchReportsRealFailures(t *testing.T) {
 
 // TestDeleteClosedRetentionIDsFallsBackPerBead pins the fallback for a store
 // whose wrapper advertises BatchDeleter without a backing for it: deletes go
-// one bead at a time, a vanished bead is skipped, and expired is honoured
+// one bead at a time, a vanished bead is skipped, and expired is honored
 // before each delete.
 func TestDeleteClosedRetentionIDsFallsBackPerBead(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
@@ -261,7 +261,7 @@ func TestDeleteClosedRetentionIDsFallsBackPerBead(t *testing.T) {
 	checks := 0
 	// The budget runs out at the fourth check: solo-000 and solo-001 are
 	// deleted, "missing" is skipped, and solo-002 onward are left.
-	deleted, timedOut, err := deleteClosedRetentionIDs(store, ids, func() bool {
+	deleted, timedOut, err := deleteClosedRetentionIDs(beads.OrdersStore{Store: store}, ids, func() bool {
 		checks++
 		return checks > 3
 	})

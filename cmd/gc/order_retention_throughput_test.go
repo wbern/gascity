@@ -171,7 +171,7 @@ func TestOrderTrackingRetentionBatchedPassDrainsLargeBacklog(t *testing.T) {
 
 // TestOrderTrackingRetentionPerBeadPassThroughputBaseline records what one
 // watchdog pass manages on the same cost model when the store has no batched
-// delete, so the per-bead fallback's behaviour is pinned and visible next to
+// delete, so the per-bead fallback's behavior is pinned and visible next to
 // the batched number. The guard is still batched there; only the deletes are
 // per bead.
 func TestOrderTrackingRetentionPerBeadPassThroughputBaseline(t *testing.T) {

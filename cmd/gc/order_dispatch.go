@@ -4014,11 +4014,14 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 	}
 	// A scope leg of the retention sweep reads pre-cutover tracking relics;
 	// see sweepStaleOrderTrackingWithOptionsLimitMode.
+	// The tracking runs are orders-class beads: one orders handle serves the
+	// candidate read and the batched guard and delete below.
+	ordersStore := beads.OrdersStore{Store: store}
 	var runs []orders.OrderRun
 	var stats orders.RetentionPageStats
 	err = beads.RelicRead(func() error {
 		var listErr error
-		runs, stats, listErr = orders.NewStore(beads.OrdersStore{Store: store}).ClosedRunsForRetentionPage(cutoff, policy.retainLast, page, stopAnchors)
+		runs, stats, listErr = orders.NewStore(ordersStore).ClosedRunsForRetentionPage(cutoff, policy.retainLast, page, stopAnchors)
 		return listErr
 	})
 	readTook := time.Since(readStart).Round(time.Millisecond)
@@ -4054,7 +4057,7 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 			ids = append(ids, run.ID)
 		}
 		next = end
-		cleared, refused, guardTimedOut, guardErr := retentionStrandGuardBatch(store, ids, expired)
+		cleared, refused, guardTimedOut, guardErr := retentionStrandGuardBatch(ordersStore, ids, expired)
 		retained = append(retained, refused...)
 		deleteErr = errors.Join(deleteErr, guardErr)
 		if errors.Is(guardErr, errRetentionGuardStoreRead) {
@@ -4063,7 +4066,7 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 		// A guard that ran out of time still hands back what it cleared;
 		// deleting that is one more call, and makes the pass's guard reads
 		// count for something.
-		n, deleteTimedOut, err := deleteClosedRetentionIDs(store, cleared, expired)
+		n, deleteTimedOut, err := deleteClosedRetentionIDs(ordersStore, cleared, expired)
 		deleted += n
 		deleteErr = errors.Join(deleteErr, err)
 		if guardTimedOut || deleteTimedOut {

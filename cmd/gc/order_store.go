@@ -101,7 +101,7 @@ func (s orderTrackingSweepScopedStore) orderTrackingSweepKey() string {
 // wrapped store without the capability reports ErrBatchDeleteUnsupported,
 // which callers treat as "delete per bead", as for beadPolicyStore.
 func (s orderTrackingSweepScopedStore) DeleteBatch(ids []string) error {
-	deleter, ok := s.Store.(beads.BatchDeleter)
+	deleter, ok := beads.As[beads.BatchDeleter](s.Store)
 	if !ok {
 		return beads.ErrBatchDeleteUnsupported
 	}
