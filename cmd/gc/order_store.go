@@ -94,6 +94,22 @@ func (s orderTrackingSweepScopedStore) orderTrackingSweepKey() string {
 	return s.key
 }
 
+// DeleteBatch forwards beads.BatchDeleter to the wrapped store. The embedded
+// beads.Store interface does not promote optional capabilities, so without it
+// every store the order-tracking sweeps see hides the batched delete and the
+// retention prune falls back to one graph delete per bead (gci-gvwz1u). A
+// wrapped store without the capability reports ErrBatchDeleteUnsupported,
+// which callers treat as "delete per bead", as for beadPolicyStore.
+func (s orderTrackingSweepScopedStore) DeleteBatch(ids []string) error {
+	deleter, ok := s.Store.(beads.BatchDeleter)
+	if !ok {
+		return beads.ErrBatchDeleteUnsupported
+	}
+	return deleter.DeleteBatch(ids)
+}
+
+var _ beads.BatchDeleter = orderTrackingSweepScopedStore{}
+
 func openOrderStoreForOrder(cityPath string, cfg *config.City, a orders.Order, stderr io.Writer, cmdName string) (beads.OrdersStore, int) {
 	target, err := resolveOrderStoreTarget(cityPath, cfg, a)
 	if err != nil {

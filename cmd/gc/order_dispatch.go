@@ -3981,8 +3981,10 @@ func logRetainedForLiveDescendants(ids []string) {
 // sweepClosedOrderTrackingRetention. It stops deleting once limit deletions have
 // occurred within this store call. On budget exhaustion it returns the partial
 // count with a nil error; delete errors are still propagated. A non-nil
-// expired is checked before every delete; once it reports true the sweep stops
-// and returns timedOut, leaving the remaining eligible beads for a later pass.
+// expired is checked before every batch of orderTrackingRetentionDeleteBatchSize
+// candidates (and before each per-bead guard or delete inside one); once it
+// reports true the sweep stops and returns timedOut, leaving the remaining
+// eligible beads for a later pass.
 //
 // It reads only the oldest limit+orderTrackingRetentionPageHeadroom aged
 // candidates (orders.ClosedRunsForRetentionPage), so the read stays bounded as
@@ -4030,30 +4032,44 @@ func sweepClosedOrderTrackingRetentionBounded(store beads.Store, now time.Time, 
 		return 0, true, nil
 	}
 
+	// Guard and delete the eligible runs a batch at a time
+	// (orderTrackingRetentionDeleteBatchSize): one whole-store read clears the
+	// batch's common shape for the strand guard and one batched delete removes
+	// what it cleared, instead of two predicate reads and a graph delete per
+	// bead (gci-gvwz1u). A batch never asks for more than the deletes left in
+	// limit, so a refused or vanished candidate does not let the sweep exceed
+	// it. expired is checked before each batch, and inside it before each
+	// per-bead guard or per-bead delete, so a pass can run past its time
+	// budget by at most one batch's store read and batched delete.
 	var retained []string
 	var deleteErr error
-	for _, run := range eligible {
-		if deleted >= limit {
-			break
-		}
+	for next := 0; next < len(eligible) && deleted < limit; {
 		if expired != nil && expired() {
 			timedOut = true
 			break
 		}
-		if err := deleteWorkflowBead(store, run.ID); err != nil {
-			if errors.Is(err, errWorkflowDeleteLiveDescendants) {
-				retained = append(retained, run.ID)
-				continue
-			}
-			if errors.Is(err, beads.ErrNotFound) {
-				// Already removed by a concurrent deleter; see
-				// sweepClosedOrderTrackingRetention.
-				continue
-			}
-			deleteErr = errors.Join(deleteErr, fmt.Errorf("deleting closed order-tracking bead %q: %w", run.ID, err))
-			continue
+		end := min(next+min(orderTrackingRetentionDeleteBatchSize, limit-deleted), len(eligible))
+		ids := make([]string, 0, end-next)
+		for _, run := range eligible[next:end] {
+			ids = append(ids, run.ID)
 		}
-		deleted++
+		next = end
+		cleared, refused, guardTimedOut, guardErr := retentionStrandGuardBatch(store, ids, expired)
+		retained = append(retained, refused...)
+		deleteErr = errors.Join(deleteErr, guardErr)
+		if errors.Is(guardErr, errRetentionGuardStoreRead) {
+			break
+		}
+		// A guard that ran out of time still hands back what it cleared;
+		// deleting that is one more call, and makes the pass's guard reads
+		// count for something.
+		n, deleteTimedOut, err := deleteClosedRetentionIDs(store, cleared, expired)
+		deleted += n
+		deleteErr = errors.Join(deleteErr, err)
+		if guardTimedOut || deleteTimedOut {
+			timedOut = true
+			break
+		}
 	}
 	logRetainedForLiveDescendants(retained)
 	return deleted, timedOut, deleteErr
