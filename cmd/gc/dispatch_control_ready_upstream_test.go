@@ -249,15 +249,13 @@ func TestControlReadyLiveBdLegPreservesBlockedWorkOutcome(t *testing.T) {
 				case "ready":
 					reads++
 					return []byte(`[{"id":"bd-dependent","status":"open","issue_type":"task","dependency_count":1,"dependencies":[{"issue_id":"bd-dependent","depends_on_id":"bd-blocker","type":"blocks"}]}]`), nil
-				case "list":
+				case "show":
 					blockerLookups++
 					metadata := ""
 					if blocked {
 						metadata = `,"metadata":{"gc.work_outcome":"blocked"}`
 					}
 					return []byte(`[{"id":"bd-blocker","status":"closed","issue_type":"task"` + metadata + `}]`), nil
-				case "query":
-					return []byte(`[]`), nil
 				default:
 					return nil, fmt.Errorf("unexpected bd command: %v", args)
 				}
@@ -306,16 +304,13 @@ func TestControlReadyLiveBdLegScopesBlockerLookupsToOwnQueue(t *testing.T) {
 				case "ready":
 					reads++
 					return []byte(tc.ready), nil
-				case "list":
+				case "show":
 					lookups++
 					metadata := ""
 					if tc.blocked {
 						metadata = `,"metadata":{"gc.work_outcome":"blocked"}`
 					}
 					return []byte(`[{"id":"bd-blocker","status":"closed","issue_type":"task"` + metadata + `}]`), nil
-				case "query":
-					lookups++
-					return []byte(`[]`), nil
 				default:
 					return nil, fmt.Errorf("unexpected bd command: %v", args)
 				}
