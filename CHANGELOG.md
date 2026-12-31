@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading Notes
 
+- **Fork-only: gc-mcp can read an external Claude Code agent's long reply from its transcript (`GC_MCP_EXTERNAL_REPLY_SOURCE=transcript`, default `terminal`).**
+  Claude Code runs on tmux's alternate screen, so a long reply could not be read from the pane. With the setting (it needs `GC_MCP_EXTERNAL_UNIFIED=1` and `GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS`), a turn the agent's
+  own state file says is over is read from Claude's transcript for exactly that session (text blocks only), redacted, and paged as before; any failure falls back to the terminal and says why. A plain
+  `peek_external_session` of such a pane also offers its last finished reply. Off, every result is byte-identical; no tool definition changes, so nothing needs re-allowing.
 - **Fork-only: gc-mcp `send_to_session` and `wait_for_reply` can serve the owner's external tmux agents (`GC_MCP_EXTERNAL_UNIFIED=1`, default off).**
   With the switch on (it needs `GC_MCP_EXTERNAL_TMUX_SOCKETS`), saying an external agent's name types into its terminal and answers with a handle; `wait_for_reply` reports when its turn ended (from
   the agent program's own state file when `GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS` is set, else from a terminal that stopped changing, labelled as a guess) and returns what it printed, paged through

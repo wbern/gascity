@@ -4,6 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { TurnTracker, defaultStateReader, type TurnIO, type TurnTarget } from "../src/external-turns.js";
+import { claudeSource } from "../src/provider-reply-claude.js";
+import { realTurnIO } from "../src/external-unified.js";
+import type { ExternalTmux } from "../src/external.js";
 
 const DIR = "/state/sessions";
 const TARGET: TurnTarget = { socket: "ken", sessionId: "$3", name: "steve", paneId: "%7", panePid: 100 };
@@ -248,5 +251,79 @@ describe("single flight and the poll cache", () => {
     const { io } = world(); const tr = mk(io, { maxRecords: 3 });
     for (let i = 0; i < 5; i++) tr.register(`h${i}`, { target: TARGET, sentAt: 1, enterAt: 2, mark: "m" });
     expect([0, 1, 2, 3, 4].map((i) => tr.has(`h${i}`))).toEqual([false, false, true, true, true]);
+  });
+});
+
+describe("provider references (transcript reply source)", () => {
+  const SID1 = "11111111-2222-4333-8444-555555555555", SID2 = "66666666-7777-4888-8999-000000000000";
+  const withProviders = (io: TurnIO) => mk(io, { stateDirs: ["/home/me/.claude/sessions"], providers: [claudeSource] });
+  const claudeFile = (pid: number, o: Record<string, unknown> = {}) => state({ pid, startedAt: 900_000, status: "idle", statusUpdatedAt: 1_000_200, sessionId: SID1, cwd: "/work/project", kind: "interactive", ...o });
+  it("provider_idle carries the ref of the state file that passed every check, and the file is re-read each look so a new sessionId is followed", async () => {
+    const { w, io } = world(); const tr = withProviders(io); reg(tr); w.pane.hash = "H1";
+    const f = "/home/me/.claude/sessions/101.json";
+    w.files.set(f, claudeFile(101));
+    await at(w, tr, 100);
+    const first = await at(w, tr, 1600);
+    expect(first).toMatchObject({ kind: "provider_idle", provider: { family: "claude", stateDir: "/home/me/.claude/sessions", pid: 101, sessionId: SID1, cwd: "/work/project" } });
+    w.files.set(f, claudeFile(101, { sessionId: SID2 }));
+    expect(await at(w, tr, 1600)).toMatchObject({ kind: "provider_idle", provider: { sessionId: SID2 } });
+  });
+  it("a state file that fails an identity check yields no ref (and no signal)", async () => {
+    const { w, io } = world(); const tr = withProviders(io); reg(tr); w.pane.hash = "H1";
+    w.files.set("/home/me/.claude/sessions/101.json", claudeFile(555));
+    await at(w, tr, 100);
+    expect((await at(w, tr, 1600)).kind).not.toBe("provider_idle");
+    expect(await tr.providerRefFor(100)).toBeUndefined();
+  });
+  it("providerRefFor accepts any string status (a shell included), where a turn signal needs busy or idle", async () => {
+    const { w, io } = world(); const tr = withProviders(io);
+    w.files.set("/home/me/.claude/sessions/101.json", claudeFile(101, { status: "shell" }));
+    expect(await tr.providerRefFor(100)).toMatchObject({ family: "claude", pid: 101 });
+    w.files.set("/home/me/.claude/sessions/101.json", claudeFile(101, { status: 5 }));
+    expect(await tr.providerRefFor(100)).toBeUndefined();
+  });
+  it("without a configured provider there is no ref and no read", async () => {
+    const { w, io } = world(); const tr = mk(io, { stateDirs: ["/home/me/.claude/sessions"] });
+    w.files.set("/home/me/.claude/sessions/101.json", claudeFile(101));
+    expect(await tr.providerRefFor(100)).toBeUndefined();
+    expect(w.calls.read).toBe(0);
+  });
+});
+
+describe("procStart on macOS: ps lstart is read in UTC", () => {
+  const UTC = "Tue Dec 22 15:27:03 2026", LOCAL = "Tue Dec 22 16:27:03 2026";   // Claude Code writes UTC; a CET host's ps prints local time
+  /** A ps that honours TZ the way the real one does, and records the environment it was given. */
+  const fakePs = () => {
+    const envs: (Record<string, string> | undefined)[] = [];
+    const ps = async (args: string[], env?: Record<string, string>) => {
+      envs.push(env);
+      if (args.includes("lstart=")) return `${env?.TZ === "UTC" ? UTC : LOCAL}\n`;
+      return "  100 1\n  101 100\n";
+    };
+    return { ps, envs };
+  };
+  const tmuxStub = {} as ExternalTmux;
+  it("the lstart call gets TZ=UTC, and the process-table call does not need it", async () => {
+    const f = fakePs();
+    const io = realTurnIO(tmuxStub, () => 0, { ps: f.ps });
+    expect(await io.lstart(101)).toBe(UTC);
+    expect(f.envs).toEqual([{ TZ: "UTC" }]);
+    await io.procs();
+    expect(f.envs[1]).toBeUndefined();
+  });
+  it("a state file whose procStart is the UTC text is accepted on a host whose local time differs; a local-time run would have mismatched", async () => {
+    const f = fakePs();
+    const file = JSON.stringify({ pid: 101, startedAt: 900_000, status: "idle", statusUpdatedAt: 1_000_200, procStart: UTC });
+    const base = world();
+    const run = async (ps: typeof f.ps) => {
+      const io: TurnIO = { ...base.io, ...realTurnIO(tmuxStub, () => base.w.t, { ps, readState: async (p) => (p === `${DIR}/101.json` ? file : undefined) }), probe: base.io.probe, now: base.io.now };
+      const tr = mk(io); reg(tr); base.w.pane.hash = "H1";
+      await at(base.w, tr, 100);
+      return (await at(base.w, tr, 1600)).kind;
+    };
+    expect(await run(f.ps)).toBe("provider_idle");
+    // the same host asked WITHOUT TZ=UTC prints local time and the file would be rejected
+    const local = async (args: string[]) => (args.includes("lstart=") ? `${LOCAL}\n` : "  100 1\n  101 100\n");
+    expect(await run(local)).not.toBe("provider_idle");
   });
 });

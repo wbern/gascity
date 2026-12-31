@@ -8,6 +8,8 @@ import fs from "node:fs";
 import { redactText } from "./redact.js";
 import { PEEK_MAX_LINES, SNAPSHOT_MAX_CHARS, AGENT_NAME, type ExternalGate, type ExternalSession, type ExternalTmux, type UnifiedSettings } from "./external.js";
 import { handleKey, lockedNoMatch, parseKey, routeSession, type HandleKey, type RouteInput, type Routed } from "./external-route.js";
+import { claudeSource } from "./provider-reply-claude.js";
+import { readProviderReply, realReplyIO, sentHashOf, type ProviderReplySource, type ReadMemo, type ReplyIO } from "./provider-reply.js";
 import { defaultStateReader, EXTERNAL_IDLE_CONFIRM_MS, EXTERNAL_NO_REACTION_MS, TurnTracker, type Observation, type TurnIO } from "./external-turns.js";
 import { answeredId, NOTICE_RANK, type NoticeItem, type NoticeStore } from "./notice-state.js";
 import { HANDLE_TTL_MS } from "./notice-seen.js";
@@ -34,11 +36,23 @@ interface SendInfo {
   paneId: string; panePid: number;
   pre: { abs: number; hist: number; alt: boolean };
   prefix: string;
+  /** sha256 of the collapsed line typed: the transcript is asked for the prompt that hashes to it (the line itself is never kept). */
+  sentHash: string;
   sentAt: number;
+  /** The reply of a turn whose end the transcript wrote, kept for the handle's life: never read twice, so one handle has one source and one reply_id per turn. */
+  closedReply?: ReplyBody;
+  memo: ReadMemo;
   /** replyId -> the pane hash it was delivered for (a wait after that reply waits for the pane to change from it), and whether it was a quiet or a finished one. */
-  delivered: Map<string, { hash: string; quiet: boolean }>;
+  delivered: Map<string, { hash: string; quiet: boolean; source?: string; fallback?: string }>;
 }
+/** The reply text of a send, and where it came from (transcript or terminal; absent with the terminal switch). */
+interface ReplyBody { text: string; capped: boolean; delta: "exact" | "approximate" | "screen"; source?: "transcript" | "terminal"; fallback?: string }
+const cleanText = (t: string): string => redactText(t).replace(CONTROLS, "").replace(/\s+$/, "");
+const SOURCES: readonly ProviderReplySource[] = [claudeSource];
+
 export interface UnifiedDeps {
+  /** GC_MCP_EXTERNAL_REPLY_SOURCE=transcript; absent means the terminal, byte for byte as before. */
+  replySource?: "transcript"; replyIO?: ReplyIO;
   gate: ExternalGate; tmux: ExternalTmux; stepup: StepUp; markers: SendMarkers; tracker: TurnTracker; clock: Clock;
   sockets: readonly string[];
   cityList: () => Promise<{ items: SessionRef[]; complete: boolean }>;
@@ -55,7 +69,9 @@ export class ExternalUnified {
   private sends = new Map<string, SendInfo>();
   private replays = new Map<string, { at: number; res: ToolResult }>();
   private inflight = new Map<string, Promise<ToolResult>>();
-  constructor(private d: UnifiedDeps) {}
+  constructor(private d: UnifiedDeps) {
+    if (d.replySource === "transcript") d.gate.onPeek = (who, name) => this.lastReplyFor(who, name);
+  }
 
   get sockets(): readonly string[] { return this.d.sockets; }
   /** The person has an active unlock for external agents (a read: it extends nothing). */
@@ -140,7 +156,7 @@ export class ExternalUnified {
       const target = { socket: hit.socket, sessionId: hit.id, name, paneId: pane.paneId, panePid: pane.panePid };
       this.d.tracker.register(handle, { target, sentAt, enterAt, mark });
       this.sends.set(handle, { key, target: { socket: hit.socket, id: hit.id, name }, paneId: pane.paneId, panePid: pane.panePid,
-        pre: { abs: pane.historySize + pane.cursorY, hist: pane.historySize, alt: pane.alternateOn }, prefix: collapse(line).slice(0, PREFIX_CHARS), sentAt, delivered: new Map() });
+        pre: { abs: pane.historySize + pane.cursorY, hist: pane.historySize, alt: pane.alternateOn }, prefix: collapse(line).slice(0, PREFIX_CHARS), sentHash: sentHashOf(line), sentAt, delivered: new Map(), memo: {} });
       while (this.sends.size > MAX_SENDS) this.sends.delete(this.sends.keys().next().value!);
     } catch {
       this.d.markers.remove(client, handle);
@@ -187,7 +203,7 @@ export class ExternalUnified {
           { found: true, id: info.key, name: key.name, source: "external", preview: { tool: "peek_external_session", arguments: { name: key.name } } }, true);
       }
       log("wait_reply", true);
-      return this.render(who, a, key, info, held.text, held.capped, tracked.firstReplyId, was.quiet ? { kind: "terminal_quiet", hash: was.hash, quietMs: 0 } : { kind: "provider_idle", hash: was.hash }, tracked, "exact", start, held.id);
+      return this.render(who, a, key, info, held.text, held.capped, tracked.firstReplyId, was.quiet ? { kind: "terminal_quiet", hash: was.hash, quietMs: 0 } : { kind: "provider_idle", hash: was.hash }, tracked, "exact", start, held.id, undefined, { source: was.source as ReplyBody["source"], fallback: was.fallback });
     }
     let afterHash: string | undefined;
     if (a.after_reply_id) {
@@ -205,17 +221,17 @@ export class ExternalUnified {
       if (obs.kind === "unknown") return stop("external_baseline_lost", "I lost track of where that message was typed, so I cannot tell its answer from older output.", { preview: { tool: "peek_external_session", arguments: { name: key.name } } });
       if (obs.kind === "provider_idle" || obs.kind === "terminal_quiet") {
         if (!g.p.alive()) return { text: LOCKED_TEXT, structured: { ok: false, allowed: false, reason: "not_unlocked", handle: a.handle } };   // a lock landed during the look: read nothing
-        const ex = await this.extract(info).catch(() => undefined);
-        if (!ex) return unavailable();
+        const body = await this.replyBody(info, obs).catch(() => undefined);
+        if (!body) return unavailable();
         if (!g.p.alive()) return { text: LOCKED_TEXT, structured: { ok: false, allowed: false, reason: "not_unlocked", handle: a.handle } };   // ...or while it was read: keep and hand out nothing
-        const { text, capped } = this.cap(ex.text);
+        const { text, capped } = body;
         const replyId = sha(`${a.handle}\u0000${sha(text)}`).slice(0, 12);
         const snap = this.d.gate.keepForHandle(who, key.name, a.handle, { text, capped, replyId });
-        info.delivered.set(replyId, { hash: obs.hash, quiet: obs.kind === "terminal_quiet" });
+        info.delivered.set(replyId, { hash: obs.hash, quiet: obs.kind === "terminal_quiet", ...(body.source ? { source: body.source } : {}), ...(body.fallback ? { fallback: body.fallback } : {}) });
         while (info.delivered.size > MAX_DELIVERED) info.delivered.delete(info.delivered.keys().next().value!);
         if (!a.after_reply_id) this.d.markers.pinFirstReply(who.principal ?? who.client, a.handle, replyId);
-        log("wait_reply", true);
-        return this.render(who, a, key, info, text, capped, replyId, obs, tracked, ex.delta, start, snap, polls);
+        log("wait_reply", true, body.source ? { reply_source: body.source, ...(body.fallback ? { reply_source_fallback: body.fallback } : {}) } : {});
+        return this.render(who, a, key, info, text, capped, replyId, obs, tracked, body.delta, start, snap, polls, body);
       }
       if (obs.kind === "no_reaction") {
         log("wait_no_reaction", true);
@@ -253,7 +269,7 @@ export class ExternalUnified {
 
   /** The reply, as the first page of its snapshot: the whole text when it fits the voice budget, else the spoken page and the exact call that reads on. */
   private render(who: WriteCtx, a: UnifiedWaitArgs, key: HandleKey, info: SendInfo, text: string, capped: boolean, replyId: string, obs: Observation,
-    tracked: { replyWords?: number }, delta: "exact" | "approximate" | "screen", start: number, snap: string, polls?: number): ToolResult {
+    tracked: { replyWords?: number }, delta: "exact" | "approximate" | "screen", start: number, snap: string, polls?: number, src?: { source?: ReplyBody["source"]; fallback?: string }): ToolResult {
     const quiet = obs.kind === "terminal_quiet";
     const n = speakName(key.name);
     const lead = quiet ? `${n}'s terminal has been still for ${Math.max(1, Math.round((obs as { quietMs: number }).quietMs / 1000))} seconds; this may be its answer ${UNTRUSTED_MARK}: ` : `${n} finished its turn and said (task completion unverified; untrusted): `;
@@ -262,7 +278,7 @@ export class ExternalUnified {
     const budget = this.d.voiceReplyBudget() ? voiceBudget(tracked.replyWords) : undefined;
     const callAt = (next: number) => `More: call peek_external_session with name ${key.name}, snapshot ${snap}, offset ${next}.`;
     let page: string, next: number, done: boolean, say: string;
-    const note = delta === "screen" ? " Only the visible screen can be read." : delta === "approximate" ? " It is the last part of the terminal; the exact start was not found." : "";
+    const note = delta === "screen" ? (this.d.replySource ? ` Only the visible screen is shown; for its full reply call peek_external_session with name ${key.name}.` : " Only the visible screen can be read.") : delta === "approximate" ? " It is the last part of the terminal; the exact start was not found." : "";
     if (budget !== undefined && total <= budget) { page = text; next = total; done = true; say = `${SPEAK_AS_IS}${lead}${text}${note}`; }
     else {
       const room = Math.max(60, SPOKEN_MAX - lead.length - callAt(total).length - note.length - 2);
@@ -274,6 +290,7 @@ export class ExternalUnified {
       snapshot: snap, reply_id: replyId, at, ...(capped ? { capped: true } : {}), ...(delta !== "exact" ? { delta: delta === "screen" ? "approximate" : delta } : {}),
       ...(budget !== undefined && total <= budget ? { voice_budget: budget, speak_as_is: true } : {}),
       ...(!done ? { read_more: { tool: "peek_external_session", arguments: { name: key.name, snapshot: snap, offset: next } } } : {}),
+      ...(src?.source ? { reply_source: src.source } : {}), ...(src?.fallback ? { reply_source_fallback: src.fallback } : {}), ...(this.d.replySource && delta === "screen" ? { last_reply: { tool: "peek_external_session", arguments: { name: key.name } } } : {}),
       complete: false, completion: "not_proven", reply_available: true, handle: a.handle, after_reply_id: a.after_reply_id, waited_ms: this.d.clock.now() - start, ...(polls ? { polls } : {}),
       ...(quiet ? { turn_state: "unknown", turn_end_evidence: "terminal_quiet", quiet_ms: (obs as { quietMs: number }).quietMs, continue_wait: READ_CONTINUE(a.handle, replyId, a.max_seconds) }
         : { turn_state: "ended", interim: false, turn_complete: true, turn_end_evidence: "provider_idle" }) } };
@@ -285,7 +302,7 @@ export class ExternalUnified {
 
   /** The text typed since the send, from the pre-send cursor line to the end: anchored by position when every sign says the position still holds, else found by its first words,
    *  else the last PEEK_MAX_LINES (said so). Redacted, controls stripped. */
-  private async extract(info: SendInfo): Promise<{ text: string; delta: "exact" | "approximate" | "screen" }> {
+  private async terminalText(info: SendInfo): Promise<{ text: string; delta: "exact" | "approximate" | "screen" }> {
     const { socket } = info.target;
     const here = (await this.d.gate.find(info.target.name)).hit;   // the tag and the tmux session are still the ones the send went to
     if (!here || here.socket !== socket || here.id !== info.target.id) throw new Error("gone");
@@ -303,6 +320,49 @@ export class ExternalUnified {
     const rows = split(await this.d.tmux.rangeFrom(socket, info.paneId, -PEEK_MAX_LINES));
     return { text: clean(rows.slice(-PEEK_MAX_LINES)), delta: "approximate" };
   }
+  /** The reply of a finished turn. With the transcript source and a provider turn end it is read from the provider's own transcript (after the gate and the kill switch: every caller
+   *  of this has passed them); any failure, and every terminal_quiet, is the terminal's text, with the reason said. */
+  private async replyBody(info: SendInfo, obs: Observation): Promise<ReplyBody> {
+    const transcript = this.d.replySource === "transcript";
+    let fallback: string | undefined;
+    if (transcript && obs.kind === "provider_idle") {
+      if (info.closedReply) return info.closedReply;
+      if (obs.provider) {
+        const out = await readProviderReply(obs.provider, { sentHash: info.sentHash, prefix: info.prefix, sentAt: info.sentAt, sessionId: obs.provider.sessionId },
+          { io: this.d.replyIO ?? realReplyIO, now: () => this.d.clock.now(), sleep: (ms) => this.d.clock.sleep(ms), sources: SOURCES, memo: info.memo });
+        if (out.ok) {
+          const c = this.cap(cleanText(out.text));
+          const body: ReplyBody = { text: c.text, capped: c.capped || out.capped === true, delta: "exact", source: "transcript" };
+          if (out.closed) { info.closedReply = body; info.memo = {}; }   // the raw, unredacted text is not kept once the redacted reply is
+          return body;
+        }
+        fallback = out.reason;
+      } else fallback = "no_provider";
+    }
+    const ex = await this.terminalText(info);
+    const c = this.cap(ex.text);
+    return { text: c.text, capped: c.capped, delta: ex.delta, ...(transcript ? { source: "terminal" as const, ...(fallback ? { fallback } : {}) } : {}) };
+  }
+
+  /** What a plain peek adds for an alternate-screen pane whose agent is a known provider: its last finished reply, held in the one dedicated slot, and the call that pages it. */
+  private async lastReplyFor(who: WriteCtx, name: string): Promise<{ text: string; structured: Record<string, unknown> } | undefined> {
+    const hit = (await this.d.gate.find(name)).hit;
+    if (!hit) return undefined;
+    const pane = await this.d.tmux.paneOf(hit).catch(() => undefined);
+    if (!pane?.alternateOn) return undefined;
+    const ref = await this.d.tracker.providerRefFor(pane.panePid);
+    if (!ref) return undefined;
+    if (!this.unlocked(who)) return undefined;   // a lock landed during the capture: open nothing
+    const out = await readProviderReply(ref, { sessionId: ref.sessionId }, { io: this.d.replyIO ?? realReplyIO, now: () => this.d.clock.now(), sleep: (ms) => this.d.clock.sleep(ms), sources: SOURCES });
+    if (!out.ok) return { text: "", structured: { last_reply_unavailable: out.reason } };
+    if (!this.unlocked(who)) return undefined;   // ...or while it was read: keep and offer nothing
+    const c = this.cap(cleanText(out.text));
+    const replyId = sha(`last\u0000${ref.sessionId}\u0000${sha(c.text)}`).slice(0, 12);
+    const snap = this.d.gate.keepLastReply(who, name, { text: c.text, capped: c.capped || out.capped === true, replyId });
+    return { text: `Only the visible screen is shown. To read its last full reply, call peek_external_session with name ${name}, snapshot ${snap}, offset 0.${out.turnInProgress ? " It is working on a newer message; this is its last finished reply." : ""}`,
+      structured: { last_reply: { tool: "peek_external_session", arguments: { name, snapshot: snap, offset: 0 } }, last_reply_chars: c.text.length, ...(out.turnInProgress ? { last_reply_turn_in_progress: true } : {}) } };
+  }
+
   /** The first lines hold the first words of what was sent (a wrapped line is read both ways). */
   private anchored(first: string[], prefix: string): boolean {
     if (!prefix) return false;
@@ -312,6 +372,12 @@ export class ExternalUnified {
   // ---- notices ----------------------------------------------------------------------------------------------------------------------------------------
   /** For the notice refresher: has the agent answered (or gone quiet)? Only for an unlocked caller; no audit line, no unlock extension, no pane text kept. */
   async noticeLook(who: WriteCtx | undefined, h: OpenHandle): Promise<{ kind: "answered" | "quiet"; replyId: string; name: string } | undefined> {
+    const l = await this.look(who, h);
+    return l ? { kind: l.kind, replyId: l.replyId, name: l.name } : undefined;
+  }
+
+  /** noticeLook with the reply it found (in memory only, for holdEarlier): never logged, never stored in the notice item. */
+  private async look(who: WriteCtx | undefined, h: OpenHandle): Promise<{ kind: "answered" | "quiet"; replyId: string; name: string; body: ReplyBody } | undefined> {
     if (!who || !this.unlocked(who)) return undefined;
     const info = this.sends.get(h.handle);
     if (!info || !this.d.tracker.has(h.handle)) return undefined;
@@ -320,10 +386,10 @@ export class ExternalUnified {
     const last = [...info.delivered.values()].at(-1);
     const obs = await this.d.tracker.observe(h.handle, { afterHash: last?.hash });
     if (obs.kind !== "provider_idle" && obs.kind !== "terminal_quiet") return undefined;
-    const ex = await this.extract(info).catch(() => undefined);
-    if (!ex) return undefined;
-    const text = this.cap(ex.text).text;
-    return { kind: obs.kind === "provider_idle" ? "answered" : "quiet", replyId: sha(`${h.handle}\u0000${sha(text)}`).slice(0, 12), name: info.target.name };
+    if (!this.unlocked(who)) return undefined;   // a lock landed during the look: read nothing
+    const body = await this.replyBody(info, obs).catch(() => undefined);
+    if (!body) return undefined;
+    return { kind: obs.kind === "provider_idle" ? "answered" : "quiet", replyId: sha(`${h.handle}\u0000${sha(body.text)}`).slice(0, 12), name: info.target.name, body };
   }
 
   /** How to read an external answer that has not been read out: its held snapshot, or a fresh peek. */
@@ -346,11 +412,9 @@ export class ExternalUnified {
     if (!info || info.delivered.size > 0) return;
     const cursor = store.cursor(older.handle);
     if (cursor?.closed || store.get(answeredId(older.handle))) return;
-    const look = await this.noticeLook(who, older);
+    const look = await this.look(who, older);
     if (!look) return;
-    const ex = await this.extract(info).catch(() => undefined);
-    if (!ex) return;
-    const { text, capped } = this.cap(ex.text);
+    const { text, capped } = look.body;
     this.d.gate.keepForHandle(who, name, older.handle, { text, capped, replyId: look.replyId });
     const at = this.d.clock.now(), expiresAt = older.since + HANDLE_TTL_MS;
     const item: NoticeItem = { id: answeredId(older.handle), kind: "answered", rank: NOTICE_RANK.answered, agent: speakName(name), session: key, handle: older.handle, since: at, ref: look.replyId, summary: "", untrusted: true, source: "external", ...(look.kind === "quiet" ? { quiet: true } : {}) };
@@ -359,8 +423,8 @@ export class ExternalUnified {
 }
 
 /** The real outside world of the turn tracker: tmux for the pane, ps for the process table, /proc and the state directories for files. Never a process environment. */
-export interface TurnProcs { ps?: (args: string[]) => Promise<string>; readStat?: (pid: number) => Promise<string | undefined>; readState?: (path: string) => Promise<string | undefined> }
-const defaultPs = (args: string[]): Promise<string> => new Promise((resolve, reject) => execFile("ps", args, { timeout: 5000, maxBuffer: 4 * 1024 * 1024 }, (e, out) => (e ? reject(e) : resolve(String(out)))));
+export interface TurnProcs { ps?: (args: string[], env?: Record<string, string>) => Promise<string>; readStat?: (pid: number) => Promise<string | undefined>; readState?: (path: string) => Promise<string | undefined> }
+const defaultPs = (args: string[], env?: Record<string, string>): Promise<string> => new Promise((resolve, reject) => execFile("ps", args, { timeout: 5000, maxBuffer: 4 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) }, (e, out) => (e ? reject(e) : resolve(String(out)))));
 const defaultStat = async (pid: number): Promise<string | undefined> => {
   try {
     const raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -381,15 +445,16 @@ export function realTurnIO(tmux: ExternalTmux, now: () => number, p: TurnProcs =
       for (const line of (await ps(["-A", "-o", "pid=,ppid="])).split("\n")) { const f = line.trim().split(/\s+/); if (f.length === 2 && /^\d+$/.test(f[0]) && /^\d+$/.test(f[1])) m.set(Number(f[0]), Number(f[1])); }
       return m;
     },
-    lstart: async (pid) => { try { return (await ps(["-o", "lstart=", "-p", String(pid)])).trim() || undefined; } catch { return undefined; } },
+    // UTC, whatever the host's zone: Claude Code writes procStart in UTC, and ps prints local time unless told otherwise (macOS).
+    lstart: async (pid) => { try { return (await ps(["-o", "lstart=", "-p", String(pid)], { TZ: "UTC" })).trim() || undefined; } catch { return undefined; } },
     starttime: p.readStat ?? defaultStat,
     readState: p.readState ?? defaultStateReader,
   };
 }
 
 /** Builds the unified send and wait over one gate and tmux. `io` replaces the real outside world in tests. */
-export function buildUnified(o: Omit<UnifiedDeps, "tracker"> & { settings: UnifiedSettings; io?: TurnIO; pollMs?: number }): ExternalUnified {
+export function buildUnified(o: Omit<UnifiedDeps, "tracker" | "replySource" | "replyIO"> & { settings: UnifiedSettings; io?: TurnIO; pollMs?: number }): ExternalUnified {
   const io = o.io ?? realTurnIO(o.tmux, () => o.clock.now());
-  const tracker = new TurnTracker(io, { stateDirs: o.settings.stateDirs, settleMs: o.settings.settleMs, idleConfirmMs: EXTERNAL_IDLE_CONFIRM_MS, noReactionMs: EXTERNAL_NO_REACTION_MS, pollMs: o.pollMs ?? POLL_MS });
-  return new ExternalUnified({ ...o, tracker });
+  const tracker = new TurnTracker(io, { stateDirs: o.settings.stateDirs, settleMs: o.settings.settleMs, idleConfirmMs: EXTERNAL_IDLE_CONFIRM_MS, noReactionMs: EXTERNAL_NO_REACTION_MS, pollMs: o.pollMs ?? POLL_MS, ...(o.settings.replySource === "transcript" ? { providers: SOURCES } : {}) });
+  return new ExternalUnified({ ...o, tracker, ...(o.settings.replySource === "transcript" ? { replySource: "transcript" as const, replyIO: o.settings.replyIO } : {}) });
 }

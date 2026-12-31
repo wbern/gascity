@@ -34,6 +34,8 @@ export interface AuditEvent {
   request_id?: string; // spawn_session / send_to_session: the supervisor's request id
   code?: string;       // send_to_session: the error code of a request.failed
   command?: string;  // run_command: the redacted command, in full (at most 8000 characters) only on its "started" line, else clipped. Its output is never audited
+  reply_source?: string;           // external wait: where the reply text came from (transcript or terminal); never the text itself
+  reply_source_fallback?: string;  // why a transcript read fell back to the terminal (a short reason, never text)
   command_sha256?: string;  // run_command: sha256 of the redacted command, to match a clipped line to its "started" line
 }
 

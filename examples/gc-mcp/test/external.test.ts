@@ -63,6 +63,15 @@ describe("GC_MCP_EXTERNAL_UNIFIED configuration", () => {
     for (const dirs of ["sessions", "/a/../b", "~/x", "/ok,rel"]) expect(() => externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "1", GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS: dirs }), dirs).toThrow(/GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS/);
     for (const ms of ["1999", "60001", "abc", "6e3", "-5"]) expect(() => externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "1", GC_MCP_EXTERNAL_SETTLE_MS: ms }), ms).toThrow(/GC_MCP_EXTERNAL_SETTLE_MS/);
   });
+  it("GC_MCP_EXTERNAL_REPLY_SOURCE: terminal by default; transcript needs state dirs; inert and unparsed while the switch is off (T6)", () => {
+    const on = { ...base, GC_MCP_EXTERNAL_UNIFIED: "1" };
+    expect(externalFromEnv({ ...on, GC_MCP_EXTERNAL_REPLY_SOURCE: "terminal" })).toEqual({ sockets: ["ken"], unified: { stateDirs: [], settleMs: 6000 } });
+    expect(externalFromEnv({ ...on, GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS: "/a/sessions", GC_MCP_EXTERNAL_REPLY_SOURCE: "transcript" })).toEqual({ sockets: ["ken"], unified: { stateDirs: ["/a/sessions"], settleMs: 6000, replySource: "transcript" } });
+    expect(() => externalFromEnv({ ...on, GC_MCP_EXTERNAL_REPLY_SOURCE: "transcript" })).toThrow(/needs GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS/);
+    expect(() => externalFromEnv({ ...on, GC_MCP_EXTERNAL_REPLY_SOURCE: "pane" })).toThrow(/GC_MCP_EXTERNAL_REPLY_SOURCE must be terminal or transcript/);
+    expect(externalFromEnv({ ...base, GC_MCP_EXTERNAL_UNIFIED: "0", GC_MCP_EXTERNAL_REPLY_SOURCE: "garbage" })).toEqual({ sockets: ["ken"] });   // unified off: not even parsed
+    expect(externalFromEnv({ ...base, GC_MCP_EXTERNAL_REPLY_SOURCE: "transcript" })).toEqual({ sockets: ["ken"] });
+  });
   it("an underscore socket is fine while the switch is off", () => {
     expect(externalFromEnv({ ...base, GC_MCP_EXTERNAL_TMUX_SOCKETS: "my_server" })).toEqual({ sockets: ["my_server"] });
   });

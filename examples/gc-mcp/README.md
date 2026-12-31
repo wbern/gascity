@@ -221,6 +221,11 @@ agents and answers with a handle, and `wait_for_reply` on it says when the agent
 labelled as a guess and never as completion). Everything is gated by the unlock, audited, and a wait never keeps the unlock alive. Off (the default), nothing changes, byte for byte; on or off, no tool
 definition changes and nothing needs re-allowing. See `docs/runbook.md`, "Unified send and wait".
 
+Long replies from Claude Code panes: Claude Code draws on tmux's alternate screen, which keeps no scrollback, so the terminal can only give what is on screen. With `GC_MCP_EXTERNAL_REPLY_SOURCE=transcript`
+(needs `GC_MCP_EXTERNAL_UNIFIED=1` and `GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS`; default `terminal`, byte for byte as before) a finished turn's reply is read from Claude's own transcript for exactly that
+pane's session, text blocks only (no thinking, no tool input or output), and a plain `peek_external_session` of such a pane also offers its last finished reply. Any failure falls back to the terminal
+and says why (`reply_source`, `reply_source_fallback`). No tool definition changes.
+
 ### Skills catalog (`GC_MCP_CATALOG`, on by default)
 
 `list_skills(agent?)` answers "which skills exist?" and "which skills does builder get?": a spoken count naming a few, and in structuredContent
