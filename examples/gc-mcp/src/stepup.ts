@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { clientTag, type AuditEvent } from "./audit.js";
+import { ensurePrivateDir } from "./private-json.js";
 import type { ConfirmCtx, Confirmation } from "./writes.js";
 
 export const STEP_S = 30;
@@ -94,7 +95,7 @@ export function loadTotpSecret(file: string): Buffer {
 /** Creates `file` (0600, never overwriting) holding a new random base32 secret; returns the secret. */
 export function writeNewSecret(file: string): Buffer {
   const secret = crypto.randomBytes(NEW_SECRET_BYTES);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  ensurePrivateDir(path.dirname(file));
   let fd: number;
   try { fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600); }
   catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${file} already exists; remove it first to enroll a new secret`); throw e; }

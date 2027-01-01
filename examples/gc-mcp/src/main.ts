@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { ensurePrivateDir } from "./private-json.js";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -36,7 +37,7 @@ const publicUrlRaw = process.env.GC_MCP_PUBLIC_URL ?? `http://127.0.0.1:${port}`
 let net, mcpPath;
 try { net = resolveNetwork(process.env); const issuerPath = resolveIssuerPath(publicUrlRaw); mcpPath = resolveMcpPath(process.env, issuerPath || "/mcp"); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 const stateDir = process.env.GC_MCP_STATE_DIR ?? path.join(os.homedir(), ".local/state/gc-mcp");
-fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+ensurePrivateDir(stateDir);
 
 // The owner's own OAuth client id: pasted into Claude's "Use your own OAuth client" field.
 // Generated once, kept 0600; dynamic registration is OFF unless GC_MCP_ALLOW_DCR=1.

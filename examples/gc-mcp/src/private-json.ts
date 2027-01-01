@@ -18,7 +18,7 @@ export function saveReason(code:string|undefined):string{
   case'EDQUOT':return'the disk quota is used up';
   case'EROFS':return'the disk is read-only';
   case'EACCES':case'EPERM':return'permission was denied';
-  case'EIO':return'a disk error';
+  case'EIO':return'the disk reported an error';
   default:return'the file could not be written';
  }
 }
@@ -53,6 +53,32 @@ export function loadPrivateJson(file: string): unknown | undefined {
   throw new ReplyStateError("Invalid reply state; refusing to discard continuity metadata");
  }finally{if(fd!==undefined)fs.closeSync(fd);}
 }
+/**
+ * Directories whose ENTRY in their parent was created here but whose parent has not been fsynced yet. mkdir -p creates several levels, and a power loss can drop any of them
+ * (and the files below) unless each level's parent is synced. An entry stays until its fsync has succeeded: after a failed sync the directory exists, so the next mkdir
+ * creates nothing and would look clean.
+ */
+const pendingParents = new Set<string>();
+/** mkdir -p (0700) for every place that creates a state or audit directory. Throws exactly as mkdirSync does; records the parent of each level it created. */
+export function ensurePrivateDir(dir: string): void {
+  const first = fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (first === undefined) return;
+  const top = path.resolve(first);
+  for (let cur = path.resolve(dir); ; cur = path.dirname(cur)) {
+    pendingParents.add(path.dirname(cur));
+    if (cur === top || path.dirname(cur) === cur) break;
+  }
+}
+/** fsyncs the pending parents at or above `dir`, top first, removing each only after its sync succeeded. Throws on the first failure (the rest stay pending). */
+function syncPendingParents(dir: string): void {
+  const here = path.resolve(dir);
+  const due = [...pendingParents].filter((p) => here === p || here.startsWith(p + path.sep)).sort((a, b) => a.length - b.length);
+  for (const p of due) {
+    const fd = fs.openSync(p, fs.constants.O_RDONLY);
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    pendingParents.delete(p);
+  }
+}
 /** Files whose last save only reached "visible, not proven durable": one stderr line per episode, cleared by the next clean save. */
 const syncWarned = new Set<string>();
 /**
@@ -66,12 +92,13 @@ export function savePrivateJson(file:string,value:unknown,opts:{durable?:boolean
  const temp=`${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
  let fd:number|undefined,renamed=false;
  try{
-  fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+  ensurePrivateDir(path.dirname(file));
   fd=fs.openSync(temp,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY,0o600);
   fs.writeFileSync(fd,JSON.stringify(value));fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;
   fs.renameSync(temp,file);renamed=true;
   const directory=fs.openSync(path.dirname(file),fs.constants.O_RDONLY);
   try{fs.fsyncSync(directory);}finally{fs.closeSync(directory);}
+  syncPendingParents(path.dirname(file));   // every level this process created: a strict save fails here (visible:true) rather than POSTing on a directory a power loss could drop
   syncWarned.delete(file);
  }catch(e){
   const code=(e as NodeJS.ErrnoException)?.code;

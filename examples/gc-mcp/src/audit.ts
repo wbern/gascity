@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { saveReason } from "./private-json.js";
+import { ensurePrivateDir, saveReason } from "./private-json.js";
 import { redactText } from "./redact.js";
 
 export interface AuditEvent {
@@ -47,7 +47,7 @@ export const clientTag = (clientId: string): string => crypto.createHash("sha256
 // clipped; tokens and passphrases are never passed in.
 export class AuditLog {
   constructor(private file: string | null, private now: () => Date = () => new Date(), private maxBytes = 5_000_000) {
-    if (file) { try { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); } catch (e) { this.failed(e); } }
+    if (file) { try { ensurePrivateDir(path.dirname(file)); } catch (e) { this.failed(e); } }
   }
   private failing = false;
   /** One stderr line per failure episode and one when appends work again: an audit failure drops the entry and never changes a tool result. */
@@ -83,7 +83,7 @@ export class AuditLog {
     catch (e) {
       // The directory is created at startup and again here: if that first mkdir failed (or the directory was removed), entries land as soon as the fault clears.
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+      ensurePrivateDir(path.dirname(this.file));
       fs.appendFileSync(this.file, line + "\n", { mode: 0o600 });
     }
   }

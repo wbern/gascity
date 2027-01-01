@@ -233,7 +233,7 @@ it("C1: a directory-sync failure on the pre-POST journal save refuses the send (
   const spy = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EIO"), { code: "EIO" }); return real(fd); });
   const r = await gate.submit(A, "agent", "check the tests");
   expect(r.structured).toMatchObject({ sent: false, reason: "state_unsaved" });
-  expect(r.text).toContain("a disk error");
+  expect(r.text).toContain("the disk reported an error");
   expect(f.posts()).toBe(0);
   spy.mockRestore();
   // the pending entry may be visible on disk although the send never happened: a restart reports it unknown and does not send (the safe side)

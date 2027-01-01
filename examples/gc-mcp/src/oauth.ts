@@ -221,8 +221,10 @@ export class OwnerApprovalProvider implements OAuthServerProvider {
   /** Records a revocation after its durable save: the audit line says "revoked" only once it is saved, and "not yet saved" otherwise (one line per state). */
   private revoked(text: string, saved: boolean, clientId?: string) {
     if (saved) { this.emit(text, true, clientId); return; }
-    if (!this.revocationUnsaved) this.emit(`${text.replace(/ revoked.*$/, "")} revoked in memory, not yet saved`, false, clientId);
     this.revocationUnsaved = true;
+    // Each distinct revocation (text + client) is queued and announced once, however many times it is replayed while the disk fails; recovery writes one line each.
+    if (this.unsavedNotes.some((n) => n.text === text && n.clientId === clientId)) return;
+    this.emit(`${text.replace(/ revoked.*$/, "")} revoked in memory, not yet saved`, false, clientId);
     this.unsavedNotes.push({ text, clientId });
   }
   /**

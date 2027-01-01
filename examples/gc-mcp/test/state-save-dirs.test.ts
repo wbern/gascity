@@ -1,0 +1,134 @@
+// F1/F2 (gcw-e2p74, round 7): directories recreated while running are made durable before a send, and the audit lines for an unsaved revocation are not repeated.
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { GcClient } from "../src/gc-client.js";
+import { AuditLog } from "../src/audit.js";
+import { SendMarkers, WriteGate, WRITE_SCOPE } from "../src/writes.js";
+import { ensurePrivateDir, savePrivateJson } from "../src/private-json.js";
+import { OwnerApprovalProvider, hashPassphrase } from "../src/oauth.js";
+
+const dirs: string[] = [];
+let logs: string[];
+beforeEach(() => { logs = []; vi.spyOn(console, "error").mockImplementation((m: unknown) => { logs.push(String(m)); }); });
+afterEach(() => { vi.restoreAllMocks(); for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+const A = { client: "Phone", principal: "oauth-a", scopes: [WRITE_SCOPE] };
+const tmp = () => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gc-dirs-"))); dirs.push(d); return d; };
+
+/** Records which directories are fsynced, in order, and fails the fsync of those in `failing` while it is non-empty. */
+function watchSyncs(failing: Set<string> = new Set()) {
+  const real = fs.fsyncSync, order: string[] = [];
+  const fdDir = new Map<number, string>();
+  const realOpen = fs.openSync;
+  vi.spyOn(fs, "openSync").mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => { const fd = (realOpen as (...a: unknown[]) => number)(p, ...rest); try { if (fs.fstatSync(fd).isDirectory()) fdDir.set(fd, String(p)); } catch { /* ignore */ } return fd; }) as typeof fs.openSync);
+  const realClose = fs.closeSync;
+  vi.spyOn(fs, "closeSync").mockImplementation((fd) => { fdDir.delete(fd); return realClose(fd); });
+  vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+    const d = fdDir.get(fd);
+    if (d !== undefined) { order.push(d); if (failing.has(d)) throw Object.assign(new Error("EIO"), { code: "EIO" }); }
+    return real(fd);
+  });
+  return { order };
+}
+
+function world(root: string) {
+  const journalFile = path.join(root, "a", "b", "state", "send-journal.json"), markerFile = path.join(root, "a", "b", "state", "reply-state.json");
+  let posts = 0;
+  const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "test", fetchImpl: (async (_u: string, init: RequestInit) => {
+    if (init.method === "POST") { posts++; return new Response(JSON.stringify({ status: "accepted", request_id: "req-1" }), { status: 202 }); }
+    return new Response(JSON.stringify({ total: 1, items: [{ id: "s1", alias: "agent", running: true }] }));
+  }) as typeof fetch });
+  const gate = new WriteGate(gc, { enabled: true, journalFile, replayWindowMs: 60000 }, () => {}, Date.now, new SendMarkers({ file: markerFile }));
+  return { gate, posts: () => posts, stateDir: path.dirname(journalFile) };
+}
+
+it("F1: a state dir removed while running (two levels deep) and a parent fsync that fails refuse the send; the next one too; after heal it POSTs exactly once", async () => {
+  const root = tmp(), w = world(root);
+  expect((await w.gate.submit(A, "agent", "warm up")).structured.sent).toBe(true);   // creates a/b/state
+  const posts0 = w.posts();
+  fs.rmSync(path.join(root, "a"), { recursive: true, force: true });
+  const failing = new Set([root]);                                                    // the parent of the first recreated level ("a")
+  const watch = watchSyncs(failing);
+  const one = await w.gate.submit(A, "agent", "after the dir vanished");
+  expect(one.structured).toMatchObject({ sent: false, reason: "state_unsaved" });
+  expect(w.posts()).toBe(posts0);
+  const two = await w.gate.submit(A, "agent", "after the dir vanished");             // the directories exist now, but the entry stays pending (first trap)
+  expect(two.structured).toMatchObject({ sent: false, reason: "state_unsaved" });
+  expect(w.posts()).toBe(posts0);
+  failing.clear();
+  const ok = await w.gate.submit(A, "agent", "after the dir vanished");
+  expect(ok.structured.sent).toBe(true);
+  expect(w.posts()).toBe(posts0 + 1);
+  expect(watch.order).toContain(root);
+});
+
+it("F1: the same when another writer (the audit log) recreated the directory first (second trap)", async () => {
+  const root = tmp(), w = world(root);
+  await w.gate.submit(A, "agent", "warm up");
+  const posts0 = w.posts();
+  fs.rmSync(path.join(root, "a"), { recursive: true, force: true });
+  const failing = new Set([root]);
+  watchSyncs(failing);
+  new AuditLog(path.join(w.stateDir, "audit.jsonl"));                                 // creates a/b/state through the same helper, before any strict save
+  const r = await w.gate.submit(A, "agent", "after the dir vanished");
+  expect(r.structured).toMatchObject({ sent: false, reason: "state_unsaved" });
+  expect(w.posts()).toBe(posts0);
+  failing.clear();
+  expect((await w.gate.submit(A, "agent", "after the dir vanished")).structured.sent).toBe(true);
+  expect(w.posts()).toBe(posts0 + 1);
+});
+
+it("F1: with no fault, the parent of every newly created level is fsynced before the save returns (and so before a POST)", () => {
+  const root = tmp(), file = path.join(root, "x", "y", "z", "s.json");
+  const watch = watchSyncs();
+  savePrivateJson(file, { v: 1 }, { durable: true });
+  const idx = (d: string) => watch.order.indexOf(d);
+  for (const parent of [root, path.join(root, "x"), path.join(root, "x", "y")]) expect(idx(parent), parent).toBeGreaterThanOrEqual(0);   // parents of x, y, z
+  expect(idx(path.join(root, "x", "y", "z"))).toBeGreaterThanOrEqual(0);                                                                // the file's own directory
+  savePrivateJson(file, { v: 2 }, { durable: true });                                                                                     // nothing pending any more
+  const before = watch.order.length;
+  savePrivateJson(file, { v: 3 }, { durable: true });
+  expect(watch.order.slice(before)).toEqual([path.join(root, "x", "y", "z")]);
+});
+
+it("F1: a tolerant save never fails because of a pending parent, keeps it pending, and a later strict save still syncs it", () => {
+  const root = tmp(), file = path.join(root, "p", "q", "s.json");
+  const failing = new Set([root]);
+  watchSyncs(failing);
+  ensurePrivateDir(path.dirname(file));
+  expect(() => savePrivateJson(file, { v: 1 })).not.toThrow();                        // tolerant: warns, does not throw
+  expect(() => savePrivateJson(file, { v: 2 }, { durable: true })).toThrow(/could not be saved/);
+  failing.clear();
+  expect(() => savePrivateJson(file, { v: 3 }, { durable: true })).not.toThrow();
+});
+
+it("F1: a parent sync failure after the rename is visible, so an OAuth rotation stays committed", () => {
+  const root = tmp(), file = path.join(root, "m", "s.json");
+  watchSyncs(new Set([root]));
+  let err: unknown;
+  try { savePrivateJson(file, { v: 1 }, { durable: true }); } catch (e) { err = e; }
+  expect(err).toMatchObject({ unsaved: true, visible: true });
+});
+
+// F2
+it("F2: replaying one used refresh token three times while the disk fails writes one 'not yet saved' line and, after the heal, one 'revoked' line; REVOKE_ALL gets its own", async () => {
+  const root = tmp(), stateFile = path.join(root, "oauth-state.json"), events: string[] = [];
+  const p = new OwnerApprovalProvider({ resource: new URL("https://x.example/mcp"), ownerHash: hashPassphrase("pw"), staticClientId: "cid", stateFile, onEvent: (n) => events.push(n) });
+  const client = { client_id: "cid", redirect_uris: [] } as never;
+  const issue = (p as unknown as { issue: (c: string, s: string[], f: string) => { refresh_token: string } }).issue.bind(p);
+  const first = issue("cid", ["gc:read"], "fam1");
+  const second = await p.exchangeRefreshToken(client, first.refresh_token);
+  void second;
+  const real = fs.renameSync;
+  const spy = vi.spyOn(fs, "renameSync").mockImplementation((a, b) => { if (String(b) === stateFile) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }); return real(a, b); });
+  for (let i = 0; i < 3; i++) await expect(p.exchangeRefreshToken(client, first.refresh_token)).rejects.toMatchObject({ errorCode: "invalid_grant" });   // reuse, three times
+  p.revokeAll();                                                                       // during the unsaved family revocation
+  spy.mockImplementation(real);
+  expect(p.revocationSaved()).toBe(false);                                             // throttled: the interval has not passed
+  const wait = (p as unknown as { lastRevocationTry: number }); wait.lastRevocationTry = -Infinity;
+  expect(p.revocationSaved()).toBe(true);
+  expect(events.filter((e) => /not yet saved/.test(e))).toEqual(["refresh token REUSE detected, family revoked in memory, not yet saved", "ALL tokens revoked in memory, not yet saved"]);
+  expect(events.filter((e) => e === "refresh token REUSE detected, family revoked")).toHaveLength(1);
+  expect(events.filter((e) => e === "ALL tokens revoked")).toHaveLength(1);
+});

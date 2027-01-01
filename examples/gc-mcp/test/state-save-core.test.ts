@@ -29,7 +29,7 @@ function failRenames(target: string, code = "ENOSPC") {
 it("keeps the errno and says why in plain words", () => {
   const f = fixture();
   const cases: Array<[string, string]> = [["ENOSPC", "the disk is full"], ["EDQUOT", "the disk quota is used up"], ["EROFS", "the disk is read-only"],
-    ["EACCES", "permission was denied"], ["EPERM", "permission was denied"], ["EIO", "a disk error"], ["EWEIRD", "the file could not be written"]];
+    ["EACCES", "permission was denied"], ["EPERM", "permission was denied"], ["EIO", "the disk reported an error"], ["EWEIRD", "the file could not be written"]];
   for (const [code, reason] of cases) {
     const fail = failRenames(f.file, code);
     let err: unknown;
@@ -206,7 +206,7 @@ it("a failed directory fsync after the rename commits the refresh rotation: new 
   const second = await p.exchangeRefreshToken(client, first.refresh_token);   // the rename happened, so the rotation is committed, not a retryable error
   spy.mockRestore();
   expect(second.refresh_token).toBeTruthy();
-  expect(logs.filter((l) => /oauth-state.json was saved but its directory could not be synced: a disk error \(EIO\)/.test(l))).toHaveLength(1);
+  expect(logs.filter((l) => /oauth-state.json was saved but its directory could not be synced: the disk reported an error \(EIO\)/.test(l))).toHaveLength(1);
   const restarted = mk();                                                       // a restart loads what is on disk
   const third = await restarted.exchangeRefreshToken(client, second.refresh_token);
   expect(third.refresh_token).toBeTruthy();                                     // the client's NEW token works: not signed out
@@ -227,7 +227,7 @@ it("journal begin refuses when the directory sync fails after the rename; finish
   const spy = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EIO"), { code: "EIO" }); return real(fd); });
   let err: unknown;
   try { j.begin(entry("a", f.now(), f.now() + 60000)); } catch (e) { err = e; }
-  expect(err).toMatchObject({ code: "EIO", reason: "a disk error", unsaved: true });
+  expect(err).toMatchObject({ code: "EIO", reason: "the disk reported an error", unsaved: true });
   expect(j.lookup("c", "a".repeat(64), "b".repeat(64))).toBeUndefined();   // rolled back in memory
   spy.mockRestore();
   j.begin(entry("a", f.now(), f.now() + 60000));
