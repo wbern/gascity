@@ -109,6 +109,25 @@ func TestSplitStrictConfigWarnings_IdleSleepMaskingWarningIsNonFatal(t *testing.
 	}
 }
 
+// TestSplitStrictConfigWarnings_ScaleCheckWorkQueryAsymmetryIsNonFatal: a pool
+// that overrides only one of scale_check and work_query is a doctor smell, not
+// a reason for strict `gc start` to refuse the city (the tutorial pool cities
+// and the gastown pack's dog agent set scale_check alone).
+func TestSplitStrictConfigWarnings_ScaleCheckWorkQueryAsymmetryIsNonFatal(t *testing.T) {
+	scaleOnly := `city.toml: agent "worker": custom scale_check is set without a corresponding custom work_query; reconciler demand and worker claims may diverge`
+	queryOnly := `city.toml: agent "worker": custom work_query is set without a corresponding custom scale_check; worker claims and reconciler demand may diverge`
+	// An agent name cannot smuggle the advisory in: only the sentence's end counts.
+	spoofed := `city.toml: agent "custom scale_check is set without a corresponding custom work_query; reconciler demand and worker claims may diverge": shadows agent of the same name from import "gs"`
+	fatal, nonFatal := splitStrictConfigWarnings([]string{scaleOnly, queryOnly, spoofed})
+
+	if len(fatal) != 1 || fatal[0] != spoofed {
+		t.Fatalf("fatal = %v, want only the shadow warning", fatal)
+	}
+	if len(nonFatal) != 2 || nonFatal[0] != scaleOnly || nonFatal[1] != queryOnly {
+		t.Fatalf("nonFatal = %v, want both scale_check/work_query asymmetry warnings", nonFatal)
+	}
+}
+
 // TestSplitStrictConfigWarnings_NonPersistentRigPathIsNonFatal is the funnel
 // half of the boot audit's warn-only contract: a warning the config package
 // classifies non-fatal must actually land in the non-fatal bucket here, because

@@ -7,6 +7,20 @@ import (
 
 const idleSleepMaskedByIdleTimeoutWarningFragment = "idle_timeout and sleep_after_idle are both set; idle_timeout takes precedence"
 
+// The two scale_check/work_query asymmetry advisories end with these sentences.
+const (
+	scaleCheckWithoutWorkQueryWarningFragment = "custom scale_check is set without a corresponding custom work_query; reconciler demand and worker claims may diverge"
+	workQueryWithoutScaleCheckWarningFragment = "custom work_query is set without a corresponding custom scale_check; worker claims and reconciler demand may diverge"
+)
+
+// IsScaleCheckWorkQueryAsymmetryWarning reports whether warning is the advisory
+// that a pool overrides only one of scale_check and work_query. It matches the
+// sentence at the end only, so an agent name quoted earlier cannot match.
+func IsScaleCheckWorkQueryAsymmetryWarning(warning string) bool {
+	return strings.HasSuffix(warning, scaleCheckWithoutWorkQueryWarningFragment) ||
+		strings.HasSuffix(warning, workQueryWithoutScaleCheckWarningFragment)
+}
+
 // IsIdleSleepMaskedByIdleTimeoutWarning reports whether warning describes the
 // supported idle-timeout precedence case where sleep_after_idle is masked.
 func IsIdleSleepMaskedByIdleTimeoutWarning(warning string) bool {
@@ -91,12 +105,12 @@ func ValidateSemantics(cfg *City, source string) []string {
 	for _, a := range cfg.Agents {
 		if a.ScaleCheck != "" && a.WorkQuery == "" {
 			warnings = append(warnings, fmt.Sprintf(
-				"%s: agent %q: custom scale_check is set without a corresponding custom work_query; reconciler demand and worker claims may diverge",
-				source, a.QualifiedName()))
+				"%s: agent %q: %s",
+				source, a.QualifiedName(), scaleCheckWithoutWorkQueryWarningFragment))
 		} else if a.SupportsMultipleSessions() && a.WorkQuery != "" && a.ScaleCheck == "" {
 			warnings = append(warnings, fmt.Sprintf(
-				"%s: agent %q: custom work_query is set without a corresponding custom scale_check; worker claims and reconciler demand may diverge",
-				source, a.QualifiedName()))
+				"%s: agent %q: %s",
+				source, a.QualifiedName(), workQueryWithoutScaleCheckWarningFragment))
 		}
 	}
 
