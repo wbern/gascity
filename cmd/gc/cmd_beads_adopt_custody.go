@@ -555,6 +555,13 @@ func applyCustodyOperation(store beads.Store, o custodyOperation, hash string, c
 	expected := before
 	expected.Status = status
 	expected.Assignee = claim
+	// SourceStatus is the raw status the store read back. A store that reports
+	// it (NativeDoltStore) reads back the status this write recorded, so the
+	// pre-write value must not be carried over; one that reports none keeps it
+	// empty.
+	if before.SourceStatus != "" {
+		expected.SourceStatus = status
+	}
 	if after.Revision == before.Revision {
 		return result, fmt.Errorf("postcommit revision did not change")
 	}
