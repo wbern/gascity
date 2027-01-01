@@ -292,6 +292,8 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 	city, rigDir, shim := q.city, q.rigDir, q.shim
 	cityRoot := city.Dir
 
+	supervisorLog := filepath.Join(city.Env.Get("GC_HOME"), "supervisor.log")
+	supervisorLogAtSuspend := fileSize(supervisorLog)
 	if out, err := city.GC("suspend"); err != nil {
 		t.Fatalf("gc suspend: %v\n%s", err, out)
 	}
@@ -301,7 +303,11 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 		if leaked := waitForNoDoltProcesses(t, root, suspendDrainWait); len(leaked) > 0 {
 			sessions, _ := city.GC("session", "list")
 			// The pair stops only after every session drains, so record why
-			// the controller has not drained them.
+			// the controller has not drained them: everything the supervisor
+			// logged since the suspend, the reconciler's reason codes, then
+			// the general dump.
+			logFileSince(t, supervisorLog, supervisorLogAtSuspend)
+			logBoundedGC(t, city, "gc trace reasons", "trace", "reasons", "--since", "10m")
 			city.DumpDiagnostics("suspended city did not drain")
 			t.Fatalf("a suspended city's pair under %s is still running:\n%s\nsessions:\n%s", root, strings.Join(leaked, "\n"), sessions)
 		}
@@ -323,5 +329,61 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 	}
 	if out, err := city.GC("bd", "list", "--json"); err != nil {
 		t.Fatalf("gc bd list after resume: %v\n%s", err, out)
+	}
+}
+
+// quiescenceDiagnosticMaxBytes caps how much of a log one failure prints.
+const quiescenceDiagnosticMaxBytes = 256 << 10
+
+// quiescenceDiagnosticTimeout bounds each diagnostic gc command, so a wedged
+// controller cannot turn a failure into a CI stall.
+const quiescenceDiagnosticTimeout = 20 * time.Second
+
+// fileSize is path's size in bytes, or 0 when it cannot be read yet.
+func fileSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+// logFileSince logs what path gained after offset, keeping the newest
+// quiescenceDiagnosticMaxBytes when it gained more.
+func logFileSince(t *testing.T, path string, offset int64) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Logf("%s: %v", path, err)
+		return
+	}
+	if offset > int64(len(data)) {
+		offset = 0 // the log was rotated or truncated; show what it holds now
+	}
+	data = data[offset:]
+	if len(data) > quiescenceDiagnosticMaxBytes {
+		data = data[len(data)-quiescenceDiagnosticMaxBytes:]
+	}
+	t.Logf("--- %s since the suspend (%d bytes) ---\n%s", path, len(data), data)
+}
+
+// logBoundedGC logs the output of gc args, abandoning it after
+// quiescenceDiagnosticTimeout.
+func logBoundedGC(t *testing.T, city *helpers.City, label string, args ...string) {
+	t.Helper()
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := city.GC(args...)
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		t.Logf("--- %s (err=%v) ---\n%s", label, r.err, r.out)
+	case <-time.After(quiescenceDiagnosticTimeout):
+		t.Logf("--- %s: timed out after %s ---", label, quiescenceDiagnosticTimeout)
 	}
 }
