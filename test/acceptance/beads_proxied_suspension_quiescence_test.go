@@ -304,10 +304,11 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 			sessions, _ := city.GC("session", "list")
 			// The pair stops only after every session drains, so record why
 			// the controller has not drained them: everything the supervisor
-			// logged since the suspend, the reconciler's reason codes, then
-			// the general dump.
+			// logged since the suspend, the reconciler's reason codes and
+			// per-session records, then the general dump.
 			logFileSince(t, supervisorLog, supervisorLogAtSuspend)
 			logBoundedGC(t, city, "gc trace reasons", "trace", "reasons", "--since", "10m")
+			logBoundedGC(t, city, "gc trace show", "trace", "show", "--since", "10m")
 			city.DumpDiagnostics("suspended city did not drain")
 			t.Fatalf("a suspended city's pair under %s is still running:\n%s\nsessions:\n%s", root, strings.Join(leaked, "\n"), sessions)
 		}
@@ -367,8 +368,8 @@ func logFileSince(t *testing.T, path string, offset int64) {
 	t.Logf("--- %s since the suspend (%d bytes) ---\n%s", path, len(data), data)
 }
 
-// logBoundedGC logs the output of gc args, abandoning it after
-// quiescenceDiagnosticTimeout.
+// logBoundedGC logs the newest quiescenceDiagnosticMaxBytes of the output of
+// gc args, abandoning the command after quiescenceDiagnosticTimeout.
 func logBoundedGC(t *testing.T, city *helpers.City, label string, args ...string) {
 	t.Helper()
 	type result struct {
@@ -382,7 +383,11 @@ func logBoundedGC(t *testing.T, city *helpers.City, label string, args ...string
 	}()
 	select {
 	case r := <-done:
-		t.Logf("--- %s (err=%v) ---\n%s", label, r.err, r.out)
+		out := r.out
+		if len(out) > quiescenceDiagnosticMaxBytes {
+			out = "[truncated to the newest bytes]\n" + out[len(out)-quiescenceDiagnosticMaxBytes:]
+		}
+		t.Logf("--- %s (err=%v) ---\n%s", label, r.err, out)
 	case <-time.After(quiescenceDiagnosticTimeout):
 		t.Logf("--- %s: timed out after %s ---", label, quiescenceDiagnosticTimeout)
 	}
