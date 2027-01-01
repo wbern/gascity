@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only reply state fails (`handle_persistence: "process_memory"`, `reply_tracking`); the send journal refuses BEFORE the POST when it cannot be saved (`state_unsaved`, nothing sent) and never hides a real outcome
   after it (`journal_unsaved`); reads never fail on it; notices, catch-up, tasks, the audit log and OAuth refresh rotation recover too. A Gas City 4xx on `mail_send` (for example an ambiguous bare name) now
   says "Gas City refused that, so nothing was sent" with the reason; `mail_send` and `send_to_session` name `list_sessions` for the full recipient name. This deliberately reverses the sticky failure of 8964164c83.
-  No frozen tool definition changes, so nothing needs re-allowing (only `mail_send`'s description and `to` text changed).
+  No frozen tool definition changes. `mail_send` (not frozen) has new description and `to` text, so Claude's "Always allow" for that one tool may reset once at deploy (the runbook notes it next to the re-allow log).
 - **Fork-only: gc-mcp can read an external Claude Code agent's long reply from its transcript (`GC_MCP_EXTERNAL_REPLY_SOURCE=transcript`, default `terminal`).**
   Claude Code runs on tmux's alternate screen, so a long reply could not be read from the pane. With the setting (it needs `GC_MCP_EXTERNAL_UNIFIED=1` and `GC_MCP_EXTERNAL_PROVIDER_STATE_DIRS`), a turn the agent's
   own state file says is over is read from Claude's transcript for exactly that session (text blocks only), redacted, and paged as before; any failure falls back to the terminal and says why. A plain

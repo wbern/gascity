@@ -108,3 +108,18 @@ it("/revoke while the save fails is retryable every time, and succeeds after the
   expect(three.status).toBe(200);
   expect(s.audit().map((e) => String(e.note ?? "")).filter((n) => /token family/.test(n))).toEqual(["token family revoked in memory, not yet saved", "token family revoked by client"]);
 });
+
+it("H2: a family revoked by reuse detection while the save fails is retried by an unrelated request, so a restart does not bring the token back", async () => {
+  const s = await start(); clock.t += 1;
+  const { token } = await s.login(CLAUDE, CB, "gc:read");
+  const second = await s.refresh(CLAUDE, token.refresh_token);                    // rotates: second.refresh_token is the family's live token
+  expect(second.refresh_token).toBeTruthy();
+  const broken = breakState(s.dir, "rename");
+  await s.refresh(CLAUDE, token.refresh_token);                                   // the old one again: reuse, the family is revoked in memory, the save fails
+  broken.heal();
+  clock.t += 31_000;
+  await status(s);                                                                // any unrelated request retries the save
+  s.stop();
+  const again = await start(s.dir);                                               // a restart on the same files
+  expect((await again.refresh(CLAUDE, second.refresh_token)).access_token).toBeUndefined();
+});

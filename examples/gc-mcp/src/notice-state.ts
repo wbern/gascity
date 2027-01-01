@@ -1,5 +1,5 @@
 // Attention notices (GC_MCP_ATTENTION_NOTICES): the item contract and the private state behind it. The store is its own file, never reply-state.json,
-// whose strict parse would make a rolled-back binary refuse new fields. A corrupt or unwritable file disables notices only; reply tracking is unaffected.
+// whose strict parse would make a rolled-back binary refuse new fields. A corrupt (or wrongly-permissioned) file disables notices only; an unwritable one only degrades them to memory (see `degraded`). Reply tracking is unaffected.
 // Items hold agent text, so the file is owner-only (0600) and bounded; one server process owns it.
 import { z } from "zod";
 import { loadPrivateJson, PRIVATE_JSON_MAX_BYTES, savePrivateJson, SaveHealth } from "./private-json.js";

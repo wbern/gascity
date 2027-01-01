@@ -283,3 +283,20 @@ it("every store saves again after its state directory disappears", async () => {
   gone(sub("f")); (o as unknown as { issue: (c: string, s: string[], f: string) => unknown }).issue("cid", ["gc:read"], "fam");
   expect(fs.existsSync(path.join(sub("f"), "oauth-state.json"))).toBe(true);
 });
+
+// H7: while the journal is degraded every save is durable, so "saved again" is only logged when it is true.
+it("journal: with a persistent directory-sync fault after the first failure, no false 'saved again' and one line per episode", () => {
+  const f = fixture(), j = new SendJournal(f.jfile, f.now);
+  j.begin(entry("a", f.now(), f.now() + 60000));
+  const fail = failRenames(f.jfile);
+  j.finish("c", "a".repeat(64), "unknown");                       // degraded
+  fail.heal();
+  const real = fs.fsyncSync;
+  const spy = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EIO"), { code: "EIO" }); return real(fd); });
+  for (let i = 0; i < 3; i++) j.finish("c", "a".repeat(64), "accepted", "req-1");   // the rename lands but the directory cannot be proven durable
+  expect(logs.filter((l) => /send journal is saved again/.test(l))).toHaveLength(0);
+  expect(logs.filter((l) => /send journal is memory-only/.test(l))).toHaveLength(1);
+  spy.mockRestore();
+  j.finish("c", "a".repeat(64), "accepted", "req-1");
+  expect(logs.filter((l) => /send journal is saved again/.test(l))).toHaveLength(1);
+});

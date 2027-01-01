@@ -850,5 +850,6 @@ describe("session_state with a failing reply state", () => {
     expect(r.structured).toMatchObject({ state: "working" });
     expect(r.structured.error).toBeUndefined();
     expect(r.structured.observation).toBeUndefined();
+    expect(r.structured.observation_unavailable).toBe(true);   // left out, and flagged
   });
 });

@@ -155,3 +155,57 @@ it("F1: a directory created directly under the root has the root itself synced (
   savePrivateJson("/gcmcp-rootdir/s.json", { v: 1 }, { durable: true });
   expect(synced).toContain("/");                              // the parent of /gcmcp-rootdir
 });
+
+// H4
+it("H4 (a): a mkdir -p that creates the first level and then fails still owes that level's parent a sync", () => {
+  const root = tmp(), file = path.join(root, "a", "b", "s.json");
+  const realMkdir = fs.mkdirSync;
+  vi.spyOn(fs, "mkdirSync").mockImplementationOnce(((p: fs.PathLike, o?: unknown) => { realMkdir(path.join(root, "a")); throw Object.assign(new Error("EACCES"), { code: "EACCES" }); }) as never);
+  expect(() => savePrivateJson(file, { v: 1 }, { durable: true })).toThrow();        // the failed mkdir: a exists, a/b does not
+  const watch = watchSyncs();
+  savePrivateJson(file, { v: 2 }, { durable: true });
+  expect(watch.order).toContain(root);                                                // the parent of "a" was recorded before the mkdir and is synced now
+});
+
+it("H4 (b): a directory another process created is not trusted: the first strict save fsyncs its owned ancestors, and a failure there fails the save", () => {
+  const root = tmp(), dir = path.join(root, "x", "y");
+  fs.mkdirSync(dir, { recursive: true });                                             // created elsewhere: nothing is pending
+  const file = path.join(dir, "s.json");
+  const failing = new Set([path.join(root, "x")]);
+  watchSyncs(failing);
+  expect(() => savePrivateJson(file, { v: 1 }, { durable: true })).toThrow(/could not be saved/);
+  failing.clear();
+  vi.restoreAllMocks(); vi.spyOn(console, "error").mockImplementation(() => {});
+  const watch = watchSyncs();
+  savePrivateJson(file, { v: 2 }, { durable: true });                                 // the failed ancestor sync was not remembered as done
+  expect(watch.order).toEqual(expect.arrayContaining([path.join(root, "x"), root]));
+  const before = watch.order.length;
+  savePrivateJson(file, { v: 3 }, { durable: true });                                 // once per directory
+  expect(watch.order.slice(before)).toEqual([dir]);
+});
+
+it("H4 (restart): a fresh process (module instance) syncs the existing ancestors again", async () => {
+  const root = tmp(), dir = path.join(root, "p", "q");
+  const file = path.join(dir, "s.json");
+  savePrivateJson(file, { v: 1 }, { durable: true });
+  vi.resetModules();
+  const fresh = await import("../src/private-json.js");
+  const watch = watchSyncs();
+  fresh.savePrivateJson(file, { v: 2 }, { durable: true });
+  expect(watch.order).toEqual(expect.arrayContaining([path.join(root, "p"), root]));
+});
+
+it("H4 (review): the same device and inode with a different creation time is a new directory", () => {
+  const root = tmp(), dir = path.join(root, "r", "s"), file = path.join(dir, "f.json");
+  fs.mkdirSync(dir, { recursive: true });
+  savePrivateJson(file, { v: 1 }, { durable: true });                                  // ancestors synced once for this identity
+  const realStat = fs.statSync;
+  const st = realStat(dir);
+  vi.spyOn(fs, "statSync").mockImplementation(((p: fs.PathLike, o?: unknown) => {
+    const r = (realStat as (...a: unknown[]) => fs.Stats)(p, o);
+    return String(p) === dir ? Object.assign(Object.create(Object.getPrototypeOf(r)), r, { dev: st.dev, ino: st.ino, birthtimeMs: st.birthtimeMs + 1000 }) : r;   // recreated: same inode number, later birth
+  }) as typeof fs.statSync);
+  const watch = watchSyncs();
+  savePrivateJson(file, { v: 2 }, { durable: true });
+  expect(watch.order).toEqual(expect.arrayContaining([path.join(root, "r"), root]));   // treated as new: its ancestors are synced again
+});

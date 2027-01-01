@@ -241,3 +241,16 @@ it("C1: a directory-sync failure on the pre-POST journal save refuses the send (
   expect(f.posts()).toBe(0);
   expect(restarted.structured).toMatchObject({ sent: false, reason: "outcome_unknown", replayed: true });
 });
+
+it("H5: after a restart that lost reply state, a durable send replay says it is untracked and offers no handle to follow", async () => {
+  const f = fixture(), first = await f.make().submit(A, "agent", "check the tests");
+  expect(first.structured.handle).toBeDefined();
+  fs.rmSync(f.markerFile);                                               // reply state did not survive
+  const replay = await f.make().submit(A, "agent", "check the tests");   // a new gate: the durable journal answers
+  expect(f.posts()).toBe(1);
+  expect(replay.structured).toMatchObject({ sent: true, replayed: true, untracked: true });
+  expect(replay.structured.handle).toBeUndefined();
+  expect(replay.structured.handle_persistence).toBeUndefined();
+  expect(replay.text).toContain("I no longer track replies to it, so there is no handle to follow");
+  expect(replay.text).not.toMatch(/Use wait_for_reply with its handle/);
+});

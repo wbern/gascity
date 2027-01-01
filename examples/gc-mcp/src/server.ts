@@ -37,6 +37,15 @@ export function eraDeps(allDeps: Deps, modern: boolean): Deps {
 }
 
 /** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
+/**
+ * True when a wait_for_reply handle must NOT become an MCP task: an external agent's handle (its probe could never read it) or one reply state cannot read right now.
+ * An unreadable handle is "not a task" on purpose: creating a task for it would follow something this server cannot check, and return false here means "go ahead and make one".
+ */
+export function neverATask(markers: { resolve: (client: string, handle: string) => { session: string } | undefined } | undefined, client: string, handle: string): boolean {
+  try { const m = markers?.resolve(client, handle); return m !== undefined && isExtKey(m.session); }
+  catch { return true; }
+}
+
 export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
   const deps = eraDeps(allDeps, tasks !== undefined);
   const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor({ notices: deps.noticeStore?.enabled === true, catchUp: deps.catchUpOn === true, stepUp: stepUpListed(deps, who) }), ...(tasks ? { extensions: [tasks.extension] } : {}) });
@@ -48,7 +57,7 @@ export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, w
         const t0 = Date.now();
         const shape = callShape(ctx);
         try {
-          const r = await runMaybeAsTask(t, (args ?? {}) as Record<string, unknown>, ctx, tasks, who, (h) => { try { const m = deps.markers?.resolve(who?.principal ?? who?.client ?? "", h); return m !== undefined && isExtKey(m.session); } catch { return false; } });
+          const r = await runMaybeAsTask(t, (args ?? {}) as Record<string, unknown>, ctx, tasks, who, (h) => neverATask(deps.markers, who?.principal ?? who?.client ?? "", h));
           // write tools audit themselves (redacted preview, outcome); their arguments never go through the generic line
           onCall?.({ tool: t.name, args: t.isWrite || t.secretArgs ? undefined : args, ok: true, ms: Date.now() - t0, chars: "task" in r ? 0 : r.text.length, shape });
           touchCatchUp(deps, who, t.name, args);

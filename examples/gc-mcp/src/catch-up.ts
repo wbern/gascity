@@ -110,10 +110,10 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (gapRead && !gapRead.ok) unavailable.push("earlier closed work");
 
     // Reply state must never fail a catch-up: when it cannot be read, the attention notices are left out and said to be unavailable.
-    let notices: ReturnType<NonNullable<Deps["noticeStore"]>["unseen"]> = [];
+    let notices: ReturnType<NonNullable<Deps["noticeStore"]>["unseen"]> = [], noticesUnread = false;
     if (d.noticeStore?.enabled && d.markers) {
       try { const scope = callerScope(d, who), markers = d.markers!; notices = d.noticeStore.unseen().filter((n) => scope.some((c) => markers.resolve(c, n.handle) !== undefined) && visibleTo(d, who, n)); }
-      catch { notices = []; unavailable.push("attention notices"); }
+      catch { notices = []; noticesUnread = true; need(false, "attention notices"); }   // blocked: nothing is cached or left pending, and the headline cannot say nothing needs you
     }
     const sessions = sess.ok ? sess.value.items : [];
     const failedEvents = failed.ok ? failed.value.events : [];
@@ -133,7 +133,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (gapOlder && o.gap) next.read_through = o.gap.from;   // nothing of it is inside the week: it is cleared when this answer commits
     return {
       sections: [needs, broken, landed, movingSection], blocked, unavailable,
-      missing: { broken: !failed.ok, landed: !closed.ok, moving: !sess.ok, needs: !gates.ok || !mail.ok },
+      missing: { broken: !failed.ok, landed: !closed.ok, moving: !sess.ok, needs: !gates.ok || !mail.ok || noticesUnread },
       closed: { truncated: closed.ok && !closed.value.reachedFrom, unreadTo: closed.ok ? closed.value.unreadTo : undefined },
       gap: { read: !!gapRead?.ok, failed: !!gapRead && !gapRead.ok, partialTo: gapRead?.ok && !gapRead.value.reachedFrom ? gapRead.value.unreadTo : undefined, olderThanWeek: gapOlder || gapClamped },
       ...(Object.keys(next).length ? { gapNext: next } : {}),

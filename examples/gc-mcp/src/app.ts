@@ -108,7 +108,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   if (o.shell && !stepup) throw new Error("run_command needs step-up (GC_MCP_STEPUP_TOTP=1)");
   if (o.external && !stepup) throw new Error("external sessions need step-up (GC_MCP_STEPUP_TOTP=1)");
   let writeGate: WriteGate | undefined;
-  const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
+  const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret, () => audit.lastReason) : undefined;
   const extTmux = o.external && stepup ? new ExternalTmux(o.external) : undefined;
   const external = extTmux && stepup ? new ExternalGate(extTmux, stepup, () => !!writeGate?.active, (e) => audit.write(e), now) : undefined;
   // GC_MCP_EXTERNAL_UNIFIED: send_to_session and wait_for_reply also serve external agents. Off, nothing is built and no code path changes.
@@ -166,6 +166,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   let revokeEpisode: { id: string; done: boolean } | undefined;
   app.use((_req, res, next) => {
     const rv = flag("REVOKE_ALL"), dis = flag("DISABLED");
+    provider.revocationSaved();   // any unsaved revocation (REVOKE_ALL, /revoke, reuse detection) is retried on every request: a no-op when clean, throttled to once per 30 s otherwise
     let rvStat: fs.Stats | undefined;
     if (rv) { try { rvStat = fs.statSync(rv); } catch { /* absent */ } }
     if (rv && rvStat) {

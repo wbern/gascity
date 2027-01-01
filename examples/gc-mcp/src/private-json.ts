@@ -61,13 +61,11 @@ export function loadPrivateJson(file: string): unknown | undefined {
 const pendingParents = new Set<string>();
 /** mkdir -p (0700) for every place that creates a state or audit directory. Throws exactly as mkdirSync does; records the parent of each level it created. */
 export function ensurePrivateDir(dir: string): void {
-  const first = fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (first === undefined) return;
-  const top = path.resolve(first);
-  for (let cur = path.resolve(dir); ; cur = path.dirname(cur)) {
-    pendingParents.add(path.dirname(cur));
-    if (cur === top || path.dirname(cur) === cur) break;
-  }
+  // Recorded BEFORE the mkdir: if it creates "a" and then fails on "a/b", the parent of "a" is still owed a sync.
+  const missing: string[] = [];
+  for (let cur = path.resolve(dir); !fs.existsSync(cur); cur = path.dirname(cur)) { missing.push(cur); if (path.dirname(cur) === cur) break; }
+  for (const m of missing) pendingParents.add(path.dirname(m));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 /** True when `dir` is `p` or inside it. path.relative, not a prefix test: "/" + separator doubles, and "/a/b" must not match "/a/bc". */
 export function isAtOrAbove(p: string, dir: string): boolean {
@@ -83,6 +81,29 @@ function syncPendingParents(dir: string): void {
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     pendingParents.delete(p);
   }
+}
+/** Directories (dev:ino:birthtime: ext4 reuses an inode number right after a delete, so the inode alone is not an identity) whose existing ancestors this process has already synced once: a recreated directory has a new identity and counts as new. */
+const ancestorsSynced = new Set<string>();
+/**
+ * On a process's first strict save into a directory, also fsync the ancestors that already existed (another process created them, or this one did before a restart): they may
+ * still be unsynced. Ancestors this user does not own, or cannot open, are skipped; a failed fsync of an owned one is a failed strict save.
+ */
+function syncExistingAncestors(dir: string): void {
+  let key: string | undefined;
+  try { const st = fs.statSync(dir); key = `${st.dev}:${st.ino}:${st.birthtimeMs}`; } catch { /* unknowable: walk anyway, remember nothing */ }
+  if (key !== undefined && ancestorsSynced.has(key)) return;
+  const uid = process.getuid?.();
+  for (let cur = path.dirname(path.resolve(dir)); ; cur = path.dirname(cur)) {
+    let owned = false;
+    try { owned = uid === undefined || fs.statSync(cur).uid === uid; } catch { /* cannot stat: skip */ }
+    if (owned) {
+      let fd: number | undefined;
+      try { fd = fs.openSync(cur, fs.constants.O_RDONLY); } catch { /* cannot open: skip */ }
+      if (fd !== undefined) { try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
+    }
+    if (path.dirname(cur) === cur) break;
+  }
+  if (key !== undefined) ancestorsSynced.add(key);
 }
 /** Files whose last save only reached "visible, not proven durable": one stderr line per episode, cleared by the next clean save. */
 const syncWarned = new Set<string>();
@@ -103,7 +124,9 @@ export function savePrivateJson(file:string,value:unknown,opts:{durable?:boolean
   fs.renameSync(temp,file);renamed=true;
   const directory=fs.openSync(path.dirname(file),fs.constants.O_RDONLY);
   try{fs.fsyncSync(directory);}finally{fs.closeSync(directory);}
-  syncPendingParents(path.dirname(file));   // every level this process created: a strict save fails here (visible:true) rather than POSTing on a directory a power loss could drop
+  syncPendingParents(path.dirname(file));   // every level this process created
+  if(opts.durable)syncExistingAncestors(path.dirname(file));
+  // Both syncs above and below: a strict save fails here (visible:true) rather than POSTing on a directory a power loss could drop.
   syncWarned.delete(file);
  }catch(e){
   const code=(e as NodeJS.ErrnoException)?.code;

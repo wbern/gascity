@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import { GcError, TRANSCRIPT_MAX_BYTES } from "./gc-client.js";
 import { disambiguation, labelOf, resolveSession, type SessionRef } from "./sessions.js";
 import { SPOKEN_MAX, target, type Found } from "./target.js";
-import { clean, clip, guard, speakName, type ToolResult } from "./text.js";
+import { cantCheckSend, clean, clip, guard, speakName, type ToolResult } from "./text.js";
 import { WRITE_SCOPE, parseMarker, type WriteCtx } from "./writes.js";
 import { readVerdict } from "./access.js";
 import { spokenOptions } from "./pending.js";
@@ -188,9 +188,9 @@ function replyResult(label: string, hit: SessionRef, full: string, offset: numbe
 }
 
 /** What the log shows about this client's latest send to a session: an error it ended on, or a delivery it never logged. Observation only; the state stays as derived. */
-async function sendObservation(d: Deps, who: WriteCtx | undefined, hit: SessionRef, full: any, state: AgentState): Promise<{ text: string; observation: Record<string, unknown> } | undefined> {
+async function sendObservation(d: Deps, who: WriteCtx | undefined, hit: SessionRef, full: any, state: AgentState): Promise<{ text: string; observation: Record<string, unknown> } | "unreadable" | undefined> {
   let since: number | undefined;
-  try { since = d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id)); } catch { return undefined; }   // reply state must never fail a read: the observation is simply left out
+  try { since = d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id)); } catch { return "unreadable"; }   // reply state must never fail a read: the observation is left out, and the result says so
   if (since === undefined) return undefined;
   let read: { turns: Turn[]; source: any };
   try { read = await transcriptWithSource(d, hit.id, 3000); } catch { return undefined; }   // no readable conversation: nothing to observe
@@ -249,9 +249,10 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const answer = pending?.kind === "question" && options.length ? ` Options: ${spokenOptions(options)}; answer with respond_to_session select and one of them.` : "";
         const ask = pending ? ` It asks: ${clip(clean(pending.prompt ?? pending.kind ?? ""), 140)}${answer}` : "";
         const activity = state === "unknown" ? `I can't see whether ${speakName(label)} is active.` : state === "stuck" ? `${speakName(label)} looks stuck.` : `${speakName(label)} is ${state}.`;
-        const seen = await sendObservation(d, who, hit, full, state);
+        const seenRead = await sendObservation(d, who, hit, full, state);
+        const seen = seenRead === "unreadable" ? undefined : seenRead;
         return { text: clip(`${activity}${seen?.text ? ` ${seen.text}` : ""}${ask}`, SPOKEN_MAX),
-          structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, hit, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending, ...(seen ? { observation: seen.observation } : {}) } };
+          structured: { found: true, id: hit.id, name: label, state, derived: true, source: stateSource(full, hit, !!pending), read_at: d.now().toISOString(), lifecycle: { state: full?.state ?? hit.state, running: full?.running ?? hit.running }, last_active: full?.last_active ?? hit.last_active, running: full?.running, raw_state: full?.state ?? hit.state, activity: full?.activity, waiting_for: pending ? { kind: pending.kind, request_id: pending.request_id, prompt: clip(clean(pending.prompt ?? ""), 400), options: pending.options } : undefined, untrusted: !!pending, ...(seen ? { observation: seen.observation } : {}), ...(seenRead === "unreadable" ? { observation_unavailable: true } : {}) } };
       }),
     },
     {
@@ -302,7 +303,11 @@ export interface WaitArgs { session?: string; max_seconds?: number; since?: stri
 /** A reply-state read that fails (it should not: a failed save keeps memory) is treated as "nothing there", never as an error the caller sees. */
 function safely<T>(read: () => T): T | undefined { try { return read(); } catch { return undefined; } }
 /** The server does not know this handle: it expired, was settled as not delivered, or was lost in a restart. It says nothing about whether the send landed (never claim a delivery that was not proven). */
-export const NOT_TRACKED = "That send is no longer tracked. Don't resend; check with wait_for_reply(session, since=<marker>) using the marker from the send result.";
+/** A handle this connection cannot follow: expired, settled, lost in a restart, or someone else's. It says nothing about whether it exists or landed. */
+export const NOT_TRACKED = "I can't follow that send from this connection. Don't resend; check the agent's latest output.";
+const UNREADABLE = Symbol("unreadable");
+/** A reply-state read: its value, or UNREADABLE when it threw. "Could not read" must never be turned into "not there". */
+function attempt<T>(read: () => T): T | typeof UNREADABLE { try { return read(); } catch { return UNREADABLE; } }
 
 /** wait_for_reply: waits up to max_seconds for the reply to a send (its handle) or to a session since a marker. send_to_session's wait runs the same
  *  wait on its new handle (gcw-ijh0a S2). A handle sent with reply_words gets its final reply whole when it fits the voice budget (voiceBudget). */
@@ -347,12 +352,15 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
     const cancelled = (): ToolResult => ({ text: "Cancelled this tracking wait. No interruption was sent to the agent.", structured: { found: true, reason: "wait_cancelled", tracking_only: true, agent_interrupted: false, complete: false, completion: "not_proven", reply_available: false, page: "", handle: a.handle, waited_ms: clock.now() - start } });
     const trackingStatus = (): ToolResult | undefined => {
       if (!a.handle) return undefined;
-      const current = safely(() => d.markers?.resolve(client, a.handle!));
+      const current = attempt(() => d.markers?.resolve(client, a.handle!));
+      if (current === UNREADABLE) return cantCheckSend();
       if (!current) return { text: NOT_TRACKED, structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
       return current.cancelledAt !== undefined ? cancelled() : undefined;
     };
     if (a.cancel_wait === true && !a.handle) return { text: "Cancelling a tracking wait requires its send handle.", structured: { found: false, reason: "handle_required" } };
-    const tracked = a.handle ? safely(() => d.markers?.resolve(client, a.handle!)) : undefined;
+    const trackedRead = a.handle ? attempt(() => d.markers?.resolve(client, a.handle!)) : undefined;
+    if (trackedRead === UNREADABLE) return cantCheckSend();   // not unknown_handle: a task keeps waiting, and nothing says the send did not happen
+    const tracked = trackedRead;
   // A send that asked for reply_words gets its final reply whole when it fits (GC_MCP_VOICE_REPLY_BUDGET); interim progress keeps the spoken page.
   const budget = d.voiceReplyBudget === false ? undefined : voiceBudget(tracked?.replyWords);
     if (a.handle && !tracked) return { text: NOT_TRACKED, structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
@@ -393,7 +401,12 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       if (tracked && String(f.hit.id) !== tracked.session) return { text: "The original send target is unavailable. This handle cannot follow a replacement agent. Do not resend automatically.", structured: { found: false, reason: "handle_target_unavailable", complete: false, completion: "not_proven", handle: a.handle } };
       const hit = f.hit, label = clip(clean(labelOf(hit)), 60);
       // "since when": the caller's marker, else the last time THIS client sent to this session, else now (the next reply from here on)
-      const since = tracked?.since ?? parseMarker(a.since) ?? safely(() => d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id))) ?? start;
+      let since = tracked?.since ?? parseMarker(a.since);
+      if (since === undefined) {   // the last send to this session, else now; an unreadable marker must not silently start the wait from now
+        const last = attempt(() => d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id)));
+        if (last === UNREADABLE) return cantCheckSend();
+        since = last ?? start;
+      }
       const boundary = a.handle ? { handle: a.handle } : { session: hit.id, since: `m${since}` };
       let seen = "", at: string | undefined, polls = 0, fetches = 0, lastSig = "", lastFetchAt = -Infinity, dirty = false, cursorMissing = false, candidateMissing = false;
       let interim = undefined as { text: string; at?: string } | undefined, turn = "unknown" as TurnState, seenTurn = "unknown" as TurnState;

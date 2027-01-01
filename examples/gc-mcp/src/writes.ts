@@ -707,7 +707,9 @@ export class WriteGate {
         const id = out.session.id, client = ctx.principal ?? ctx.client;
         // Read fresh with no await before the write, so two concurrent re-checks never mint two handles.
         const cur = this.spawnLog.spawnByDigest(e.client, e.digest);
-        const handle = cur?.handle ?? ((cur ?? e).withMessage ? this.markers.create(client, id, e.since) : undefined);
+        let handle = cur?.handle;
+        if (handle) { if (this.markers.resolve(client, handle) === undefined) this.markers.create(client, id, e.since, undefined, handle); }   // the journal remembers it but reply state lost it (a restart): registered again under the same id
+        else if ((cur ?? e).withMessage) handle = this.markers.create(client, id, e.since);
         if (cur && (cur.session !== id || cur.handle !== handle)) this.spawnLog.updateSpawn(e.client, e.digest, { session: id, ...(handle ? { handle } : {}) });
         log("created", true, { ...more, session: id });
         const alias = out.session.alias || e.alias;
@@ -825,9 +827,11 @@ export class WriteGate {
     if (durable && !(repeat && durable.outcome === "accepted")) {
       if (durable.session !== String(hit.id)) return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { handle: durable.handle, idempotency_key: durable.key, completion: "not_proven" });
       const accepted = durable.outcome === "accepted";
-      const unsettled = accepted && !!durable.handle && this.markers.requestOf(ctx.principal ?? ctx.client, durable.handle)?.state === "unresolved";
+      const known = !!durable.handle && this.markers.resolve(ctx.principal ?? ctx.client, durable.handle) !== undefined;   // reply state may have lost it (a restart, eviction)
+      const unsettled = accepted && known && this.markers.requestOf(ctx.principal ?? ctx.client, durable.handle!)?.state === "unresolved";
       log("replayed", accepted, hit.id);
-      return { text: unsettled ? `Gas City accepted that for ${speakName(label)} earlier and has not confirmed delivery, so it was not sent twice. Use wait_for_reply with its handle.` : accepted ? (kind === "submit" ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : "Gas City already accepted that.") : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
+      const untracked = accepted && !known && kind === "submit" ? `Already sent that to ${speakName(label)} earlier, so it was not sent twice. I no longer track replies to it, so there is no handle to follow; check with wait_for_reply(session, since=<marker>).` : undefined;
+      return { text: untracked ?? (unsettled ? `Gas City accepted that for ${speakName(label)} earlier and has not confirmed delivery, so it was not sent twice. Use wait_for_reply with its handle.` : accepted ? (kind === "submit" ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : "Gas City already accepted that.") : "The earlier send outcome is unknown. I did not resend it; check its result before any new send."), structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, ...(known ? { handle: durable.handle } : { untracked: true }), marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", ...(known ? { handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } : {}) } };
     }
     const attempt = (async (): Promise<WriteResult> => {
       // 6. rate limit (a replay or a refusal above never spends it) and 7. the second-factor hook. With a hook installed (the step-up) the

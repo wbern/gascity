@@ -37,10 +37,11 @@ export class SendJournal{
   * Disk may lag memory. Only begin and beginSpawn (strict) refuse on a failed save, and they roll back, so no send goes out without its durable
   * intent. Every other change is kept in memory and saved again on the next write: a finish, drop or expiry must never throw or be forgotten.
   */
+ /** While degraded every save is durable, so "saved again" is logged only when it is true (a persistent dir-sync fault stays one episode). */
  private write(next:Map<string,Entry>,durable=false):boolean{
   if(!this.file)return true;
   this.lastTry=this.now();
-  try{savePrivateJson(this.file,{version:1,attempts:[...next.values()]},{durable});this.health.ok();return true;}
+  try{savePrivateJson(this.file,{version:1,attempts:[...next.values()]},{durable:durable||this.health.degraded});this.health.ok();return true;}
   catch(e){this.health.failed(e);return false;}
  }
  private save(next:Map<string,Entry>,strict=false,force=true){

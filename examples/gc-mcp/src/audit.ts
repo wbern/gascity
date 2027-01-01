@@ -52,9 +52,10 @@ export class AuditLog {
   private failing = false;
   /** One stderr line per failure episode and one when appends work again: an audit failure drops the entry and never changes a tool result. */
   private failed(e: unknown) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    this.reason = saveReason(typeof code === "string" ? code : undefined);
     if (this.failing) return;
     this.failing = true;
-    const code = (e as NodeJS.ErrnoException)?.code;
     console.error(`gc-mcp: audit log is not being written: ${saveReason(typeof code === "string" ? code : undefined)} (${code ?? "EUNKNOWN"}) writing ${this.file ? path.basename(this.file) : "audit"}; entries are dropped until it works again`);
   }
   private rotate() {
@@ -65,10 +66,14 @@ export class AuditLog {
     for (let i = 2; i >= 1; i--) { try { fs.renameSync(`${this.file}.${i}`, `${this.file}.${i + 1}`); } catch { /* missing */ } }
     fs.renameSync(this.file, `${this.file}.1`);
   }
-  write(e: AuditEvent) {
-    if (!this.file) return;
-    try { this.append(e); if (this.failing) { this.failing = false; console.error("gc-mcp: audit log is written again"); } }
-    catch (err) { this.failed(err); }
+  /** The last failure's plain reason while entries are being dropped, else undefined. */
+  get lastReason(): string | undefined { return this.failing ? this.reason : undefined; }
+  private reason = "";
+  /** Never throws. True when the line was written, or when no audit file is configured; false when it was dropped. A caller whose line is a precondition (run_command's "started") must not act on false. */
+  write(e: AuditEvent): boolean {
+    if (!this.file) return true;
+    try { this.append(e); if (this.failing) { this.failing = false; console.error("gc-mcp: audit log is written again"); } return true; }
+    catch (err) { this.failed(err); return false; }
   }
   private append(e: AuditEvent) {
     if (!this.file) return;

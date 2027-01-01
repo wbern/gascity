@@ -1,7 +1,7 @@
 // Catch-up bookmark (GC_MCP_CATCH_UP): where the person last caught up with the city, kept per owner across apps. An answer does not move the bookmark when it is built:
 // it leaves a pending window, which commits when something later proves the answer was delivered (any later successful tool result in the scope, a page call) or, failing
 // that, ten minutes after the answer (lazily, at the next access, marked unconfirmed). The store is its own file, never reply-state.json or notice-state.json, whose strict
-// parses would make a rolled-back binary refuse new fields. A corrupt or unwritable file turns the store off only. One server process owns the file.
+// parses would make a rolled-back binary refuse new fields. A corrupt (or wrongly-permissioned) file turns the store off only; an unwritable one only degrades it to memory (see `degraded`). One server process owns the file.
 import { z } from "zod";
 import { loadPrivateJson, savePrivateJson, SaveHealth } from "./private-json.js";
 

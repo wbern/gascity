@@ -682,4 +682,18 @@ describe("spawn_session while state cannot be saved", () => {
     expect(restarted.posts.filter((p) => p.path.endsWith("/sessions"))).toHaveLength(1);
     vi.restoreAllMocks();
   });
+  it("H5: a replayed spawn whose handle reply state lost registers it again under the same id", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = tmp(), journalFile = path.join(dir, "send-journal.json");
+    const f = fixture({ journalFile });
+    const first = await f.spawn({ template: "lab/helper", message: "check the build" });
+    const handle = first.structured.handle as string;
+    expect(f.markers.resolve(WHO.principal, handle)).toBeDefined();
+    f.markers.remove(WHO.principal, handle);                               // reply state no longer knows it (a restart)
+    expect(f.markers.resolve(WHO.principal, handle)).toBeUndefined();
+    const again = await f.spawn({ template: "lab/helper", message: "check the build" });
+    expect(again.structured.handle).toBe(handle);
+    expect(f.markers.resolve(WHO.principal, handle)).toMatchObject({ session: "gc-77" });   // so "use wait_for_reply with the handle" is true
+    vi.restoreAllMocks();
+  });
 });

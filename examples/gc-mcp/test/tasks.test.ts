@@ -455,3 +455,16 @@ describe("gcw-i4rq1: a reply that takes minutes reaches the person without them 
     }
   });
 });
+
+// gcw-e2p74 (review): an unreadable handle is "not a task".
+import { neverATask } from "../src/server.js";
+describe("neverATask", () => {
+  it("is true when reply state cannot be read, and then follows the readable answer (an ordinary send handle may still become a task)", () => {
+    let calls = 0;
+    const markers = { resolve: () => { if (++calls === 1) throw new Error("reply state exploded"); return { session: "s1" }; } };
+    expect(neverATask(markers, "c", "h1")).toBe(true);     // unreadable: no task is created
+    expect(neverATask(markers, "c", "h1")).toBe(false);    // readable, an ordinary session: a task may be created
+    expect(neverATask({ resolve: () => ({ session: "ext:ken:1:steve" }) }, "c", "h1")).toBe(true);
+    expect(neverATask(undefined, "c", "h1")).toBe(false);
+  });
+});
