@@ -47,6 +47,7 @@ go_test(
     # (the sandbox has no module graph to list).
     data = [":bdshim_lib_deps"],
     embed = [":bdshim_lib"],
+    env = {"GC_TEST_BDSHIM_DEPS_FILE": "$(rootpath :bdshim_lib_deps)"},
     deps = [
         "//internal/bazeltest",
         "//internal/beadclient",
@@ -54,7 +55,6 @@ go_test(
         "//internal/testenv",
         "//internal/testutil",
     ],
-    env = {"GC_TEST_BDSHIM_DEPS_FILE": "$(rootpath :bdshim_lib_deps)"},
 )
 
 # TestBdshimForbiddenImports checks this set under Bazel.
