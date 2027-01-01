@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/fsys"
@@ -1220,14 +1221,50 @@ func contractPIDAlive(pid int) bool {
 	return pidutil.Alive(pid)
 }
 
+// contractReachableTTL bounds how long a successful reachability probe is
+// reused. One gc bd call resolves the same Dolt target several times and each
+// probe is a TCP connect+close against Dolt, so a brief memo removes the
+// duplicates. Only reachable verdicts are kept: a refused probe is never reused,
+// so a recovering Dolt is seen at once, and a restart that stops the server is
+// noticed at most this long later (the caller's PID check stays uncached).
+const contractReachableTTL = 2 * time.Second
+
+var (
+	// contractDialTimeout and contractNow are replaced by tests.
+	contractDialTimeout = net.DialTimeout
+	contractNow         = time.Now
+
+	contractReachableMu    sync.Mutex
+	contractReachableUntil = map[string]time.Time{}
+)
+
+// resetContractReachableCache forgets every memoized reachability verdict.
+func resetContractReachableCache() {
+	contractReachableMu.Lock()
+	defer contractReachableMu.Unlock()
+	clear(contractReachableUntil)
+}
+
 func contractPortReachable(host, port string) bool {
 	if strings.TrimSpace(port) == "" {
 		return false
 	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 250*time.Millisecond)
+	addr := net.JoinHostPort(host, port)
+	now := contractNow()
+	contractReachableMu.Lock()
+	until, cached := contractReachableUntil[addr]
+	contractReachableMu.Unlock()
+	if cached && now.Before(until) {
+		return true
+	}
+	conn, err := contractDialTimeout("tcp", addr, 250*time.Millisecond)
+	contractReachableMu.Lock()
+	defer contractReachableMu.Unlock()
 	if err != nil {
+		delete(contractReachableUntil, addr)
 		return false
 	}
 	_ = conn.Close()
+	contractReachableUntil[addr] = now.Add(contractReachableTTL)
 	return true
 }
