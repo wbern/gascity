@@ -1545,3 +1545,53 @@ func TestS1RetainedWorkDoesNotMaskJoinedCensusFailure(t *testing.T) {
 		t.Fatalf("joined census failure bypassed: code=%d recorded=%v stdout=%s stderr=%s", code, recorded, stdout.String(), stderr.String())
 	}
 }
+
+// beginDrainOnStore begins an orphaned drain for a fresh, unenrolled active
+// seat on a store stamped with mode, with conditional writes disabled when
+// incapable is set.
+func beginDrainOnStore(t *testing.T, mode gate.Mode, incapable bool) (*reconcilerTestEnv, string, bool, error) {
+	t.Helper()
+	env := newReconcilerTestEnv(t)
+	env.cfg = &config.City{Agents: []config.Agent{{Name: "worker"}}, Beads: config.BeadsConfig{ConditionalWrites: string(mode)}}
+	env.addDesired("worker", "worker", true)
+	seat := env.createSessionBead("worker", "worker")
+	env.markSessionActive(&seat)
+	env.store.(*beads.MemStore).DisableConditionalWrites = incapable
+	if err := beads.StampOpenedStore(env.store, "memory", mode, false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	front := sessionFrontDoor(env.store)
+	ok, err := beginSessionDrainInfoResult(env.sessionInfo(seat.ID), env.sp, env.dt, "orphaned", env.clk, time.Second, front)
+	return env, seat.ID, ok, err
+}
+
+// The default auto mode uses the execution protocol only where the store can
+// fence it. On a store without conditional writes (bd without --if-revision)
+// an unenrolled seat must still drain, or no session ever drains and a
+// suspended city's bead-store pair is never retired.
+func TestBeginSessionDrainAutoWithoutConditionalWritesDrains(t *testing.T) {
+	env, id, ok, err := beginDrainOnStore(t, gate.Auto, true)
+	if err != nil || !ok {
+		t.Fatalf("begin drain on an incapable auto store = %v, %v; want a legacy drain", ok, err)
+	}
+	if pending := env.dt.get(id); pending == nil || pending.admissionAttempt != "" {
+		t.Fatalf("incapable store recorded an admission: %+v", pending)
+	}
+}
+
+func TestBeginSessionDrainAutoWithConditionalWritesAdmits(t *testing.T) {
+	env, id, ok, err := beginDrainOnStore(t, gate.Auto, false)
+	if err != nil || !ok {
+		t.Fatalf("begin drain on a capable auto store = %v, %v", ok, err)
+	}
+	if pending := env.dt.get(id); pending == nil || pending.admissionAttempt == "" {
+		t.Fatalf("capable store skipped the execution-protocol admission: %+v", pending)
+	}
+}
+
+func TestBeginSessionDrainRequireWithoutConditionalWritesRefuses(t *testing.T) {
+	_, _, ok, err := beginDrainOnStore(t, gate.Require, true)
+	if ok || err == nil {
+		t.Fatalf("begin drain on an incapable require store = %v, %v; want a refusal", ok, err)
+	}
+}

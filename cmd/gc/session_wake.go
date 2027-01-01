@@ -432,14 +432,27 @@ func beginSessionDrainInfoResult(
 }
 
 // executionProtocolEnabled reports whether front's session runs under the
-// execution protocol: it is enrolled (it recorded work_started), or the store's
-// conditional-write mode asks for it.
+// execution protocol: it is enrolled (it recorded work_started), the store's
+// conditional-write mode is require, or the mode is auto and the store can
+// actually fence a write. An auto store without conditional writes (bd without
+// --if-revision) can never record work_started or hold a drain admission, so
+// its unenrolled sessions use the legacy drain rather than refusing every
+// drain. Require stays strict: it returns true so the admission surfaces the
+// store's typed refusal.
 func executionProtocolEnabled(front *sessions.Store, enrolled bool) bool {
 	if enrolled {
 		return true
 	}
-	mode := beads.InspectConditionalWrites(front.Store().Store).Mode
-	return mode == gate.Auto || mode == gate.Require
+	store := front.Store().Store
+	switch beads.InspectConditionalWrites(store).Mode {
+	case gate.Require:
+		return true
+	case gate.Auto:
+		writer, _, err := beads.ResolveConditionalWriter(store)
+		return writer != nil || err != nil
+	default:
+		return false
+	}
 }
 
 // executionStalledDrainReason drains a pool seat that claimed work and then
