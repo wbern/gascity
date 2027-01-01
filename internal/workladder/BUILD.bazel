@@ -16,7 +16,7 @@ go_library(
 
 go_test(
     name = "workladder_test",
-    size = "medium",
+    size = "large",
     srcs = [
         "codec_test.go",
         "decide_test.go",
@@ -44,6 +44,11 @@ go_test(
     # floor of the split. A test added or removed ahead of them shifts those
     # positions: scripts/workladder_shards_test.go fails when two share a shard
     # and prints the counts that keep them apart.
+    # On the fork's GitHub-hosted runners, which execute the unit lane locally
+    # rather than on RBE workers, a single sim in its own shard still runs past
+    # 300 s (TestPropertyNoNudgeWhileMarked, TestPropertyProgressNeedsService,
+    # TestLadderInvariants; run 53073704684), so the test is sized large
+    # (900 s). The split still keeps the lane's tail at the slowest sim.
     shard_count = 9,
     deps = ["//internal/testenv"],
 )
