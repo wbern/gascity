@@ -36,3 +36,16 @@ it("AC5/A2: wait_for_reply with a handle reply state cannot read says it is no l
   expect(r.text).toBe("That send is no longer tracked. Don't resend; check with wait_for_reply(session, since=<marker>) using the marker from the send result.");
   expect(r.text).not.toMatch(/was sent|has been sent|delivered/i);
 });
+
+it("AC5: catch_up since and repeat also answer when reply state cannot be read", async () => {
+  const h = harness({ deps: { noticeStore: store as never, markers: THROWING } });
+  const first = await h.bare({ format: "voice" });
+  expect(first.structured.error).toBeUndefined();
+  const since = await h.bare({ since: "2h", format: "text" });
+  expect(since.structured.error).toBeUndefined();
+  expect(since.structured.kind).not.toBe("reply_state_unavailable");
+  expect(JSON.stringify(since.structured)).toContain("attention notices");
+  const repeat = await h.bare({ repeat: true, format: "voice" });
+  expect(repeat.structured.error).toBeUndefined();
+  expect(repeat.structured.kind).not.toBe("reply_state_unavailable");
+});

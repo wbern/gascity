@@ -4,7 +4,8 @@
 //
 // The built server runs in this process on a random loopback port, with a fake supervisor, a throwaway owner passphrase, a write-scoped token minted through its own
 // OAuth flow, and every state path inside a fresh mkdtemp directory. It never touches a production service or state path: it refuses to run when the scratch directory
-// resolves anywhere under ~/.local/state/gc-mcp, /var/lib/gc-mcp or /opt/gc-mcp, and it refuses to run as root (chmod would prove nothing).
+// resolves (symlinks included) anywhere under ~/.local/state/gc-mcp, /var/lib/gc-mcp or /opt/gc-mcp, checked before anything is created, and it refuses to
+// run as root (chmod would prove nothing).
 //
 //   (a) the whole state dir unwritable (chmod 500, EACCES): the send is REFUSED with "nothing was sent" and the reason, no POST; reads still answer;
 //       after chmod 700 the next send goes through, with no restart, and the log says the journal is saved again.
@@ -16,16 +17,21 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { forbiddenRootOf } from "./state-save-guard.mjs";
 
 const args = process.argv.slice(2);
 const distDir = path.resolve(args.includes("--dist") ? args[args.indexOf("--dist") + 1] : new URL("../dist/", import.meta.url).pathname);
-const FORBIDDEN = [path.join(os.homedir(), ".local", "state", "gc-mcp"), "/var/lib/gc-mcp", "/opt/gc-mcp"];
 if (process.getuid?.() === 0) { console.error("state-save-proof: do not run as root (permission checks are skipped for root)"); process.exit(2); }
 
+// Refuse BEFORE creating anything: the temp location itself must not be a production path (symlinks resolved), and neither may the scratch dir made in it.
+const refuse = (what, bad) => { console.error(`state-save-proof: refusing to use ${what}: it is under the production path ${bad}`); process.exit(2); };
+const tmpBad = forbiddenRootOf(os.tmpdir());
+if (tmpBad) refuse(os.tmpdir(), tmpBad);
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-proof-")));
 const dir = path.join(root, "state");
+const dirBad = forbiddenRootOf(root);
+if (dirBad) { fs.rmSync(root, { recursive: true, force: true }); refuse(root, dirBad); }
 fs.mkdirSync(dir, { mode: 0o700 });
-for (const bad of FORBIDDEN) if (dir === bad || dir.startsWith(bad + path.sep)) { console.error(`state-save-proof: refusing to use ${dir}: it is under ${bad}`); process.exit(2); }
 
 const steps = [];
 const check = (name, ok, detail = "") => { steps.push({ name, ok }); console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  ${detail}` : ""}`); };

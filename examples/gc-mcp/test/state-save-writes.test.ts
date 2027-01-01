@@ -20,7 +20,7 @@ function failRenames(target: string, code = "ENOSPC") {
   });
   return { heal: () => spy.mockImplementation(real) };
 }
-function fixture(opts: { mailStatus?: number; mailBody?: unknown } = {}) {
+function fixture(opts: { mailStatus?: number; mailBody?: unknown; submitRefusal?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-save-writes-")); dirs.push(dir);
   const journalFile = path.join(dir, "send-journal.json"), markerFile = path.join(dir, "reply-state.json");
   let now = 1_800_000_000_000, posts = 0, mail: { status: number; body: unknown } | undefined = opts.mailStatus !== undefined ? { status: opts.mailStatus, body: opts.mailBody ?? {} } : undefined;
@@ -29,6 +29,7 @@ function fixture(opts: { mailStatus?: number; mailBody?: unknown } = {}) {
     if (init.method === "POST") {
       posts++;
       if (new URL(u).pathname.endsWith("/mail") && mail) { if (mail.status === 0) throw new TypeError("socket hang up"); return new Response(JSON.stringify(mail.body), { status: mail.status }); }
+      if (opts.submitRefusal) return new Response(JSON.stringify({ status: 409, detail: "pending_interaction: the agent is waiting for an answer", code: "pending_interaction" }), { status: 409 });
       return new Response(JSON.stringify({ status: "accepted", request_id: "req-1" }), { status: 202 });
     }
     return new Response(JSON.stringify({ total: 1, items: [{ id: "s1", alias: "agent", running: true }] }));
@@ -184,4 +185,28 @@ it("C8: send_to_session refusals point at list_sessions", async () => {
   const none = await new WriteGate(gc, { enabled: true }, () => {}).submit(A, "ghost", "hi");
   expect(none.structured.reason).toBe("no_such_session");
   expect(none.text).toContain("list_sessions");
+});
+
+it("N1: a pre-POST refusal puts back the session's earlier last-send marker", async () => {
+  const f = fixture(), gate = f.make();
+  const first = await gate.submit(A, "agent", "first real send");
+  const earlier = gate.markers.get("oauth-a", "s1");
+  expect(earlier).toBeDefined();
+  f.advance(5000);
+  const fail = failRenames(f.journalFile);
+  expect((await gate.submit(A, "agent", "a different send")).structured.reason).toBe("state_unsaved");
+  expect(gate.markers.get("oauth-a", "s1")).toBe(earlier);           // not deleted, not replaced
+  expect(gate.markers.resolve("oauth-a", first.structured.handle as string)).toBeDefined();
+  fail.heal();
+});
+
+it("N4: a supervisor refusal after the POST still says journal_unsaved when the journal cannot be saved", async () => {
+  const f = fixture({ submitRefusal: true }), gate = f.make(), real = fs.renameSync;
+  let saves = 0;
+  vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (String(to) === f.journalFile && ++saves >= 2) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });   // begin saves; the drop after the refusal does not
+    return real(from, to);
+  });
+  const r = await gate.submit(A, "agent", "check the tests");
+  expect(r.structured).toMatchObject({ sent: false, reason: "waiting_for_answer", journal_unsaved: true });
 });

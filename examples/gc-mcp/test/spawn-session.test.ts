@@ -613,6 +613,10 @@ describe("spawn_session while state cannot be saved", () => {
     expect(f.created).toHaveLength(1);
     expect(r.structured).toMatchObject({ sent: true, state: "created", session: "gc-77", handle_persistence: "process_memory", reply_tracking: { saved: false, reason: "the disk is full" } });
     expect(r.text).toContain("Replies are being tracked in memory only because the disk is full");
+    const again = await f.spawn({ template: "lab/helper", message: "check the build" });   // the same request again: re-checked, never POSTed twice
+    expect(again.structured).toMatchObject({ sent: true, state: "created", session: "gc-77" });
+    expect(f.posts.filter((p) => p.path.endsWith("/sessions"))).toHaveLength(1);
+    expect(f.created).toHaveLength(1);
     vi.restoreAllMocks();
   });
   it("journal failing: nothing is started, with the reason; after the fault clears the next call starts it once, with no restart", async () => {
@@ -641,6 +645,23 @@ describe("spawn_session while state cannot be saved", () => {
     });
     const r = await f.spawn({ template: "lab/helper" });
     expect(r.structured).toMatchObject({ sent: true, state: "created", session: "gc-77", journal_unsaved: true });
+    vi.restoreAllMocks();
+  });
+  it("a refusal or an unknown outcome after the POST says journal_unsaved when the journal cannot be saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const [over, reason] of [[{ postRefusal: 404 }, "spawn_refused"], [{ postError: { status: 409, code: "idempotency-in-flight", times: 5 } }, "outcome_unknown"]] as const) {
+      const dir = tmp(), journalFile = path.join(dir, "send-journal.json");
+      const f = fixture({ journalFile, ...over });
+      const real = fs.renameSync;
+      let saves = 0;
+      const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (String(to) === journalFile && ++saves >= 2) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        return real(from, to);
+      });
+      const r = await f.spawn({ template: "lab/helper" });
+      expect(r.structured, reason).toMatchObject({ sent: false, reason, journal_unsaved: true });
+      spy.mockRestore();
+    }
     vi.restoreAllMocks();
   });
 });

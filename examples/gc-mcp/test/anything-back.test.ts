@@ -346,3 +346,17 @@ describe("anything back: everything else stays as it was", () => {
     }
   });
 });
+
+// gcw-e2p74 (AC5): reply state must never fail the default (no session, no handle) wait_for_reply / latest_reply.
+describe("default wait_for_reply and latest_reply with a failing reply state", () => {
+  const boom = () => { throw new Error("reply state exploded"); };
+  const THROWING = { resolve: boom, openFor: boom, get: boom, set: boom, requestOf: () => undefined } as never;
+  for (const name of ["wait_for_reply", "latest_reply"] as const) {
+    it(`${name} answers as it does with nothing sent, never reply_state_unavailable`, async () => {
+      const w = twoAgents();
+      const r = await w.tool(CLAUDE, name, { markers: THROWING }).handler({ max_seconds: 1 });
+      expect(r.structured.kind).not.toBe("reply_state_unavailable");
+      expect(r.structured.error).toBeUndefined();
+    });
+  }
+});

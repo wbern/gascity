@@ -90,6 +90,9 @@ it("still sends exactly once when handle persistence fails before submission, an
   const sent = await guard(() => gate.submit(who, "s1", "check the tests"))({});
   expect(sent.structured).toMatchObject({ sent: true, handle_persistence: "process_memory", reply_tracking: { saved: false } });
   expect(posts).toBe(1);
+  const again = await gate.submit(who, "s1", "check the tests");   // an identical send is a replay while degraded too
+  expect(again.structured).toMatchObject({ sent: true, replayed: true });
+  expect(posts).toBe(1);
 });
 
 it("restores tracking cancellation without renewing expiry or affecting sibling handles", () => {

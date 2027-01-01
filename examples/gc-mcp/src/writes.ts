@@ -651,12 +651,12 @@ export class WriteGate {
         this.dropSpawn(e);
         log("spawn_refused", false);
         const detail = clip(redactText(err.message), 120);
-        return { text: clip(`Gas City refused to start ${name}: ${detail}.`, 280), structured: { sent: false, reason: "spawn_refused", status: err.status, ...(err.code ? { code: err.code } : {}), detail } };
+        return { text: clip(`Gas City refused to start ${name}: ${detail}.`, 280), structured: { sent: false, reason: "spawn_refused", status: err.status, ...(err.code ? { code: err.code } : {}), detail, ...(this.spawnLog.unsaved ? { journal_unsaved: true } : {}) } };
       }
       this.spawnLog.updateSpawn(e.client, e.digest, { outcome: "unknown" });
       log("outcome_unknown", false);
       return { text: clip(`I could not confirm that Gas City got the request to start ${name}. Ask again the same way within 25 minutes: it re-sends the same request, so it will not start twice unless Gas City restarted in between. If unsure, check list_sessions first.`, 280),
-        structured: { sent: false, reason: "outcome_unknown", status: err instanceof GcError ? err.status : 0, template: e.template, idempotency_key: e.key, completion: "not_proven" } };
+        structured: { sent: false, reason: "outcome_unknown", status: err instanceof GcError ? err.status : 0, template: e.template, idempotency_key: e.key, completion: "not_proven", ...(this.spawnLog.unsaved ? { journal_unsaved: true } : {}) } };
     }
     const requestId = typeof r.request_id === "string" && REQUEST_ID.test(r.request_id) ? r.request_id : undefined;
     const cursor = typeof r.event_cursor === "string" && REQUEST_ID.test(r.event_cursor) ? r.event_cursor : undefined;
@@ -851,6 +851,7 @@ export class WriteGate {
       // 8. send: a fresh idempotency key per call, and a marker so wait_for_reply knows "since when"
       const key = crypto.randomUUID();
       const sentAt = this.nowMs();
+      const earlierMarker = this.markers.get(ctx.principal??ctx.client, String(hit.id));   // this send's marker replaces it; a refusal below puts it back
       const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt, replyWords);
       this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
       // A repeat is its own request: a separate journal entry (the earlier one stays, and still blocks resending an unknown outcome).
@@ -858,7 +859,10 @@ export class WriteGate {
       try { this.journal?.begin({ digest: rkey, requestDigest: journalDigest, ...(repeat ? { base: requestDigest } : {}), client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs }); }
       catch (e) {
         // Nothing was sent: the handle made for it must not stay open (notices and whos_next would treat the agent's next output as its answer).
-        try { this.markers.remove(ctx.principal??ctx.client, handle); } catch { /* best effort */ }
+        try {
+          this.markers.remove(ctx.principal??ctx.client, handle);
+          if (earlierMarker !== undefined) this.markers.set(ctx.principal??ctx.client, String(hit.id), earlierMarker);   // the earlier real send keeps its "since when"
+        } catch { /* best effort */ }
         if (e instanceof ReplyStateError && e.unsaved) return refuse("state_unsaved", `Nothing was sent: I couldn't save the send record because ${e.reason ?? "the file could not be written"}. Ask again once that's fixed.`, hit.id, { state_error: { code: e.code, reason: e.reason } });
         throw e;
       }
@@ -934,8 +938,8 @@ export class WriteGate {
           this.journal?.drop(this.grant(ctx), rkey);
           this.unresolvedSends.delete(baseRkey);
           log(refused.reason, false, hit.id);
-          return { text: refused.say(speakName(label)), structured: { sent: false, reason: refused.reason, session: hit.id, name: label,
-            ...(refused.status ? { status: refused.status } : {}), ...(refused.detail ? { detail: refused.detail } : {}), ...(refused.pending ? { pending: refused.pending, untrusted: true } : {}) } };
+          return this.sealed({ text: refused.say(speakName(label)), structured: { sent: false, reason: refused.reason, session: hit.id, name: label,
+            ...(refused.status ? { status: refused.status } : {}), ...(refused.detail ? { detail: refused.detail } : {}), ...(refused.pending ? { pending: refused.pending, untrusted: true } : {}) } }, false);
         }
         this.journal?.finish(this.grant(ctx), rkey, "unknown");
         const status = e instanceof GcError ? e.status : 0;
