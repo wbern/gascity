@@ -178,23 +178,12 @@ func (c *City) dumpDiagnostics(name string) {
 	}
 	cancel()
 
-	// gc status. RunGC takes no context, so bound it via a goroutine timer.
-	statusCh := make(chan string, 1)
-	go func() {
-		out, err := c.GC("status", "--city", c.Dir)
-		if err != nil {
-			statusCh <- ""
-			return
-		}
-		statusCh <- out
-	}()
-	select {
-	case out := <-statusCh:
-		if out != "" {
-			c.t.Logf("gc status:\n%s", out)
-		}
-	case <-time.After(diagTimeout):
-		c.t.Logf("gc status: timed out after %s", diagTimeout)
+	// gc status, terminated and reaped if it outlives diagTimeout so a wedged
+	// supervisor cannot leave it running past the test.
+	if out, err := c.GCWithin(diagTimeout, "status", "--city", c.Dir); err != nil {
+		c.t.Logf("gc status: %v", err)
+	} else if out != "" {
+		c.t.Logf("gc status:\n%s", out)
 	}
 
 	// Supervisor log tail.
