@@ -44,7 +44,7 @@ Anyone who gets past auth can read agent transcripts, mail subjects and bead tex
 - Host header check (421), request size caps, connection/time-out limits, audit log of
   every tool call and every failed auth request (size-rotated, redacted, client id hashed).
 - **Owner kill switch, no restart needed:** `touch <state>/DISABLED` stops serving (503);
-  `touch <state>/REVOKE_ALL` drops every token on the next request: access stops at once in memory, and the file is removed only once the revocation is durably saved (see the kill-switch note under "Directory sync after a rename" below).
+  `touch <state>/REVOKE_ALL` drops every token on the next request: access stops at once in memory, and the file is removed only once the revocation is durably saved (see the kill-switch note under "Directory sync after a rename" below). Confirm it in the audit log (section 9).
 
 ### What is NOT solved (residual risk, be honest)
 - A public endpoint can be probed. Passphrase guessing is slow (scrypt + lockouts) but possible.
@@ -281,9 +281,15 @@ Not a frozen tool, so no log line: `mail_send` (gcw-e2p74) has new description a
 - re-allow: peek_external_session@4128b36d (gcw-267mt, peek_external_session gains optional snapshot and offset and says long output comes in pages; Claude's "Always allow" for this one tool resets once at deploy)
 
 ## 9. Rollback
-`touch <state>/DISABLED` (instant), then disable the nginx vhost (or delete the HostUp DNS record) and
-stop the service. To invalidate every login: `touch <state>/REVOKE_ALL` (a file that is still there afterwards means the revocation is not saved yet). Rotate the passphrase: new
-hash + restart.
+Do these in order. Revocation is applied by a request, so it must happen while the service is still running and reachable.
+
+1. `touch <state>/DISABLED`: the server answers 503 at once.
+2. To invalidate every login, `touch <state>/REVOKE_ALL`, then send one request to the public MCP URL, for example `curl -s -o /dev/null -w '%{http_code}\n' <public MCP URL>` (503 is expected; `/healthz` does not trigger it).
+3. Confirm it in the audit log: `grep -h 'ALL tokens revoked' <state>/audit.jsonl | tail -1`. The note must be exactly `ALL tokens revoked`, with a timestamp after your `touch`. `ALL tokens revoked in memory, not yet saved`, or no new line, means it is not confirmed: fix the disk, wait 30 seconds, send another request and check again.
+4. Disable the nginx vhost (or delete the HostUp DNS record) and stop the service.
+5. Rotate the passphrase if needed: new hash, then restart.
+
+If you have to stop the service before step 3 is confirmed, leave `REVOKE_ALL` in place: the first request after a restart applies it. The audit line decides, not the file. A `REVOKE_ALL` that is still there means either that the revocation is not saved yet, or that it is saved but the file could not be removed (stderr says `REVOKE_ALL could not be removed after it was applied`). In the second case delete it by hand, or the next restart revokes every login again.
 
 ## 10. Linux and macOS service files
 `deploy/gc-mcp-run.sh` + `deploy/gc-mcp.service` are a minimal systemd example. Production
@@ -416,7 +422,7 @@ Every state file (`reply-state.json`, `send-journal.json`, `notice-state.json`, 
 - **Unreadable reply state:** a failed SAVE never fails a read, and a failed READ is never turned into a definite answer: `whos_next` and the default `wait_for_reply`/`latest_reply` say reply tracking is unavailable, a handle wait says "I can't check that send right now. Don't resend; try again shortly." (`reason: "reply_state_unavailable"`), `session_state` flags `observation_unavailable`, and `catch_up` says it couldn't read attention notices (and is neither cached nor committed).
 - **Revocations are retried on every request** (a no-op when clean, at most once per 30 s otherwise), whatever started them: `REVOKE_ALL`, `/revoke` or reuse detection.
 - **Directories:** every directory level this process creates is recorded BEFORE the `mkdir`, and the strict (journal, revocation) save fsyncs the parent of each. On a process's first strict save into a directory it also fsyncs the existing ancestors this user owns (another process, or this one before a restart, may have created them); ancestors it does not own or cannot open are skipped, and a failed sync of an owned one fails the save. A recreated directory (a new device, inode or creation time) counts as new.
-- **Kill switch and `/revoke` while the disk is failing:** access stops at once in memory. `REVOKE_ALL` is applied once per episode (keyed on the file's mtime and inode, so touching it again starts a new one) and stays on disk until the revocation is durably saved; later requests retry the save at most every 30 s. A `REVOKE_ALL` that is still there therefore means "not saved yet", and a restart applies it again. The audit says `ALL tokens revoked in memory, not yet saved` and then `ALL tokens revoked` once saved. `/revoke` answers `temporarily_unavailable` until the revocation is saved, also on a retry; a replayed refresh token still gets `invalid_grant`.
+- **Kill switch and `/revoke` while the disk is failing:** access stops at once in memory. `REVOKE_ALL` is applied once per episode (keyed on the file's mtime and inode, so touching it again starts a new one) and stays on disk until the revocation is durably saved; later requests retry the save at most every 30 s. A `REVOKE_ALL` that is still there means either that the revocation is not saved yet (a restart applies it again) or that it is saved but the file could not be removed (delete it by hand, or the next restart revokes every login again); the audit line decides, see section 9. The audit says `ALL tokens revoked in memory, not yet saved` and then `ALL tokens revoked` once saved. `/revoke` answers `temporarily_unavailable` until the revocation is saved, also on a retry; a replayed refresh token still gets `invalid_grant`.
 - **OAuth:** a refresh that cannot be saved fails with a retryable `temporarily_unavailable` and the old refresh token stays valid, so the person is not signed out.
 
 ### Spoken-TOTP step-up (optional, OFF by default)
