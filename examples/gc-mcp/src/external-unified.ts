@@ -159,14 +159,17 @@ export class ExternalUnified {
         pre: { abs: pane.historySize + pane.cursorY, hist: pane.historySize, alt: pane.alternateOn }, prefix: collapse(line).slice(0, PREFIX_CHARS), sentHash: sentHashOf(line), sentAt, delivered: new Map(), memo: {} });
       while (this.sends.size > MAX_SENDS) this.sends.delete(this.sends.keys().next().value!);
     } catch {
-      this.d.markers.remove(client, handle);
+      try { this.d.markers.remove(client, handle); } catch { /* the cleanup must not hide that part of the text may have arrived */ }
       return no("tmux_failed", `Typing into ${name}'s terminal failed; part of the text may have arrived.`);
     }
     g.p.done();
     log("sent", true);
     const say = speakName(name);
-    return { text: `Typed into ${say}'s terminal and pressed Enter. Its answer comes through the wait.`,
-      structured: { ok: true, sent: true, found: true, id: key, session: key, name, source: "external", length: line.length, handle, delivery: "typed", completion: "not_proven", intent,
+    const tracking = this.d.markers.tracking;
+    const memoryOnly = tracking.saved ? "" : ` Replies are being tracked in memory only because ${tracking.reason}, so a server restart would lose track of this send.`;
+    return { text: `Typed into ${say}'s terminal and pressed Enter. Its answer comes through the wait.${memoryOnly}`,
+      structured: {
+        ...(tracking.saved ? {} : { reply_tracking: { saved: false, reason: tracking.reason } }), ok: true, sent: true, found: true, id: key, session: key, name, source: "external", length: line.length, handle, delivery: "typed", completion: "not_proven", intent,
         ...(intent !== "default" ? { requested_intent: intent } : {}), handle_persistence: this.d.markers.persistent ? "private_file" : "process_memory",
         continue_wait: { tool: "wait_for_reply", arguments: { handle } } } };
   }

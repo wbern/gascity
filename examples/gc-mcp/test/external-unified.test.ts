@@ -1,6 +1,6 @@
 // One send and one wait for city and external agents (GC_MCP_EXTERNAL_UNIFIED), end to end through the real app with a fake tmux server (real panes with
 // scrollback), a fake process table, fake provider state files and a fake clock whose sleep advances time. Nothing here touches a real tmux, ps or file.
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -443,5 +443,27 @@ describe("anything-back lists external handles only to an unlocked caller", () =
     const locked = await s.call(tok, "latest_reply", {});
     expect(JSON.stringify(locked.structuredContent)).not.toContain("steve");
     expect(w.srv.calls).toEqual([]);
+  });
+});
+
+// gcw-e2p74: a failed reply-state save never stops an external send; it is typed once and says replies are tracked in memory only.
+describe("external send while reply state cannot be saved", () => {
+  it("types once and reports process_memory with the reason", async () => {
+    const w = world();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-ext-save-"));
+    const { s, tok, unlock } = await start(w, dir);
+    await unlock();
+    const real = fs.renameSync;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (path.basename(String(to)) === "reply-state.json") throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      return real(from, to);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await s.call(tok, "send_to_session", { session: "steve", text: "run the tests" });
+      expect(r.structuredContent).toMatchObject({ sent: true, source: "external", delivery: "typed", handle_persistence: "process_memory", reply_tracking: { saved: false, reason: "the disk is full" } });
+      expect(text(r)).toContain("Replies are being tracked in memory only because the disk is full");
+      expect(w.srv.sends()).toHaveLength(2);   // the line and Enter, typed once
+    } finally { spy.mockRestore(); vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

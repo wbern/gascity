@@ -277,7 +277,7 @@ export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): Too
         if (!c.ok) return BAD_CURSOR;
         let open: OpenHandle[];
         try { open = d.markers?.openFor(scope, MAX_HANDLES_READ) ?? []; }
-        catch (e) { return guard(() => Promise.reject(e))({}); }   // reply state unavailable: the same honest answer every reply tool gives
+        catch { open = []; }   // reply state must never fail this read: the default-session answer below is what it gave with nothing sent
         if (!open.length) return t.handler(a);   // nothing sent from this scope: exactly today's default-session answer
         // A cursor only filters: entries for handles outside this scope are dropped, never read or echoed.
         const inScope = new Set(open.map((h) => h.handle));

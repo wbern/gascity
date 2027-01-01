@@ -189,7 +189,8 @@ function replyResult(label: string, hit: SessionRef, full: string, offset: numbe
 
 /** What the log shows about this client's latest send to a session: an error it ended on, or a delivery it never logged. Observation only; the state stays as derived. */
 async function sendObservation(d: Deps, who: WriteCtx | undefined, hit: SessionRef, full: any, state: AgentState): Promise<{ text: string; observation: Record<string, unknown> } | undefined> {
-  const since = d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id));
+  let since: number | undefined;
+  try { since = d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id)); } catch { return undefined; }   // reply state must never fail a read: the observation is simply left out
   if (since === undefined) return undefined;
   let read: { turns: Turn[]; source: any };
   try { read = await transcriptWithSource(d, hit.id, 3000); } catch { return undefined; }   // no readable conversation: nothing to observe
@@ -298,6 +299,11 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
 /** wait_for_reply's arguments. */
 export interface WaitArgs { session?: string; max_seconds?: number; since?: string; handle?: string; after_reply_id?: string; cancel_wait?: boolean }
 
+/** A reply-state read that fails (it should not: a failed save keeps memory) is treated as "nothing there", never as an error the caller sees. */
+function safely<T>(read: () => T): T | undefined { try { return read(); } catch { return undefined; } }
+/** The server does not know this handle: it expired, was settled as not delivered, or was lost in a restart. It says nothing about whether the send landed (never claim a delivery that was not proven). */
+export const NOT_TRACKED = "That send is no longer tracked. Don't resend; check with wait_for_reply(session, since=<marker>) using the marker from the send result.";
+
 /** wait_for_reply: waits up to max_seconds for the reply to a send (its handle) or to a session since a marker. send_to_session's wait runs the same
  *  wait on its new handle (gcw-ijh0a S2). A handle sent with reply_words gets its final reply whole when it fits the voice budget (voiceBudget). */
 export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {
@@ -307,7 +313,7 @@ export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitAr
   // Only an empty window is silent: a reply already in hand, or a problem to say (read_timeout, an unavailable cursor), is spoken as its text says.
   if (s.reply_available === true || (s.reason !== undefined && s.reason !== "wait_deadline")) return r;
   // The budget is enforced here, not only advised: elapsed_s counts from the send, and past the budget the chain ends.
-  const sentAt = a.handle ? d.markers?.resolve(who?.principal ?? who?.client ?? "", a.handle)?.since : undefined;
+  const sentAt = a.handle ? safely(() => d.markers?.resolve(who?.principal ?? who?.client ?? "", a.handle!)?.since) : undefined;
   const elapsedS = sentAt === undefined ? undefined : Math.max(0, Math.floor(((d.clock ?? realClock).now() - sentAt) / 1000));
   const withElapsed = elapsedS === undefined ? s : { ...s, elapsed_s: elapsedS };
   if (elapsedS !== undefined && elapsedS >= FOLLOW_BUDGET_S) return { ...r, structured: withElapsed };
@@ -341,15 +347,15 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
     const cancelled = (): ToolResult => ({ text: "Cancelled this tracking wait. No interruption was sent to the agent.", structured: { found: true, reason: "wait_cancelled", tracking_only: true, agent_interrupted: false, complete: false, completion: "not_proven", reply_available: false, page: "", handle: a.handle, waited_ms: clock.now() - start } });
     const trackingStatus = (): ToolResult | undefined => {
       if (!a.handle) return undefined;
-      const current = d.markers?.resolve(client, a.handle);
-      if (!current) return { text: "That send handle is unavailable. Do not resend automatically.", structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
+      const current = safely(() => d.markers?.resolve(client, a.handle!));
+      if (!current) return { text: NOT_TRACKED, structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
       return current.cancelledAt !== undefined ? cancelled() : undefined;
     };
     if (a.cancel_wait === true && !a.handle) return { text: "Cancelling a tracking wait requires its send handle.", structured: { found: false, reason: "handle_required" } };
-    const tracked = a.handle ? d.markers?.resolve(client, a.handle) : undefined;
+    const tracked = a.handle ? safely(() => d.markers?.resolve(client, a.handle!)) : undefined;
   // A send that asked for reply_words gets its final reply whole when it fits (GC_MCP_VOICE_REPLY_BUDGET); interim progress keeps the spoken page.
   const budget = d.voiceReplyBudget === false ? undefined : voiceBudget(tracked?.replyWords);
-    if (a.handle && !tracked) return { text: "That send handle is unavailable for this connection. Do not resend automatically.", structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
+    if (a.handle && !tracked) return { text: NOT_TRACKED, structured: { found: false, reason: "unknown_handle", complete: false, completion: "not_proven" } };
     if (tracked && (a.session || a.since)) return { text: "Use the send handle alone so its original target and boundary are preserved.", structured: { found: false, reason: "conflicting_boundary" } };
     if (a.cancel_wait === true && tracked) {
       if (!d.markers?.cancelWait(client, a.handle!)) return trackingStatus()!;
@@ -387,7 +393,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
       if (tracked && String(f.hit.id) !== tracked.session) return { text: "The original send target is unavailable. This handle cannot follow a replacement agent. Do not resend automatically.", structured: { found: false, reason: "handle_target_unavailable", complete: false, completion: "not_proven", handle: a.handle } };
       const hit = f.hit, label = clip(clean(labelOf(hit)), 60);
       // "since when": the caller's marker, else the last time THIS client sent to this session, else now (the next reply from here on)
-      const since = tracked?.since ?? parseMarker(a.since) ?? d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id)) ?? start;
+      const since = tracked?.since ?? parseMarker(a.since) ?? safely(() => d.markers?.get(who?.principal ?? who?.client ?? "", String(hit.id))) ?? start;
       const boundary = a.handle ? { handle: a.handle } : { session: hit.id, since: `m${since}` };
       let seen = "", at: string | undefined, polls = 0, fetches = 0, lastSig = "", lastFetchAt = -Infinity, dirty = false, cursorMissing = false, candidateMissing = false;
       let interim = undefined as { text: string; at?: string } | undefined, turn = "unknown" as TurnState, seenTurn = "unknown" as TurnState;
@@ -409,7 +415,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs)
         cursorMissing = !!a.after_reply_id && index < 0;
         const candidates = cursorMissing ? [] : fresh.slice(index + 1);
         const client = who?.principal ?? who?.client ?? "";
-        const pinnedBefore = tracked && !a.after_reply_id ? d.markers?.resolve(client, a.handle!)?.firstReplyId : undefined;
+        const pinnedBefore = tracked && !a.after_reply_id ? safely(() => d.markers?.resolve(client, a.handle!)?.firstReplyId) : undefined;
         let next: Turn | undefined;
         interim = undefined;
         if (pinnedBefore) {

@@ -334,7 +334,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   ];
   writeTools.push(...buildRecapAgentTools(d, who));
   const domainMeta:Record<DomainOp,[string,string]>={
-    mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Sends from human, with a subject and optional body. Set notify when the agent should act on it soon, and dedup for a repeating alert; their descriptions say exactly what each does.'],
+    mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Address it by the exact full name from list_sessions (rig/agent): a bare name matching more than one agent is refused with the matches. Sends from human, with a subject and optional body. Set notify when the agent should act on it soon, and dedup for a repeating alert; their descriptions say exactly what each does.'],
     mail_reply:['Reply to a mail message','Use when the owner asks you to reply to a particular mail message by id. Sends from human. Set notify when the agent should act on the reply soon; its description says exactly what it does.'],
     mail_mark_read:['Mark a message as read','Use when the owner asks you to mark one mail message as read.'],
     bead_create:['Create a piece of work','Use when the owner asks you to create a new task in a named rig. Creates work; ask separately before routing it.'],

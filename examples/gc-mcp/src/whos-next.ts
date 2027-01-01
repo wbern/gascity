@@ -33,8 +33,11 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
     handler: guard(async (): Promise<ToolResult> => {
       const scope = callerScope(d, who);
       if (scope.length) await refresher.refresh(d, who, scope);   // never raced against a budget: the person asked for this answer
-      const owns = (handle: string) => scope.some((c) => markers.resolve(c, handle) !== undefined);
-      const newest = sendWindows(markers.openFor(scope, 50)).newest;
+      // Reply state must never fail this read: unreadable ownership degrades to "no handle is this caller's".
+      const owns = (handle: string) => { try { return scope.some((c) => markers.resolve(c, handle) !== undefined); } catch { return false; } };
+      let open: ReturnType<typeof markers.openFor> = [];
+      try { open = markers.openFor(scope, 50); } catch { open = []; }
+      const newest = sendWindows(open).newest;
       const earlier = (i: { session: string; handle: string }) => newest.has(i.session) && newest.get(i.session) !== i.handle;   // an answer to an older send, still unheard
       const waiting = store.enabled ? store.unseen().filter((i) => owns(i.handle) && visibleTo(d, who, i)) : [];
       const pick = waiting[0];

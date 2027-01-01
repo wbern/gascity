@@ -1,6 +1,6 @@
 // spawn_session (gcw-lfhh4): starts a city session from an allowlisted agent template through the write pipeline send_to_session uses
 // (step-up, confirm hook, rate limit, audit, a journaled Idempotency-Key), then a bounded read of the request's outcome.
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, vi } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -593,3 +593,54 @@ describe("spawn_session: review round 2 on #345 (Fable, 2026-12-20)", () => {
   });
 });
 
+
+// gcw-e2p74: a failed state save never hides a start, and a start never goes out without its durable key.
+describe("spawn_session while state cannot be saved", () => {
+  const failRenames = (target: string) => {
+    const real = fs.renameSync;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to) === target) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      return real(from, to);
+    });
+    return { heal: () => spy.mockImplementation(real) };
+  };
+  it("reply state failing: the session still starts once, the handle is memory-only, and the result says why", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = tmp(), markerFile = path.join(dir, "reply-state.json");
+    const f = fixture({ journalFile: path.join(dir, "send-journal.json"), markers: new SendMarkers({ file: markerFile, now: () => T0 }) });
+    failRenames(markerFile);
+    const r = await f.spawn({ template: "lab/helper", message: "check the build" });
+    expect(f.created).toHaveLength(1);
+    expect(r.structured).toMatchObject({ sent: true, state: "created", session: "gc-77", handle_persistence: "process_memory", reply_tracking: { saved: false, reason: "the disk is full" } });
+    expect(r.text).toContain("Replies are being tracked in memory only because the disk is full");
+    vi.restoreAllMocks();
+  });
+  it("journal failing: nothing is started, with the reason; after the fault clears the next call starts it once, with no restart", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = tmp(), journalFile = path.join(dir, "send-journal.json");
+    const f = fixture({ journalFile });
+    const fail = failRenames(journalFile);
+    const refused = await f.spawn({ template: "lab/helper" });
+    expect(refused.structured).toMatchObject({ sent: false, reason: "state_unsaved" });
+    expect(refused.text).toContain("Nothing was started");
+    expect(f.posts.filter((p) => p.path.endsWith("/sessions"))).toHaveLength(0);
+    fail.heal();
+    expect((await f.spawn({ template: "lab/helper" })).structured).toMatchObject({ sent: true, state: "created" });
+    expect(f.created).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+  it("journal failing after the create: the started session is still reported, with journal_unsaved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = tmp(), journalFile = path.join(dir, "send-journal.json");
+    const f = fixture({ journalFile });
+    const real = fs.renameSync;
+    let saves = 0;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to) === journalFile && ++saves >= 2) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      return real(from, to);
+    });
+    const r = await f.spawn({ template: "lab/helper" });
+    expect(r.structured).toMatchObject({ sent: true, state: "created", session: "gc-77", journal_unsaved: true });
+    vi.restoreAllMocks();
+  });
+});

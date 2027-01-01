@@ -48,7 +48,7 @@ export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, w
         const t0 = Date.now();
         const shape = callShape(ctx);
         try {
-          const r = await runMaybeAsTask(t, (args ?? {}) as Record<string, unknown>, ctx, tasks, who, (h) => { const m = deps.markers?.resolve(who?.principal ?? who?.client ?? "", h); return m !== undefined && isExtKey(m.session); });
+          const r = await runMaybeAsTask(t, (args ?? {}) as Record<string, unknown>, ctx, tasks, who, (h) => { try { const m = deps.markers?.resolve(who?.principal ?? who?.client ?? "", h); return m !== undefined && isExtKey(m.session); } catch { return false; } });
           // write tools audit themselves (redacted preview, outcome); their arguments never go through the generic line
           onCall?.({ tool: t.name, args: t.isWrite || t.secretArgs ? undefined : args, ok: true, ms: Date.now() - t0, chars: "task" in r ? 0 : r.text.length, shape });
           touchCatchUp(deps, who, t.name, args);

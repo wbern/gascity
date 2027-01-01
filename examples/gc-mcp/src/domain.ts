@@ -11,7 +11,7 @@ export function notifyHint(cli:string):string{
 }
 export const DEDUP_HINT='Optional key for repeating alerts, the same as `gc mail send --dedup`: the send is skipped while an earlier message with this key is still unarchived in the recipient\'s mailbox.';
 export const DOMAIN_SCHEMAS={
- mail_send:z.strictObject({to:name,subject:text.min(1),body:text.optional(),rig:name.optional(),notify:z.boolean().optional().describe(notifyHint('gc mail send --notify')),dedup:dedupKey.optional().describe(DEDUP_HINT)}),
+ mail_send:z.strictObject({to:name.describe('The recipient\'s exact full name from list_sessions (rig/agent). A bare name that matches more than one agent is refused with the matches.'),subject:text.min(1),body:text.optional(),rig:name.optional(),notify:z.boolean().optional().describe(notifyHint('gc mail send --notify')),dedup:dedupKey.optional().describe(DEDUP_HINT)}),
  mail_reply:z.strictObject({body:text.min(1),subject:text.optional(),notify:z.boolean().optional().describe(notifyHint('gc mail reply --notify'))}),
  mail_mark_read:z.strictObject({}),
  bead_create:z.strictObject({title:text.min(1),description:text.optional(),rig:name,type:z.enum(['task','bug','feature','epic']).optional(),priority:z.number().int().min(0).max(4).optional(),labels:z.array(name).max(20).optional(),parent:name.optional()}),

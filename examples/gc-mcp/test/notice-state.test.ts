@@ -1,6 +1,6 @@
 // Attention notices, slice 0: the notice-state store and the item contract. The store is its own file (notice-state.json), never reply-state.json,
 // so a rolled-back binary keeps loading reply state; a corrupt or unwritable file disables notices only.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -136,18 +136,32 @@ describe("NoticeStore", () => {
     expect(new NoticeStore({ file: loose, onError: () => {} }).enabled).toBe(false);
   });
 
-  it("an unwritable file fails closed: the first failed save disables notices", () => {
+  // Rewritten for gcw-e2p74: a failed SAVE used to turn notices off until a restart; now it degrades to memory and the next commit saves again.
+  // A bad LOAD (above) still turns them off and never writes.
+  it("a failed save keeps notices working from memory, logs once, and recovers on the next commit with no restart", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "notice-state-"));
     const file = path.join(dir, "notice-state.json");
     const errors: string[] = [];
     const s = new NoticeStore({ file, now: () => T0, onError: (m) => errors.push(m) });
-    fs.rmSync(dir, { recursive: true });
-    fs.writeFileSync(dir, "a file where the state directory must be");
-    expect(s.enabled).toBe(true);
-    expect(s.upsert(item({ handle: H1 }), T0 + DAY)).toBe("disabled");
-    expect(s.enabled).toBe(false);
-    expect(s.get(answeredId(H1))).toBeUndefined();
-    expect(errors).toHaveLength(1);
+    const real = fs.renameSync;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { if (String(to) === file) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }); return real(from, to); });
+    try {
+      expect(s.enabled).toBe(true);
+      expect(s.upsert(item({ handle: H1 }), T0 + DAY)).toBe("created");
+      expect(s.upsert(item({ handle: H2 }), T0 + DAY)).toBe("created");
+      expect(s.enabled).toBe(true);
+      expect(s.degraded).toBe(true);
+      expect(s.get(answeredId(H1))).toBeDefined();
+      expect(errors).toEqual(["attention notices are memory-only: the disk is full (ENOSPC) writing notice-state.json"]);
+      spy.mockImplementation(real);
+      expect(s.markSeen(answeredId(H1))).toBe(true);
+      expect(s.degraded).toBe(false);
+      expect(errors).toHaveLength(2);
+      expect(errors[1]).toBe("attention notices are saved again");
+      const restored = new NoticeStore({ file, now: () => T0, onError: () => {} });
+      expect(restored.get(answeredId(H1))).toMatchObject({ seen: true });
+      expect(restored.get(answeredId(H2))).toBeDefined();
+    } finally { spy.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("a corrupt notice-state.json leaves reply-state.json (and a rolled-back binary) untouched", () => {

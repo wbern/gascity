@@ -12,9 +12,10 @@ import path from "node:path";
 import type { Response } from "express";
 // The OAuth authorization server stays on the v1 handlers, which SDK v2 froze in @modelcontextprotocol/server-legacy/auth.
 // Its handlers recognise only its own error classes, so every error thrown here comes from the same package.
-import { InvalidGrantError, InvalidTokenError, InvalidTargetError, OAuthError, TooManyRequestsError } from "@modelcontextprotocol/server-legacy/auth";
+import { InvalidGrantError, InvalidTokenError, InvalidTargetError, OAuthError, TemporarilyUnavailableError, TooManyRequestsError } from "@modelcontextprotocol/server-legacy/auth";
 import type { OAuthServerProvider, AuthorizationParams, OAuthRegisteredClientsStore, AuthInfo } from "@modelcontextprotocol/server-legacy/auth";
 import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/server";
+import { SaveHealth, savePrivateJson } from "./private-json.js";
 import { CLAUDE_CALLBACKS, MAX_REDIRECTS_PER_CLIENT, isSafeRedirect, sanitizeClientName } from "./dcr.js";
 
 export const SCOPE = "gc:read";
@@ -127,6 +128,7 @@ export class OwnerApprovalProvider implements OAuthServerProvider {
   private pending = new Map<string, PendingAuth>();
   private codes = new Map<string, CodeRec>();
   private access = new Map<string, AccessRec>();
+  private health!: SaveHealth;
   private now: () => number;
   private allow: string[];
   readonly failedBySource: RateLimiter;
@@ -134,6 +136,7 @@ export class OwnerApprovalProvider implements OAuthServerProvider {
 
   constructor(private o: ProviderOpts) {
     this.now = o.now ?? Date.now;
+    this.health = new SaveHealth("oauth state", o.stateFile, this.now);
     this.allow = o.redirectAllow ?? CLAUDE_CALLBACKS;
     if (o.chatgpt) {
       if (!o.chatgpt.clientId || o.chatgpt.clientId === o.staticClientId) throw new Error("the ChatGPT client id must be set and different from the Claude client id");
@@ -183,13 +186,13 @@ export class OwnerApprovalProvider implements OAuthServerProvider {
       grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], client_name: CHATGPT_NAME, scope: this.scopeString() } as OAuthClientInformationFull;
   }
 
-  private save() {
-    if (!this.o.stateFile) return;
-    fs.mkdirSync(path.dirname(this.o.stateFile), { recursive: true, mode: 0o700 });
-    const tmp = `${this.o.stateFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.st), { mode: 0o600 });
-    fs.renameSync(tmp, this.o.stateFile);
+  /** Writes the state; true when it reached the disk. A failure is logged once (enter and recovery) and never thrown: memory stays the truth. */
+  private write(): boolean {
+    if (!this.o.stateFile) return true;
+    try { savePrivateJson(this.o.stateFile, this.st); this.health.ok(); return true; }
+    catch (e) { this.health.failed(e); return false; }
   }
+  private save() { this.write(); }
 
   private staticClient(): OAuthClientInformationFull | undefined {
     if (!this.o.staticClientId) return undefined;
@@ -379,8 +382,9 @@ ${scopes.includes(WRITE_SCOPE)
     if (redirectUri !== rec.redirectUri) throw new InvalidGrantError("redirect_uri mismatch"); // required and identical (OAuth 2.1 4.1.3)
     this.checkResource(resource);
     this.touch(client.client_id, true);
+    const tokens = this.issue(client.client_id, rec.scopes, rand(12), () => { this.codes.set(key, rec); });   // a failed save leaves the code usable: the client retries
     this.emit("token issued from code", true, client.client_id);
-    return this.issue(client.client_id, rec.scopes, rand(12));
+    return tokens;
   }
 
   async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, _scopes?: string[], resource?: URL): Promise<OAuthTokens> {
@@ -397,8 +401,10 @@ ${scopes.includes(WRITE_SCOPE)
     delete this.st.refresh[key];
     this.st.used[key] = { fam: rec.fam, exp: rec.exp };
     this.touch(client.client_id, true);
+    // Rotation is committed only once it is saved: if the disk refuses, the old token stays valid and is never seen as reused, so the person is not signed out.
+    const tokens = this.issue(client.client_id, rec.scopes, rec.fam, () => { this.st.refresh[key] = rec; delete this.st.used[key]; });
     this.emit("token issued from refresh", true, client.client_id);
-    return this.issue(client.client_id, rec.scopes, rec.fam);
+    return tokens;
   }
 
   private revokeFamily(fam: string) {
@@ -407,13 +413,21 @@ ${scopes.includes(WRITE_SCOPE)
     this.save();
   }
 
-  private issue(clientId: string, scopes: string[], fam: string): OAuthTokens {
+  /** undo: given, the tokens are handed out only if the state is saved; otherwise they are withdrawn, undo restores what they replaced, and the caller is told to retry. */
+  private issue(clientId: string, scopes: string[], fam: string, undo?: () => void): OAuthTokens {
     const at = rand(32), rt = rand(32);
     this.access.set(sha(at), { clientId, scopes, exp: this.now() + ACCESS_TTL_S * 1000, fam });
     this.st.refresh[sha(rt)] = { clientId, scopes, exp: this.now() + REFRESH_TTL_S * 1000, fam };
     for (const [k, v] of Object.entries(this.st.refresh)) if (v.exp < this.now()) delete this.st.refresh[k];
     for (const [k, v] of Object.entries(this.st.used)) if (v.exp < this.now()) delete this.st.used[k];
-    this.save();
+    if (undo) {
+      if (!this.write()) {
+        this.access.delete(sha(at)); delete this.st.refresh[sha(rt)];
+        undo();
+        this.emit("token not issued: state could not be saved", false, clientId);
+        throw new TemporarilyUnavailableError("the server could not save its sign-in state just now; try again shortly");
+      }
+    } else this.save();
     return { access_token: at, token_type: "Bearer", expires_in: ACCESS_TTL_S, refresh_token: rt, scope: scopes.join(" ") };
   }
 

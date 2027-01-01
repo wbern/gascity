@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { saveReason } from "./private-json.js";
 import { redactText } from "./redact.js";
 
 export interface AuditEvent {
@@ -46,7 +47,15 @@ export const clientTag = (clientId: string): string => crypto.createHash("sha256
 // clipped; tokens and passphrases are never passed in.
 export class AuditLog {
   constructor(private file: string | null, private now: () => Date = () => new Date(), private maxBytes = 5_000_000) {
-    if (file) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    if (file) { try { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); } catch (e) { this.failed(e); } }
+  }
+  private failing = false;
+  /** One stderr line per failure episode and one when appends work again: an audit failure drops the entry and never changes a tool result. */
+  private failed(e: unknown) {
+    if (this.failing) return;
+    this.failing = true;
+    const code = (e as NodeJS.ErrnoException)?.code;
+    console.error(`gc-mcp: audit log is not being written: ${saveReason(typeof code === "string" ? code : undefined)} (${code ?? "EUNKNOWN"}) writing ${this.file ? path.basename(this.file) : "audit"}; entries are dropped until it works again`);
   }
   private rotate() {
     if (!this.file) return;
@@ -57,6 +66,11 @@ export class AuditLog {
     fs.renameSync(this.file, `${this.file}.1`);
   }
   write(e: AuditEvent) {
+    if (!this.file) return;
+    try { this.append(e); if (this.failing) { this.failing = false; console.error("gc-mcp: audit log is written again"); } }
+    catch (err) { this.failed(err); }
+  }
+  private append(e: AuditEvent) {
     if (!this.file) return;
     this.rotate();
     const line = JSON.stringify({ ts: this.now().toISOString(), ...e,

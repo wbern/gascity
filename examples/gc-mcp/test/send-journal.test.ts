@@ -47,11 +47,14 @@ it("keeps OAuth principals and explicit different intents separate, and preserve
  expect(f.posts()).toBe(3);
  f.advance(60001);await f.make().submit(A,"agent","check tests");expect(f.posts()).toBe(4);
 });
-it("does not POST when the pre-submit durable intent cannot be saved",async()=>{
+// Rewritten for gcw-e2p74: the journal's save failure is no longer sticky, and the refusal before the POST says what happened.
+it("does not POST when the pre-submit durable intent cannot be saved, and says nothing was sent",async()=>{
  const f=fixture(),gate=f.make(),rename=fs.renameSync;
- vi.spyOn(fs,"renameSync").mockImplementation((from,to)=>{if(to===f.journalFile)throw Error("disk unavailable");return rename(from,to);});
+ vi.spyOn(console,"error").mockImplementation(()=>{});
+ vi.spyOn(fs,"renameSync").mockImplementation((from,to)=>{if(to===f.journalFile)throw Object.assign(Error("disk unavailable"),{code:"ENOSPC"});return rename(from,to);});
  const result=await guard(()=>gate.submit(A,"agent","check tests"))({});
- expect(result.structured).toMatchObject({error:true,kind:"reply_state_unavailable",automatic_retry:false});
+ expect(result.structured).toMatchObject({sent:false,reason:"state_unsaved"});
+ expect(result.text).toMatch(/^Nothing was sent: .*the disk is full/);
  expect(f.posts()).toBe(0);
 });
 
@@ -93,11 +96,13 @@ it("retains uncertainty after response loss and prevents a restart POST",async()
  expect(retry.structured).toMatchObject({sent:false,reason:"outcome_unknown",replayed:true,handle:first.structured.handle,idempotency_key:first.structured.idempotency_key});
  expect(f.posts()).toBe(1);
 });
-it("a post-POST outcome-save failure leaves the pending guard usable after restart",async()=>{
+// Rewritten for gcw-e2p74: a save failure after the POST no longer replaces the real outcome; the pending entry on disk still guards a restart.
+it("a post-POST outcome-save failure returns the real result and leaves the pending guard usable after restart",async()=>{
  const f=fixture(),gate=f.make(),rename=fs.renameSync;let saves=0;
- vi.spyOn(fs,"renameSync").mockImplementation((from,to)=>{if(to===f.journalFile&&++saves===2)throw Error("disk failed after POST");return rename(from,to);});
+ vi.spyOn(console,"error").mockImplementation(()=>{});
+ vi.spyOn(fs,"renameSync").mockImplementation((from,to)=>{if(to===f.journalFile&&++saves===2)throw Object.assign(Error("disk failed after POST"),{code:"ENOSPC"});return rename(from,to);});
  const first=await guard(()=>gate.submit(A,"agent","check tests"))({});
- expect(first.structured).toMatchObject({error:true,kind:"reply_state_unavailable",automatic_retry:false});
+ expect(first.structured).toMatchObject({sent:true,journal_unsaved:true});
  expect(f.posts()).toBe(1);
  vi.restoreAllMocks();
  const original=JSON.parse(fs.readFileSync(f.journalFile,"utf8")).attempts[0];

@@ -109,9 +109,12 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (!pend.ok) unavailable.push("who is waiting for input");
     if (gapRead && !gapRead.ok) unavailable.push("earlier closed work");
 
-    const notices = d.noticeStore?.enabled && d.markers
-      ? (() => { const scope = callerScope(d, who), markers = d.markers!; return d.noticeStore.unseen().filter((n) => scope.some((c) => markers.resolve(c, n.handle) !== undefined) && visibleTo(d, who, n)); })()
-      : [];
+    // Reply state must never fail a catch-up: when it cannot be read, the attention notices are left out and said to be unavailable.
+    let notices: ReturnType<NonNullable<Deps["noticeStore"]>["unseen"]> = [];
+    if (d.noticeStore?.enabled && d.markers) {
+      try { const scope = callerScope(d, who), markers = d.markers!; notices = d.noticeStore.unseen().filter((n) => scope.some((c) => markers.resolve(c, n.handle) !== undefined) && visibleTo(d, who, n)); }
+      catch { notices = []; unavailable.push("attention notices"); }
+    }
     const sessions = sess.ok ? sess.value.items : [];
     const failedEvents = failed.ok ? failed.value.events : [];
     const seqs = new Map<string, [number, number]>();

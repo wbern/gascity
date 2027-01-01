@@ -115,7 +115,8 @@ describe("seen-marking wrapper", () => {
     expect(marked).toEqual(plain);
   });
 
-  it("a store that has failed (notices disabled) neither throws nor changes the result", async () => {
+  // Rewritten for gcw-e2p74: a failed save no longer turns notices off; the store degrades to memory, and the result is still unchanged.
+  it("a store that cannot save neither throws nor changes the result, and keeps working from memory", async () => {
     const w = setup();
     const a = w.seed(w.h1, "s1", T0 + 2_000);
     fs.rmSync(path.dirname((w.store as any).o.file), { recursive: true });
@@ -123,8 +124,9 @@ describe("seen-marking wrapper", () => {
     (w.store as any).o.onError = () => {};
     const r = await w.call("latest_reply", { session: "s1" });
     expect(r.structured).toMatchObject({ found: true });
-    expect(w.store.enabled).toBe(false);
-    expect(w.store.get(a)).toBeUndefined();
+    expect(w.store.enabled).toBe(true);
+    expect(w.store.degraded).toBe(true);
+    expect(w.store.get(a)).toBeDefined();
   });
 
   it("tools that return no reply do not mark anything", async () => {

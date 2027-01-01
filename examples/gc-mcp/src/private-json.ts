@@ -2,7 +2,40 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-export class ReplyStateError extends Error {}
+/** code: the errno of a failed save; reason: what it means in plain words; unsaved: the save itself failed (a refusal to keep going, as opposed to a full or colliding store). */
+export class ReplyStateError extends Error {
+ constructor(message:string,readonly detail:{code?:string;reason?:string;unsaved?:boolean}={}){super(message);}
+ get code():string|undefined{return this.detail.code;}
+ get reason():string|undefined{return this.detail.reason;}
+ get unsaved():boolean{return this.detail.unsaved===true;}
+}
+/** Why a write failed, in words a person can act on. */
+export function saveReason(code:string|undefined):string{
+ switch(code){
+  case'ENOSPC':return'the disk is full';
+  case'EDQUOT':return'the disk quota is used up';
+  case'EROFS':return'the disk is read-only';
+  case'EACCES':case'EPERM':return'permission was denied';
+  case'EIO':return'a disk error';
+  default:return'the file could not be written';
+ }
+}
+/**
+ * Tracks one store's save failures across a degraded episode: one stderr line on entering it (with the cause), one on recovery, none in between.
+ * `label` names the store in those lines ("reply state", "send journal").
+ */
+export class SaveHealth{
+ lastError?:{code:string;reason:string;at:number};
+ constructor(private label:string,private file:string|undefined,private now:()=>number=Date.now,private log:(m:string)=>void=(m)=>console.error(m),private verb:'is'|'are'='is'){}
+ get degraded():boolean{return this.lastError!==undefined;}
+ failed(e:unknown):{code:string;reason:string}{
+  const code=e instanceof ReplyStateError&&e.code?e.code:'EUNKNOWN',reason=e instanceof ReplyStateError&&e.reason?e.reason:saveReason(undefined);
+  if(!this.lastError)this.log(`gc-mcp: ${this.label} ${this.verb} memory-only: ${reason} (${code}) writing ${this.file?path.basename(this.file):'state'}`);
+  this.lastError={code,reason,at:this.now()};
+  return{code,reason};
+ }
+ ok(){if(this.lastError){this.lastError=undefined;this.log(`gc-mcp: ${this.label} ${this.verb} saved again`);}}
+}
 /** Larger than this and loadPrivateJson refuses the file; writers must stay well under it. */
 export const PRIVATE_JSON_MAX_BYTES=1_000_000;
 export function loadPrivateJson(file: string): unknown | undefined {
@@ -28,6 +61,6 @@ export function savePrivateJson(file:string,value:unknown):void{
   fs.renameSync(temp,file);
   const directory=fs.openSync(path.dirname(file),fs.constants.O_RDONLY);
   try{fs.fsyncSync(directory);}finally{fs.closeSync(directory);}
- }catch{throw new ReplyStateError("Reply state could not be saved; automatic continuation is disabled");}
+ }catch(e){const code=(e as NodeJS.ErrnoException)?.code;throw new ReplyStateError("Reply state could not be saved",{code:typeof code==='string'?code:'EUNKNOWN',reason:saveReason(code),unsaved:true});}
  finally{if(fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(temp);}catch{/* rename consumed it, or creation failed */}}
 }
