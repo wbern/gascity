@@ -219,6 +219,49 @@ func TestCustodyPostwriteNativeDrift(t *testing.T) {
 	}
 }
 
+// custodySourceStatusStore reports SourceStatus the way NativeDoltStore does:
+// the raw status as read. raw, when set, overrides the raw value a later read
+// reports, standing in for another writer's raw-only change.
+type custodySourceStatusStore struct {
+	custodyRaceStore
+	raw string
+}
+
+func (s *custodySourceStatusStore) Get(id string) (beads.Bead, error) {
+	b, err := s.MemStore.Get(id)
+	if err != nil {
+		return b, err
+	}
+	b.SourceStatus = b.Status
+	if s.raw != "" {
+		b.SourceStatus = s.raw
+	}
+	return b, nil
+}
+
+// TestCustodyReadbackExpectsTheWrittenSourceStatus: on a store that reports
+// SourceStatus, a correct transfer reads back the status it wrote, not the
+// pre-write one; a raw status other than the written one is still drift.
+func TestCustodyReadbackExpectsTheWrittenSourceStatus(t *testing.T) {
+	t.Run("written status", func(t *testing.T) {
+		s, o, c := custodyFixture(t)
+		store := &custodySourceStatusStore{custodyRaceStore: custodyRaceStore{MemStore: s}}
+		r, e := applyCustodyOperation(store, o, "hash", c)
+		if e != nil || !r.Committed || r.Outcome != "custody-recorded-no-entry" {
+			t.Fatalf("correct transfer refused on a SourceStatus store: %+v %v", r, e)
+		}
+	})
+	t.Run("other raw status is drift", func(t *testing.T) {
+		s, o, c := custodyFixture(t)
+		store := &custodySourceStatusStore{custodyRaceStore: custodyRaceStore{MemStore: s}}
+		store.afterCAS = func() { store.raw = "hooked" }
+		r, e := applyCustodyOperation(store, o, "hash", c)
+		if e == nil || !strings.Contains(e.Error(), "postcommit native readback differs") || !r.Committed || r.Outcome != "committed-unadmitted" {
+			t.Fatalf("raw status drift not fenced %+v %v", r, e)
+		}
+	})
+}
+
 func TestCustodyDependencyDrift(t *testing.T) {
 	s, o, c := custodyFixture(t)
 	_, e := s.Create(beads.Bead{ID: "new-prerequisite", Title: "external"})
