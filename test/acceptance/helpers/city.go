@@ -363,6 +363,26 @@ func (c *City) GC(args ...string) (string, error) {
 	return RunGC(c.Env, c.Dir, args...)
 }
 
+// GCWithin runs a gc command in the city directory like GC, but terminates and
+// reaps it and its descendants once it outlives timeout, so a wedged diagnostic
+// can neither stall the test nor survive its teardown. A timeout is returned
+// as an error wrapping context.DeadlineExceeded, with the output so far.
+func (c *City) GCWithin(timeout time.Duration, args ...string) (string, error) {
+	c.t.Helper()
+	gcPath, err := ResolveGCPath(c.Env)
+	if err != nil {
+		return "", err
+	}
+	cmd, ctx := boundedToolCommand(c.t, timeout, gcPath, args...)
+	cmd.Dir = c.Dir
+	cmd.Env = c.Env.List()
+	out, err := cmd.CombinedOutput()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return string(out), fmt.Errorf("gc %s: %w", strings.Join(args, " "), ctxErr)
+	}
+	return string(out), err
+}
+
 // GCStdout runs a gc command and returns only stdout. Prefer this over GC
 // when parsing output positionally.
 func (c *City) GCStdout(args ...string) (string, error) {

@@ -301,7 +301,7 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 	// pairs, so this waits for the whole drain.
 	for _, root := range []string{cityRoot, rigDir} {
 		if leaked := waitForNoDoltProcesses(t, root, suspendDrainWait); len(leaked) > 0 {
-			sessions, _ := city.GC("session", "list")
+			sessions, _ := city.GCWithin(quiescenceDiagnosticTimeout, "session", "list")
 			// The pair stops only after every session drains, so record why
 			// the controller has not drained them: everything the supervisor
 			// logged since the suspend, the reconciler's reason codes and
@@ -336,8 +336,8 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 // quiescenceDiagnosticMaxBytes caps how much of a log one failure prints.
 const quiescenceDiagnosticMaxBytes = 256 << 10
 
-// quiescenceDiagnosticTimeout bounds each diagnostic gc command, so a wedged
-// controller cannot turn a failure into a CI stall.
+// quiescenceDiagnosticTimeout bounds each diagnostic gc command; GCWithin
+// terminates and reaps a command that outlives it.
 const quiescenceDiagnosticTimeout = 20 * time.Second
 
 // fileSize is path's size in bytes, or 0 when it cannot be read yet.
@@ -369,26 +369,13 @@ func logFileSince(t *testing.T, path string, offset int64) {
 }
 
 // logBoundedGC logs the newest quiescenceDiagnosticMaxBytes of the output of
-// gc args, abandoning the command after quiescenceDiagnosticTimeout.
+// gc args. GCWithin terminates and reaps the command after
+// quiescenceDiagnosticTimeout, so a wedged diagnostic cannot outlive the test.
 func logBoundedGC(t *testing.T, city *helpers.City, label string, args ...string) {
 	t.Helper()
-	type result struct {
-		out string
-		err error
+	out, err := city.GCWithin(quiescenceDiagnosticTimeout, args...)
+	if len(out) > quiescenceDiagnosticMaxBytes {
+		out = "[truncated to the newest bytes]\n" + out[len(out)-quiescenceDiagnosticMaxBytes:]
 	}
-	done := make(chan result, 1)
-	go func() {
-		out, err := city.GC(args...)
-		done <- result{out, err}
-	}()
-	select {
-	case r := <-done:
-		out := r.out
-		if len(out) > quiescenceDiagnosticMaxBytes {
-			out = "[truncated to the newest bytes]\n" + out[len(out)-quiescenceDiagnosticMaxBytes:]
-		}
-		t.Logf("--- %s (err=%v) ---\n%s", label, r.err, out)
-	case <-time.After(quiescenceDiagnosticTimeout):
-		t.Logf("--- %s: timed out after %s ---", label, quiescenceDiagnosticTimeout)
-	}
+	t.Logf("--- %s (err=%v) ---\n%s", label, err, out)
 }
