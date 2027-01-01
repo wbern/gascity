@@ -2549,11 +2549,12 @@ func (cr *CityRuntime) runNudgeMailSweepWatchdog(cfg *config.City, now time.Time
 
 	if remainingBudget > 0 {
 		rigStores := cr.rigBeadStores() // residency:allow — the controller's own rig snapshot for the nudge/mail sweep (fork keep, T5; move to storeref.Plan)
+		asleep := nudgeMailSweepAsleepRigs(cfg, cr.cityPath)
 		for rigName, rigStore := range rigStores {
 			if remainingBudget <= 0 {
 				break
 			}
-			if rigStore == nil {
+			if rigStore == nil || asleep[rigName] {
 				continue
 			}
 			rigNudges := beads.NudgesStore{Store: rigStore}

@@ -6,14 +6,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/fsys"
 	"github.com/gastownhall/gascity/internal/mail/beadmail"
 	"github.com/gastownhall/gascity/internal/nudgequeue"
+	"github.com/gastownhall/gascity/internal/suspensionstate"
 )
 
 // nudgeSeed builds a seed Bead for NewMemStoreFrom representing an open nudge bead.
@@ -1395,5 +1398,118 @@ func TestRunNudgeMailSweepWatchdog_SweepsRigStores(t *testing.T) {
 
 	if !strings.Contains(stderr.String(), "nudge-mail-sweep watchdog closed 2 nudge bead(s), 1 mail bead(s)") {
 		t.Errorf("watchdog log missing or wrong: %s", stderr.String())
+	}
+}
+
+// The unattended city sweep must not open a suspended rig's store: opening it
+// restarts the rig's bd proxy and Dolt server, which breaks suspension's
+// quiescence (TestProxiedSuspensionIsQuiescenceSuspendedRig). A root the city
+// or an awake rig also reads is still swept through the awake owner.
+func TestNudgeMailSweepAwakeRigsSkipsSuspendedRigStores(t *testing.T) {
+	t.Setenv("GC_BEADS", "bd")
+	t.Setenv("GC_SUSPENDED", "")
+	cfg := &config.City{
+		Workspace: config.Workspace{Name: "test-city"},
+		Rigs: []config.Rig{
+			{Name: "alpha", Path: "/rigs/alpha"},
+			{Name: "beta", Path: "/rigs/beta", SuspendedOnStart: true},
+			{Name: "gamma", Path: "/rigs/alpha", SuspendedOnStart: true},
+			{Name: "delta", Path: "/city", SuspendedOnStart: true},
+		},
+	}
+
+	awake, skipped := nudgeMailSweepAwakeRigs(cfg, "/city")
+	var names []string
+	for _, rig := range awake {
+		names = append(names, rig.Name)
+	}
+	if want := []string{"alpha", "gamma", "delta"}; !slices.Equal(names, want) {
+		t.Fatalf("swept rigs = %v, want %v", names, want)
+	}
+	if want := []string{"beta"}; !slices.Equal(skipped, want) {
+		t.Fatalf("skipped rigs = %v, want %v", skipped, want)
+	}
+}
+
+func TestNudgeMailSweepAwakeRigsKeepsEveryRigWhenNoneSuspended(t *testing.T) {
+	t.Setenv("GC_BEADS", "bd")
+	t.Setenv("GC_SUSPENDED", "")
+	cfg := &config.City{
+		Workspace: config.Workspace{Name: "test-city"},
+		Rigs:      []config.Rig{{Name: "alpha", Path: "/rigs/alpha"}, {Name: "beta", Path: "/rigs/beta"}},
+	}
+	awake, skipped := nudgeMailSweepAwakeRigs(cfg, "/city")
+	if len(awake) != 2 || len(skipped) != 0 {
+		t.Fatalf("awake = %v, skipped = %v; want both rigs swept", awake, skipped)
+	}
+	if awake, skipped := nudgeMailSweepAwakeRigs(nil, "/city"); awake != nil || skipped != nil {
+		t.Fatalf("nil cfg: awake = %v, skipped = %v", awake, skipped)
+	}
+}
+
+// suspendRigsAtRuntime persists a gc rig suspend override for each named rig,
+// the way the acceptance test suspends a rig (not SuspendedOnStart).
+func suspendRigsAtRuntime(t *testing.T, cityDir string, names ...string) {
+	t.Helper()
+	st := suspensionstate.State{Rigs: map[string]suspensionstate.Override{}}
+	for _, name := range names {
+		st.Rigs[name] = suspensionstate.Override{Suspended: boolPtrTest(true)}
+	}
+	if err := suspensionstate.Save(fsys.OSFS{}, cityDir, st); err != nil {
+		t.Fatalf("save suspension state: %v", err)
+	}
+}
+
+func TestNudgeMailSweepAwakeRigsSkipsRuntimeSuspendedRelativeRig(t *testing.T) {
+	t.Setenv("GC_BEADS", "bd")
+	t.Setenv("GC_SUSPENDED", "")
+	cityDir := t.TempDir()
+	suspendRigsAtRuntime(t, cityDir, "beta")
+	cfg := &config.City{
+		Workspace: config.Workspace{Name: "test-city"},
+		Rigs:      []config.Rig{{Name: "alpha", Path: "rigs/alpha"}, {Name: "beta", Path: "rigs/beta"}},
+	}
+	awake, skipped := nudgeMailSweepAwakeRigs(cfg, cityDir)
+	if len(awake) != 1 || awake[0].Name != "alpha" {
+		t.Fatalf("awake = %v, want only alpha", awake)
+	}
+	if want := []string{"beta"}; !slices.Equal(skipped, want) {
+		t.Fatalf("skipped rigs = %v, want %v", skipped, want)
+	}
+}
+
+// The controller's in-process sweep walks the rig handles it already holds;
+// using a suspended rig's handle restarts that rig's bd proxy and Dolt server
+// just as opening it would, so the watchdog must skip it too.
+func TestRunNudgeMailSweepWatchdog_SkipsSuspendedRigStores(t *testing.T) {
+	t.Setenv("GC_BEADS", "bd")
+	t.Setenv("GC_SUSPENDED", "")
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cityDir := t.TempDir()
+	suspendRigsAtRuntime(t, cityDir, "beta")
+	stale := now.Add(-nudgeMailSweepDefaultNudgeTTL - time.Second)
+	alphaStore := beads.NewMemStoreFrom(200, []beads.Bead{nudgeSeed("alpha-nudge", "n-a", stale)}, nil)
+	betaStore := beads.NewMemStoreFrom(300, []beads.Bead{nudgeSeed("beta-nudge", "n-b", stale)}, nil)
+	cr := &CityRuntime{
+		cityName: "test-city",
+		cityPath: cityDir,
+		cfg: &config.City{
+			Workspace: config.Workspace{Name: "test-city"},
+			Rigs:      []config.Rig{{Name: "alpha", Path: "rigs/alpha"}, {Name: "beta", Path: "rigs/beta"}},
+		},
+		standaloneCityStore: beads.NewMemStore(),
+		standaloneRigStores: map[string]beads.Store{"alpha": alphaStore, "beta": betaStore},
+		stdout:              io.Discard,
+		stderr:              io.Discard,
+		logPrefix:           "gc test",
+	}
+
+	cr.runNudgeMailSweepWatchdog(cr.cfg, now)
+
+	if got, err := alphaStore.Get("alpha-nudge"); err != nil || got.Status != "closed" {
+		t.Fatalf("awake rig's stale nudge: status=%s err=%v, want closed", got.Status, err)
+	}
+	if got, err := betaStore.Get("beta-nudge"); err != nil || got.Status == "closed" {
+		t.Fatalf("suspended rig's store was swept: status=%s err=%v", got.Status, err)
 	}
 }
