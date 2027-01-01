@@ -17,7 +17,7 @@ const who = { client: "app", principal: CLAUDE, scopes: ["gc:read"] };
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
-type Detail = "open" | "closed" | "404" | "503";
+type Detail = "open" | "closed" | "404" | "404-city" | "404-nocode" | "503";
 function world(level: number | undefined) {
   let t = T0;
   let detail: Detail = "open";
@@ -25,7 +25,9 @@ function world(level: number | undefined) {
     const m = /\/session\/([^/]+)(\/transcript)?$/.exec(new URL(url).pathname);
     if (!m) return Response.json({});
     if (m[2]) return Response.json({ id: m[1], format: "conversation", turns: [{ role: "assistant", text: "Report one is done.", timestamp: iso(T0 + 1_000) }] });
-    if (detail === "404") return new Response(JSON.stringify({ status: 404, detail: "not found" }), { status: 404 });
+    if (detail === "404") return new Response(JSON.stringify({ status: 404, detail: "session not found", code: "session-not-found" }), { status: 404 });
+    if (detail === "404-city") return new Response(JSON.stringify({ status: 404, detail: "the city is not running", code: "city-not-found" }), { status: 404 });   // a supervisor restart
+    if (detail === "404-nocode") return new Response(JSON.stringify({ status: 404, detail: "not found" }), { status: 404 });
     if (detail === "503") return new Response("{}", { status: 503 });
     return Response.json({ id: m[1], alias: "luna", state: detail === "closed" ? "closed" : "active", running: detail !== "closed", turn: { state: "ended" }, activity: "idle", last_active: iso(T0 + 1_000) });
   }) as unknown as typeof fetch });
@@ -61,6 +63,15 @@ describe("the refresher retires a closed session's notices (level 1)", () => {
     await w.refresh();
     expect(w.store.unseen()).toEqual([]);
   });
+  it("a 404 that is not session-not-found proves nothing (city-not-found during a supervisor restart, or no code at all): nothing is retired", async () => {
+    for (const x of ["404-city", "404-nocode"] as const) {
+      const w = world(1);
+      await w.refresh();
+      w.setDetail(x);
+      await w.refresh();
+      expect(w.store.unseen().map((i) => i.id), x).toEqual([w.id]);
+    }
+  });
   it("a failed read (503) proves nothing: the notice stays, unseen", async () => {
     const w = world(1);
     await w.refresh();
@@ -93,5 +104,21 @@ describe("NoticeStore.retireSession", () => {
     expect(store.get(answeredId(h2))?.seen).toBe(false);
     expect(store.retireSession("s1")).toBe(0);
     expect(store.retireSession("nobody")).toBe(0);
+  });
+});
+
+describe("a retired reply is never silent (P2)", () => {
+  it("the store keeps what the refresher retired, in memory, until a caller who could have seen it takes it; another caller's stays", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recap-s1-ret-")); dirs.push(dir);
+    const store = new NoticeStore({ file: path.join(dir, "notice-state.json"), now: () => T0 });
+    const h1 = `h${"1".repeat(8)}-1111-1111-1111-${"1".repeat(12)}`, h2 = `h${"2".repeat(8)}-2222-2222-2222-${"2".repeat(12)}`;
+    const item = (handle: string, session: string) => ({ id: answeredId(handle), kind: "answered" as const, rank: 1, agent: "luna", session, handle, since: T0, ref: "abcdef012345", summary: "x", untrusted: true as const });
+    store.upsert(item(h1, "s1"), T0 + 86_400_000); store.upsert(item(h2, "s1"), T0 + 86_400_000);
+    store.retireSession("s1");
+    expect(store.takeRetired((i) => i.handle === h1).map((i) => i.handle)).toEqual([h1]);   // mine: counted once
+    expect(store.takeRetired((i) => i.handle === h1)).toEqual([]);                           // and cleared
+    expect(store.takeRetired((i) => i.handle === h2).map((i) => i.handle)).toEqual([h2]);   // the other caller's was kept for them
+    const file = fs.readFileSync(path.join(dir, "notice-state.json"), "utf8");
+    expect(file).not.toContain("retired");                                                   // memory only: nothing about it is in the file
   });
 });

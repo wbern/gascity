@@ -5,6 +5,7 @@ import { z } from "zod";
 import { GcError, type GcClient } from "./gc-client.js";
 import { listPages, type Page, type SessionRef } from "./sessions.js";
 import { readPending } from "./pending.js";
+import type { StoredNotice } from "./notice-state.js";
 import { clip, guard, plural, type ToolResult } from "./text.js";
 import { callerScope, visibleTo } from "./notices.js";
 import { ConversationUnavailable } from "./wait-transcript.js";
@@ -91,21 +92,23 @@ async function readPendingDetails(d: Deps, hard: Hard, entries: readonly { sessi
  * Retires the notices of sessions that are closed, and only on positive evidence: the session list was read in full and lists the session as closed, or omits it while a
  * closed-state read, also complete, names it. A failed or partial list retires nothing. Returns how many notices were retired.
  */
-async function retireClosedSessions(d: Deps, hard: Hard, sess: Leg<Page<SessionRef>>): Promise<number> {
+async function retireClosedSessions(d: Deps, hard: Hard, sess: Leg<Page<SessionRef>>, mine: (n: StoredNotice) => boolean): Promise<number> {
   const store = d.noticeStore;
-  if (!store || !sess.ok || sess.value.partial || sess.value.truncated) return 0;
+  if (!store) return 0;
   const wanted = [...new Set(store.unseen().map((n) => n.session))];
-  if (!wanted.length) return 0;
-  const listed = new Map(sess.value.items.map((s) => [s.id, s]));
-  const closed = new Set(wanted.filter((id) => isClosed(listed.get(id))));
-  const omitted = wanted.filter((id) => !listed.has(id));
-  if (omitted.length) {
-    const all = await leg(hard, () => listPages<SessionRef>(d.gc, "/sessions", { state: "closed" }, 5, 200, hard.left, hard.signal));
-    if (all.ok && !all.value.partial && !all.value.truncated) for (const s of all.value.items) if (omitted.includes(s.id)) closed.add(s.id);
+  if (wanted.length) {
+    const listed = sess.ok ? new Map(sess.value.items.map((s) => [s.id, s])) : new Map<string, SessionRef>();
+    const complete = sess.ok && !sess.value.partial && !sess.value.truncated;
+    const closed = new Set(wanted.filter((id) => isClosed(listed.get(id))));                       // named closed by the list: positive evidence even from a partial list
+    const unproven = wanted.filter((id) => !closed.has(id) && !(complete && listed.has(id)));      // absent (only a complete list proves absence) or the list was unusable
+    if (unproven.length) {
+      // A session NAMED closed by the closed-state read is evidence however partial or truncated that read is (cities hold thousands of closed sessions); a failed read names nothing.
+      const all = await leg(hard, () => listPages<SessionRef>(d.gc, "/sessions", { state: "closed" }, 5, 200, hard.left, hard.signal));
+      if (all.ok) for (const s of all.value.items) if (unproven.includes(s.id)) closed.add(s.id);
+    }
+    for (const id of closed) store.retireSession(id);
   }
-  let n = 0;
-  for (const id of closed) n += store.retireSession(id);
-  return n;
+  return store.takeRetired(mine).length;   // this caller's own, retired now or earlier by the refresher; another caller's stay for them
 }
 
 /** Reads every source for one window, in parallel legs under one shared budget, and builds the four sections. Never throws: a leg that fails is named in `blocked` or `unavailable`. */
@@ -142,7 +145,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     });
     const [failed, closed, gapRead, sess, pend, gates, mail, history, moving, pendingDetail] = await Promise.all([failedLeg, closedLeg, gapLeg ?? Promise.resolve(undefined), sessionsLeg, pendingLeg, gatesLeg, mailLeg, historyLeg, movingLeg, detailLeg]);
     // Level 1: a closed session's notices are retired first (positive evidence only), so every reader of the notice store agrees from here on.
-    const noticesExpired = level >= 1 && d.noticeStore?.enabled ? await retireClosedSessions(d, hard, sess) : 0;
+    const noticesExpired = level >= 1 && d.noticeStore?.enabled ? await retireClosedSessions(d, hard, sess, (n) => { try { return !!d.markers && callerScope(d, who).some((c) => d.markers!.resolve(c, n.handle) !== undefined) && visibleTo(d, who, n); } catch { return false; } }) : 0;
 
     const blocked: string[] = [], unavailable: string[] = [];
     const need = (ok: boolean, name: string) => { if (!ok) { blocked.push(name); unavailable.push(name); } };
@@ -154,6 +157,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (!pend.ok) unavailable.push("who is waiting for input");
     if (gapRead && !gapRead.ok) unavailable.push("earlier closed work");
 
+    const pendingUsable = pend.ok && !(pend.value as { partial?: unknown } | undefined)?.partial;   // level 1: who is waiting is the main source of needs you; unreadable or partial must not read as nobody
     // Reply state must never fail a catch-up: when it cannot be read, the attention notices are left out and said to be unavailable.
     let notices: ReturnType<NonNullable<Deps["noticeStore"]>["unseen"]> = [], noticesUnread = false;
     if (d.noticeStore?.enabled && d.markers) {
@@ -167,7 +171,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const needs = buildNeedsYou(d, who, {
       sessions, pending: pend.ok ? itemsOf(pend.value) : [], notices, gates: gates.ok ? gates.value.items : [], mail: mail.ok ? itemsOf(mail.value) : [],
       mailTotal: mail.ok && typeof (mail.value as { total?: unknown }).total === "number" ? (mail.value as { total: number }).total : undefined, from, through,
-      ...(level >= 1 ? { level1: { detail: pendingDetail ?? new Map<string, PendingDetail>(), pendingOk: pend.ok && !(pend.value as { partial?: unknown } | undefined)?.partial } } : {}),
+      ...(level >= 1 ? { level1: { detail: pendingDetail ?? new Map<string, PendingDetail>(), pendingOk: pendingUsable, mailOk: mail.ok } } : {}),
     });
     const broken = buildBroken(d, who, history?.failing ?? [], history?.recovered ?? [], seqs, sessions);
     const landed = buildLanded(d, who, closed.ok ? closed.value.events : [], gapRead?.ok ? gapRead.value.events : []);
@@ -179,7 +183,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (gapOlder && o.gap) next.read_through = o.gap.from;   // nothing of it is inside the week: it is cleared when this answer commits
     return {
       sections: [needs, broken, landed, movingSection], blocked, unavailable,
-      missing: { broken: !failed.ok, landed: !closed.ok, moving: !sess.ok, needs: !gates.ok || !mail.ok, notices: noticesUnread },
+      missing: { broken: !failed.ok, landed: !closed.ok, moving: !sess.ok, needs: level >= 1 ? !gates.ok || !pendingUsable : !gates.ok || !mail.ok, notices: noticesUnread, ...(level >= 1 ? { needsText: !gates.ok && !pendingUsable ? "couldn't read who is waiting and decisions" : !pendingUsable ? "couldn't read who is waiting" : "couldn't read decisions" } : {}) },
       closed: { truncated: closed.ok && !closed.value.reachedFrom, unreadTo: closed.ok ? closed.value.unreadTo : undefined },
       gap: { read: !!gapRead?.ok, failed: !!gapRead && !gapRead.ok, partialTo: gapRead?.ok && !gapRead.value.reachedFrom ? gapRead.value.unreadTo : undefined, olderThanWeek: gapOlder || gapClamped },
       ...(Object.keys(next).length ? { gapNext: next } : {}),
@@ -197,6 +201,7 @@ function notesOf(g: Gathered, o: { now: number; cappedAtWeek: boolean }): string
   if (g.closed.truncated && g.closed.unreadTo) notes.push(`Closed work before ${relative(o.now - g.closed.unreadTo.at)} ago wasn't read yet.`);
   if (g.gap.partialTo) notes.push(`Earlier closed work before ${relative(o.now - g.gap.partialTo.at)} ago wasn't read yet.`);
   if (g.gap.failed) notes.push("I couldn't read earlier closed work; it stays for next time.");
+  if (g.noticesExpired) notes.push(`${plural(g.noticesExpired, "answer")} from ${g.noticesExpired === 1 ? "a session that has" : "sessions that have"} closed ${g.noticesExpired === 1 ? "was" : "were"} dropped.`);   // level 1: a retired reply is never silent
   if (o.cappedAtWeek || g.gap.olderThanWeek) notes.push("Anything older than a week isn't covered.");
   const unchecked = (g.sections.find((s) => s.id === "moving")?.extra.unchecked as unknown[] | undefined)?.length ?? 0;
   if (unchecked) notes.push(`${plural(unchecked, "agent")} not checked.`);

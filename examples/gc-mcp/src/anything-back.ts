@@ -117,13 +117,14 @@ const BAD_CURSOR: ToolResult = { text: "That cursor is not valid, so nothing was
  *  refresher. `words` is the reply's word count (set with a preview, kept out of the entry so anything-back's answer is unchanged). `shared`, when given, is
  *  consulted and filled with successful transcript reads only; anything-back never passes it. */
 export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHandle, c: Cursor, cache: Cache, budget?: (cap: number) => number, shared?: SharedTurnCache, until?: number): Promise<{ entry: Entry; fetched: boolean; words?: number; closed?: true }> {
-  let detail: any = null, unreadable: string | undefined;
+  let detail: any = null, unreadable: string | undefined, errCode: string | undefined;
   try { detail = await d.gc.get(`/session/${encodeURIComponent(h.session)}`, {}, budget?.(3000)); }
-  catch (e) { if (!(e instanceof GcError)) throw e; unreadable = e.kind; }
+  catch (e) { if (!(e instanceof GcError)) throw e; unreadable = e.kind; errCode = e.code; }
   const ref: SessionRef = detail && typeof detail === "object" ? { ...detail, id: h.session } : { id: h.session };
   const base = { name: clip(clean(labelOf(ref)), 60), session: h.session, handle: h.handle };
-  // Positive evidence that the session is gone: its own read says state closed, or answers 404. Any other failure proves nothing.
-  const closed = (detail && typeof detail === "object" && String((detail as { state?: unknown }).state ?? "").toLowerCase() === "closed") || unreadable === "not_found";
+  // Positive evidence that the session is gone: its own read says state closed, or answers 404 with code session-not-found. Any other failure proves nothing.
+  // Only the API's own "session-not-found" counts: a 404 also answers code "city-not-found" while the city is not running (a supervisor restart), which proves nothing about the session.
+  const closed = (detail && typeof detail === "object" && String((detail as { state?: unknown }).state ?? "").toLowerCase() === "closed") || (unreadable === "not_found" && errCode === "session-not-found");
   const done = (entry: Entry, fetched = false, words?: number) => ({ entry, fetched, ...(words === undefined ? {} : { words }), ...(closed ? { closed: true as const } : {}) });
   const v = readVerdict(d, who, ref);
   if (!v.ok) return done({ ...base, status: "not_readable", reason: v.reason });

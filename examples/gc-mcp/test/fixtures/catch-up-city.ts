@@ -33,6 +33,7 @@ export interface CityOpts {
   sessionPending?: Record<string, unknown>;           // GET /session/{id}/pending by id: the pending interaction, when one is open
   failDetail?: string[];                              // ids whose GET /session/{id} answers 503
   failSessionPending?: string[];                      // ids whose GET /session/{id}/pending answers 503
+  closedPartial?: boolean;                            // the closed-state read answers partial: true (a truncated or failed backend), naming what it did read
   closedSessions?: Record<string, unknown>[];         // GET /sessions?state=closed (the default list does not include them)
 }
 export interface Turn { role: string; text: string; timestamp?: string }
@@ -124,7 +125,7 @@ export function catchUpCity(o: CityOpts = {}): City {
       return ok({ items: list.slice(start, start + limit), total: Math.min(limit, list.length), next_cursor: next });
     }
     if (p === "/orders/history") { const h = history[q.scoped_name ?? ""]; return ok({ entries: (h ?? []).slice(0, Number(q.limit)) }); }
-    if (p === "/sessions" && q.state === "closed") return ok({ items: o.closedSessions ?? [], total: (o.closedSessions ?? []).length });
+    if (p === "/sessions" && q.state === "closed") return ok({ items: o.closedSessions ?? [], total: (o.closedSessions ?? []).length, ...(o.closedPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });
     if (p === "/sessions") return ok({ items: sessions, total: sessions.length });
     if (p === "/pending") return ok({ items: o.pending ?? [], total: (o.pending ?? []).length });
     if (p === "/beads") return ok({ items: q.type === "gate" ? gates : [], total: q.type === "gate" ? gates.length : 0 });

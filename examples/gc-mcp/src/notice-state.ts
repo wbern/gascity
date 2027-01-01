@@ -142,6 +142,16 @@ export class NoticeStore {
     if (this.off || !this.items.has(id)) return false;
     return this.commit(() => { this.items.delete(id); });
   }
+  /** Retired items no answer has reported yet (memory only; a restart loses them). */
+  private retired = new Map<string, StoredNotice>();
+  /** The retired items `mine` accepts, handed out once and forgotten: what the next catch_up counts in notices_expired. Other callers' items stay for them. */
+  takeRetired(mine: (i: StoredNotice) => boolean): StoredNotice[] {
+    this.expire();
+    const out = [...this.retired.values()].filter((i) => i.expiresAt > this.now() && mine(i));
+    for (const i of out) this.retired.delete(i.id);
+    for (const [k, i] of this.retired) if (i.expiresAt <= this.now()) this.retired.delete(k);
+    return out;
+  }
   /**
    * The session is closed: every unseen item of it is marked seen (so briefing, whos_next and catch_up, which all read unseen(), stop offering it) and the cursors of its
    * handles are closed. Only ever called on positive evidence that the session is closed. Returns how many unseen items it retired.
@@ -154,6 +164,8 @@ export class NoticeStore {
     const unseen = items.filter((i) => !i.seen);
     const open = items.filter((i) => { const c = this.cursors.get(i.handle); return c !== undefined && !c.closed; });
     if (!unseen.length && !open.length) return 0;
+    for (const i of unseen) this.retired.set(i.id, i);   // memory only: the next level 1 catch_up reports them, so a retired reply is never silent
+    while (this.retired.size > 200) this.retired.delete(this.retired.keys().next().value!);
     this.commit(() => {
       for (const i of unseen) this.items.set(i.id, { ...i, announced: true, seen: true });
       for (const i of open) { const c = this.cursors.get(i.handle); if (c) this.cursors.set(i.handle, { ...c, closed: true }); }
