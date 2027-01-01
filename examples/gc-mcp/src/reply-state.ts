@@ -118,9 +118,11 @@ export class SendMarkers {
     if (next.size !== this.handles.size) this.save(next, false);
     else if (this.health.degraded && this.now() - this.lastTry >= this.saveRetryMs) this.flush();   // a read heals a degraded store at most once per interval
   }
-  create(client: string, session: string, since: number, replyWords?: number): string {
+  /** A handle id to register later with create(..., handle). Changes nothing: no tracking is added or evicted until create. */
+  reserveHandle(): string { return `h${crypto.randomUUID()}`; }
+  create(client: string, session: string, since: number, replyWords?: number, reserved?: string): string {
     this.prune();
-    const handle = `h${crypto.randomUUID()}`, expiresAt = this.now() + this.ttlMs;
+    const handle = reserved ?? `h${crypto.randomUUID()}`, expiresAt = this.now() + this.ttlMs;
     const entry = record.parse({ handle, client, session, since, expiresAt, ...(replyWords === undefined ? {} : { replyWords }) });
     const next = new Map(this.handles); next.set(handle, entry);
     while (next.size > this.maxHandles) next.delete(next.keys().next().value!);

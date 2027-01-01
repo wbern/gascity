@@ -51,16 +51,29 @@ export function loadPrivateJson(file: string): unknown | undefined {
   throw new ReplyStateError("Invalid reply state; refusing to discard continuity metadata");
  }finally{if(fd!==undefined)fs.closeSync(fd);}
 }
+/** Files whose last save only reached "visible, not proven durable": one stderr line per episode, cleared by the next clean save. */
+const syncWarned = new Set<string>();
+/**
+ * Atomic write: temp file, fsync, rename, directory fsync. A failure BEFORE the rename leaves the old file and throws. A failure of the directory fsync AFTER
+ * the rename does not throw: the new file is already what every later read and restart loads, so reporting it as unsaved would leave the caller's memory and the disk
+ * disagreeing (for OAuth refresh rotation, a restart would then honour the new token while the client was told to retry with the old one). It is logged once instead.
+ */
 export function savePrivateJson(file:string,value:unknown):void{
  const temp=`${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
- let fd:number|undefined;
+ let fd:number|undefined,renamed=false;
  try{
   fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
   fd=fs.openSync(temp,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY,0o600);
   fs.writeFileSync(fd,JSON.stringify(value));fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;
-  fs.renameSync(temp,file);
+  fs.renameSync(temp,file);renamed=true;
   const directory=fs.openSync(path.dirname(file),fs.constants.O_RDONLY);
   try{fs.fsyncSync(directory);}finally{fs.closeSync(directory);}
- }catch(e){const code=(e as NodeJS.ErrnoException)?.code;throw new ReplyStateError("Reply state could not be saved",{code:typeof code==='string'?code:'EUNKNOWN',reason:saveReason(code),unsaved:true});}
+  syncWarned.delete(file);
+ }catch(e){
+  const code=(e as NodeJS.ErrnoException)?.code;
+  if(renamed){
+   if(!syncWarned.has(file)){syncWarned.add(file);console.error(`gc-mcp: ${path.basename(file)} was saved but its directory could not be synced: ${saveReason(typeof code==='string'?code:undefined)} (${typeof code==='string'?code:'EUNKNOWN'}); it may not survive a power loss`);}
+  }else throw new ReplyStateError("Reply state could not be saved",{code:typeof code==='string'?code:'EUNKNOWN',reason:saveReason(code),unsaved:true});
+ }
  finally{if(fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(temp);}catch{/* rename consumed it, or creation failed */}}
 }

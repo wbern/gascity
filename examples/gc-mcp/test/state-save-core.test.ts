@@ -193,3 +193,29 @@ it("creating a task while its state cannot be saved keeps it in memory, does not
   expect(logs.filter((l) => /task state is saved again/.test(l))).toHaveLength(1);
   expect(JSON.parse(fs.readFileSync(file, "utf8")).tasks[0].status).toBe("cancelled");
 });
+
+// B1: a directory fsync that fails AFTER the rename must not leave memory and disk disagreeing.
+it("a failed directory fsync after the rename commits the refresh rotation: new tokens are returned and a restart keeps the person signed in", async () => {
+  const f = fixture(), stateFile = path.join(f.dir, "oauth-state.json");
+  const mk = () => new OwnerApprovalProvider({ resource: new URL("https://x.example/mcp"), ownerHash: hashPassphrase("pw"), staticClientId: "cid", stateFile });
+  const p = mk();
+  const client = { client_id: "cid", redirect_uris: [] } as never;
+  const first = (p as unknown as { issue: (c: string, s: string[], f: string) => { refresh_token: string } }).issue("cid", ["gc:read"], "fam1");
+  const real = fs.fsyncSync;
+  const spy = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EIO"), { code: "EIO" }); return real(fd); });
+  const second = await p.exchangeRefreshToken(client, first.refresh_token);   // the rename happened, so the rotation is committed, not a retryable error
+  spy.mockRestore();
+  expect(second.refresh_token).toBeTruthy();
+  expect(logs.filter((l) => /oauth-state.json was saved but its directory could not be synced: a disk error \(EIO\)/.test(l))).toHaveLength(1);
+  const restarted = mk();                                                       // a restart loads what is on disk
+  const third = await restarted.exchangeRefreshToken(client, second.refresh_token);
+  expect(third.refresh_token).toBeTruthy();                                     // the client's NEW token works: not signed out
+});
+
+it("a failure before the rename still throws and leaves the old file", () => {
+  const f = fixture(), file = path.join(f.dir, "x.json");
+  savePrivateJson(file, { v: 1 });
+  failRenames(file, "ENOSPC");
+  expect(() => savePrivateJson(file, { v: 2 })).toThrow(ReplyStateError);
+  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ v: 1 });
+});

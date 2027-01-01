@@ -34,8 +34,8 @@ function fixture(opts: { mailStatus?: number; mailBody?: unknown; submitRefusal?
     }
     return new Response(JSON.stringify({ total: 1, items: [{ id: "s1", alias: "agent", running: true }] }));
   }) as typeof fetch });
-  const make = (over: Partial<WriteConfig> = {}, sink: (e: any) => void = (e) => audit.push(e)) =>
-    new WriteGate(gc, { enabled: true, journalFile, replayWindowMs: 60000, ...over }, sink, () => now, new SendMarkers({ file: markerFile, now: () => now }));
+  const make = (over: Partial<WriteConfig> = {}, sink: (e: any) => void = (e) => audit.push(e), markerOpts: { maxHandles?: number } = {}) =>
+    new WriteGate(gc, { enabled: true, journalFile, replayWindowMs: 60000, ...over }, sink, () => now, new SendMarkers({ file: markerFile, now: () => now, ...markerOpts }));
   return { make, journalFile, markerFile, dir, audit, posts: () => posts, advance: (ms: number) => { now += ms; }, setMail: (status: number, body: unknown) => { mail = { status, body }; } };
 }
 
@@ -209,4 +209,20 @@ it("N4: a supervisor refusal after the POST still says journal_unsaved when the 
   });
   const r = await gate.submit(A, "agent", "check the tests");
   expect(r.structured).toMatchObject({ sent: false, reason: "waiting_for_answer", journal_unsaved: true });
+});
+
+it("B2: at handle capacity a send refused at the journal evicts nothing; the oldest handle survives", async () => {
+  const f = fixture(), gate = f.make({}, undefined, { maxHandles: 2 });
+  const a = (await gate.submit(A, "agent", "one")).structured.handle as string;
+  f.advance(1000);
+  const b = (await gate.submit(A, "agent", "two")).structured.handle as string;
+  const fail = failRenames(f.journalFile);
+  expect((await gate.submit(A, "agent", "three")).structured.reason).toBe("state_unsaved");
+  expect(gate.markers.resolve("oauth-a", a)).toBeDefined();   // the oldest handle was not evicted by the refused send
+  expect(gate.markers.resolve("oauth-a", b)).toBeDefined();
+  expect(gate.markers.openFor(["oauth-a"], 10)).toHaveLength(2);
+  fail.heal();
+  const c = (await gate.submit(A, "agent", "three")).structured.handle as string;   // once the journal accepts it, eviction happens as before
+  expect(gate.markers.resolve("oauth-a", c)).toBeDefined();
+  expect(gate.markers.resolve("oauth-a", a)).toBeUndefined();
 });

@@ -851,21 +851,18 @@ export class WriteGate {
       // 8. send: a fresh idempotency key per call, and a marker so wait_for_reply knows "since when"
       const key = crypto.randomUUID();
       const sentAt = this.nowMs();
-      const earlierMarker = this.markers.get(ctx.principal??ctx.client, String(hit.id));   // this send's marker replaces it; a refusal below puts it back
-      const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt, replyWords);
-      this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
+      // The handle id is only reserved here: reply tracking (and the eviction at capacity) changes only once the journal has accepted the intent.
+      const handle = this.markers.reserveHandle();
       // A repeat is its own request: a separate journal entry (the earlier one stays, and still blocks resending an unknown outcome).
       const journalDigest = repeat ? crypto.createHash("sha256").update(`${requestDigest}\u0000${rkey}`).digest("hex") : requestDigest;
       try { this.journal?.begin({ digest: rkey, requestDigest: journalDigest, ...(repeat ? { base: requestDigest } : {}), client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs }); }
       catch (e) {
-        // Nothing was sent: the handle made for it must not stay open (notices and whos_next would treat the agent's next output as its answer).
-        try {
-          this.markers.remove(ctx.principal??ctx.client, handle);
-          if (earlierMarker !== undefined) this.markers.set(ctx.principal??ctx.client, String(hit.id), earlierMarker);   // the earlier real send keeps its "since when"
-        } catch { /* best effort */ }
+        // Nothing was sent, and nothing in reply tracking changed: no handle was registered, no existing one evicted, the earlier last-send marker is untouched.
         if (e instanceof ReplyStateError && e.unsaved) return refuse("state_unsaved", `Nothing was sent: I couldn't save the send record because ${e.reason ?? "the file could not be written"}. Ask again once that's fixed.`, hit.id, { state_error: { code: e.code, reason: e.reason } });
         throw e;
       }
+      try { this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt, replyWords, handle); }
+      catch (e) { this.journal?.drop(this.grant(ctx), rkey); throw e; }   // not sent: forget the intent too
       this.hit(ctx);
       this.unresolvedSends.set(baseRkey, sentAt);   // until accepted or proven refused; an unknown outcome keeps it for the window
       try {
