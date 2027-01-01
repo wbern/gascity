@@ -5,7 +5,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -247,17 +250,18 @@ func TestReapClosedBeadWorktrees_ProductionLifecycle(t *testing.T) {
 				}
 			case "transient_poisoned_index":
 				source := filepath.Join(wt, "feature.txt")
+				committed := productionLifecycleGitOutput(t, wt, "rev-parse", "HEAD:feature.txt")
+				if err := os.WriteFile(source, []byte("First change\nsecond change\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				// An aged mtime keeps the entry out of Git's racy-clean window,
+				// so status trusts the recorded stat instead of re-hashing.
 				aged := time.Now().Add(-time.Hour).Truncate(time.Second)
 				if err := os.Chtimes(source, aged, aged); err != nil {
 					t.Fatal(err)
 				}
-				mustGit(t, wt, "update-index", "--refresh")
-				if err := os.WriteFile(source, []byte("First change\nsecond change\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chtimes(source, aged, aged); err != nil {
-					t.Fatal(err)
-				}
+				mustGit(t, wt, "update-index", "--", "feature.txt")
+				poisonIndexEntryBlob(t, wt, "feature.txt", committed)
 				if raw := productionLifecycleGitOutput(t, wt, "-c", "core.trustctime=false", "status", "--porcelain=v1"); raw != "" {
 					t.Fatalf("poison fixture visible: %q", raw)
 				}
@@ -499,4 +503,56 @@ func TestReapClosedBeadWorktrees_ProductionLifecycle(t *testing.T) {
 func productionLifecycleGitOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	return strings.TrimSpace(gitStdout(t, dir, args...))
+}
+
+// poisonIndexEntryBlob rewrites the blob ID recorded for path in wt's index
+// to staleBlob while keeping the entry's stat data, so the index claims the
+// file's current stat for content it no longer holds. Stat data matches under
+// default settings, so status reports the tree clean on every run. A stat race
+// is not deterministic: the ctime check flips it when a second boundary falls
+// between the index refresh and the content write.
+func poisonIndexEntryBlob(t *testing.T, wt, path, staleBlob string) {
+	t.Helper()
+	indexPath := productionLifecycleGitOutput(t, wt, "rev-parse", "--git-path", "index")
+	if !filepath.IsAbs(indexPath) {
+		indexPath = filepath.Join(wt, indexPath)
+	}
+	current, err := hex.DecodeString(productionLifecycleGitOutput(t, wt, "rev-parse", ":"+path))
+	if err != nil || len(current) != sha1.Size {
+		t.Fatalf("index blob for %s is not a SHA-1 object ID: %x %v", path, current, err)
+	}
+	stale, err := hex.DecodeString(staleBlob)
+	if err != nil || len(stale) != sha1.Size {
+		t.Fatalf("stale blob %q is not a SHA-1 object ID: %v", staleBlob, err)
+	}
+	data, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) < 12+sha1.Size || string(data[:4]) != "DIRC" {
+		t.Fatalf("unrecognized index %s", indexPath)
+	}
+	if version := binary.BigEndian.Uint32(data[4:8]); version != 2 && version != 3 {
+		t.Fatalf("index version %d, want 2 or 3", version)
+	}
+	// A version 2 or 3 entry stores the blob ID, then 16-bit flags whose low
+	// bits hold the name length (stage 0), then the NUL-terminated path.
+	record := append([]byte{}, current...)
+	record = binary.BigEndian.AppendUint16(record, uint16(len(path)))
+	record = append(record, path...)
+	record = append(record, 0)
+	if n := bytes.Count(data, record); n != 1 {
+		t.Fatalf("index entry for %s matched %d times, want 1", path, n)
+	}
+	at := bytes.Index(data, record)
+	if at < 0 {
+		t.Fatalf("index entry for %s not found", path)
+	}
+	copy(data[at:], stale)
+	body := data[:len(data)-sha1.Size]
+	checksum := sha1.Sum(body)
+	copy(data[len(body):], checksum[:])
+	if err := os.WriteFile(indexPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
