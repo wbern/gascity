@@ -31,8 +31,15 @@ func initReapRig(t *testing.T) (cityPath, rigRoot string) {
 	rigRoot = filepath.Join(base, "rig")
 	remote := filepath.Join(base, "remote.git")
 
-	mustGit(t, "", "init", "--bare", remote)
-	mustGit(t, "", "-c", "init.defaultBranch=main", "init", rigRoot)
+	mustGit(t, "", "init", "--bare", "--object-format=sha1", remote)
+	// Pin the object and index formats so the fixture never inherits a
+	// developer's init.defaultObjectFormat, index.version, feature.manyFiles or
+	// core.splitIndex; the poisoned-index fixture edits the SHA-1, version 2
+	// index layout directly.
+	mustGit(t, "", "-c", "init.defaultBranch=main", "init", "--object-format=sha1", rigRoot)
+	mustGit(t, rigRoot, "config", "index.version", "2")
+	mustGit(t, rigRoot, "config", "feature.manyFiles", "false")
+	mustGit(t, rigRoot, "config", "core.splitIndex", "false")
 	if err := os.WriteFile(filepath.Join(rigRoot, "README.md"), []byte("seed\n"), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
