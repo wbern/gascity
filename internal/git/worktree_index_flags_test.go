@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gastownhall/gascity/internal/testutil"
 )
 
 // Git status and non-force worktree removal both trust these index bits. A
@@ -131,11 +133,13 @@ func TestWorkingTreeStatusProtectsWeakStatCacheWithRestoredMtime(t *testing.T) {
 
 // A transient command override can poison index stat metadata, leaving neither
 // persisted weak settings nor hidden flags to explain Git's false clean result.
+// The fixture builds that poisoned state directly so it does not depend on
+// ctime timing.
 func TestWorkingTreeStatusProtectsTransientlyPoisonedStatCache(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_OPTIONAL_LOCKS", "1") // the poisoning command must refresh its index
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1") // inspection must suppress index refresh writes itself
 	repo := initTestRepo(t)
 	path := filepath.Join(repo, "source.txt")
 	if err := os.WriteFile(path, []byte("AAAA\n"), 0o600); err != nil {
@@ -143,18 +147,8 @@ func TestWorkingTreeStatusProtectsTransientlyPoisonedStatCache(t *testing.T) {
 	}
 	runGit(t, repo, "add", "source.txt")
 	runGit(t, repo, "-c", "commit.gpgsign=false", "commit", "-m", "transient stat-cache fixture")
-	aged := time.Now().Add(-time.Hour).Truncate(time.Second)
-	if err := os.Chtimes(path, aged, aged); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, repo, "update-index", "--refresh")
 	expected := []byte("BBBB\n")
-	if err := os.WriteFile(path, expected, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(path, aged, aged); err != nil {
-		t.Fatal(err)
-	}
+	testutil.PoisonIndexEntry(t, repo, "source.txt", expected)
 	if raw := runGit(t, repo, "-c", "core.trustctime=false", "status", "--porcelain=v1", "-z", "--ignored"); raw != "" {
 		t.Fatalf("transient setting failed to poison stat cache: %q", raw)
 	}
