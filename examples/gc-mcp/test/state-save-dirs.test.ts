@@ -6,7 +6,7 @@ import path from "node:path";
 import { GcClient } from "../src/gc-client.js";
 import { AuditLog } from "../src/audit.js";
 import { SendMarkers, WriteGate, WRITE_SCOPE } from "../src/writes.js";
-import { ensurePrivateDir, savePrivateJson } from "../src/private-json.js";
+import { ensurePrivateDir, isAtOrAbove, savePrivateJson } from "../src/private-json.js";
 import { OwnerApprovalProvider, hashPassphrase } from "../src/oauth.js";
 
 const dirs: string[] = [];
@@ -131,4 +131,27 @@ it("F2: replaying one used refresh token three times while the disk fails writes
   expect(events.filter((e) => /not yet saved/.test(e))).toEqual(["refresh token REUSE detected, family revoked in memory, not yet saved", "ALL tokens revoked in memory, not yet saved"]);
   expect(events.filter((e) => e === "refresh token REUSE detected, family revoked")).toHaveLength(1);
   expect(events.filter((e) => e === "ALL tokens revoked")).toHaveLength(1);
+});
+
+it("F1: the 'is at or above' test handles the root and does not confuse siblings with a shared prefix", () => {
+  expect(isAtOrAbove("/", "/data")).toBe(true);            // a directory created directly under / : its parent is "/"
+  expect(isAtOrAbove("/", "/")).toBe(true);
+  expect(isAtOrAbove("/a/b", "/a/b")).toBe(true);
+  expect(isAtOrAbove("/a/b", "/a/b/c/d")).toBe(true);
+  expect(isAtOrAbove("/a/b", "/a/bc")).toBe(false);
+  expect(isAtOrAbove("/a/b", "/a")).toBe(false);
+  expect(isAtOrAbove("/a/b", "/x")).toBe(false);
+});
+
+it("F1: a directory created directly under the root has the root itself synced (mocked; nothing is written under /)", () => {
+  const synced: string[] = [];
+  vi.spyOn(fs, "mkdirSync").mockImplementation((() => "/gcmcp-rootdir") as never);
+  vi.spyOn(fs, "openSync").mockImplementation(((p: fs.PathLike) => { synced.push(String(p)); return 99; }) as never);
+  vi.spyOn(fs, "fsyncSync").mockImplementation(() => {});
+  vi.spyOn(fs, "closeSync").mockImplementation(() => {});
+  vi.spyOn(fs, "writeFileSync").mockImplementation(() => {});
+  vi.spyOn(fs, "renameSync").mockImplementation(() => {});
+  vi.spyOn(fs, "unlinkSync").mockImplementation(() => {});
+  savePrivateJson("/gcmcp-rootdir/s.json", { v: 1 }, { durable: true });
+  expect(synced).toContain("/");                              // the parent of /gcmcp-rootdir
 });

@@ -69,10 +69,15 @@ export function ensurePrivateDir(dir: string): void {
     if (cur === top || path.dirname(cur) === cur) break;
   }
 }
+/** True when `dir` is `p` or inside it. path.relative, not a prefix test: "/" + separator doubles, and "/a/b" must not match "/a/bc". */
+export function isAtOrAbove(p: string, dir: string): boolean {
+  const rel = path.relative(path.resolve(p), path.resolve(dir));
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+}
 /** fsyncs the pending parents at or above `dir`, top first, removing each only after its sync succeeded. Throws on the first failure (the rest stay pending). */
 function syncPendingParents(dir: string): void {
   const here = path.resolve(dir);
-  const due = [...pendingParents].filter((p) => here === p || here.startsWith(p + path.sep)).sort((a, b) => a.length - b.length);
+  const due = [...pendingParents].filter((p) => isAtOrAbove(p, here)).sort((a, b) => a.length - b.length);
   for (const p of due) {
     const fd = fs.openSync(p, fs.constants.O_RDONLY);
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }

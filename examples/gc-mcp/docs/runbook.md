@@ -44,7 +44,7 @@ Anyone who gets past auth can read agent transcripts, mail subjects and bead tex
 - Host header check (421), request size caps, connection/time-out limits, audit log of
   every tool call and every failed auth request (size-rotated, redacted, client id hashed).
 - **Owner kill switch, no restart needed:** `touch <state>/DISABLED` stops serving (503);
-  `touch <state>/REVOKE_ALL` drops every token (consumed on next request).
+  `touch <state>/REVOKE_ALL` drops every token on the next request: access stops at once in memory, and the file is removed only once the revocation is durably saved (see the kill-switch note under "Directory sync after a rename" below).
 
 ### What is NOT solved (residual risk, be honest)
 - A public endpoint can be probed. Passphrase guessing is slow (scrypt + lockouts) but possible.
@@ -280,7 +280,7 @@ fixture too: that is expected and needs the same review.
 
 ## 9. Rollback
 `touch <state>/DISABLED` (instant), then disable the nginx vhost (or delete the HostUp DNS record) and
-stop the service. To invalidate every login: `touch <state>/REVOKE_ALL`. Rotate the passphrase: new
+stop the service. To invalidate every login: `touch <state>/REVOKE_ALL` (a file that is still there afterwards means the revocation is not saved yet). Rotate the passphrase: new
 hash + restart.
 
 ## 10. Linux and macOS service files
@@ -409,7 +409,8 @@ Every state file (`reply-state.json`, `send-journal.json`, `notice-state.json`, 
 - **What a result shows:** `handle_persistence: "process_memory"` plus `reply_tracking: { saved: false, reason }` when only reply state cannot be saved: the send went out once and its replies are followed in memory, so a restart would lose track of it. `journal_unsaved: true` when the send journal failed after the POST: the true outcome is reported, and a restart answers the same send "outcome unknown, not resent". `reason: "state_unsaved"` means the journal failed BEFORE the POST: nothing was sent and the reason is in the text.
 - **A full disk or an unwritable state directory fails every file at once**, so sends are refused with "Nothing was sent: I couldn't save the send record because the disk is full" until it is fixed, then work again with no restart. That is deliberate: the send journal is the cross-restart resend guard. Reads (`catch_up`, `session_state`, `whos_next`, `wait_for_reply`, `latest_reply`) never fail because of a save problem.
 - **A restart while memory-only** loses handles made meanwhile and can bring back ones removed meanwhile (bounded by their expiry); notices and catch-up news may repeat, never skip; none of it causes a send. The disk always holds a valid last good snapshot.
-- **Directory sync after a rename, and newly created directories:** if the file was renamed into place but the directory fsync then fails, a tolerant save (reply state, notices, catch-up, tasks, OAuth) counts as done (the new file is what a restart loads) and logs one line `gc-mcp: <file> was saved but its directory could not be synced: <reason> (<code>)`; the send journal's strict pre-POST save counts it as FAILED and refuses the send. Every state or audit directory is created through one helper that remembers the parent of each level it creates; the strict save fsyncs all of those parents (a directory removed while running and recreated is covered, whoever recreated it) and keeps any whose sync failed pending, so the next strict save cannot succeed falsely. Tolerant saves try the same syncs but never fail because of them.
+- **Directory sync after a rename, and newly created directories:** if the file was renamed into place but the directory fsync then fails, a tolerant save (reply state, notices, catch-up, tasks, and OAuth token issue and rotation) counts as done (the new file is what a restart loads) and logs one line `gc-mcp: <file> was saved but its directory could not be synced: <reason> (<code>)`; the send journal's strict pre-POST save counts it as FAILED and refuses the send, and so does every OAuth revocation. Every state or audit directory is created through one helper that remembers the parent of each level it creates; the strict save fsyncs all of those parents (a directory removed while running and recreated is covered, whoever recreated it) and keeps any whose sync failed pending, so the next strict save cannot succeed falsely. Tolerant saves try the same syncs but never fail because of them.
+- **Kill switch and `/revoke` while the disk is failing:** access stops at once in memory. `REVOKE_ALL` is applied once per episode (keyed on the file's mtime and inode, so touching it again starts a new one) and stays on disk until the revocation is durably saved; later requests retry the save at most every 30 s. A `REVOKE_ALL` that is still there therefore means "not saved yet", and a restart applies it again. The audit says `ALL tokens revoked in memory, not yet saved` and then `ALL tokens revoked` once saved. `/revoke` (and reuse detection) answer `temporarily_unavailable` until the revocation is saved, also on a retry.
 - **OAuth:** a refresh that cannot be saved fails with a retryable `temporarily_unavailable` and the old refresh token stays valid, so the person is not signed out.
 
 ### Spoken-TOTP step-up (optional, OFF by default)
