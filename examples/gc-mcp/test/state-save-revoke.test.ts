@@ -123,3 +123,23 @@ it("H2: a family revoked by reuse detection while the save fails is retried by a
   const again = await start(s.dir);                                               // a restart on the same files
   expect((await again.refresh(CLAUDE, second.refresh_token)).access_token).toBeUndefined();
 });
+
+it("J2: if the revocation saves but its audit line is dropped, touching REVOKE_ALL again writes the line once the audit log works", async () => {
+  const s = await start(); clock.t += 1;
+  await s.login(CLAUDE, CB, "gc:read");
+  const real = fs.appendFileSync;
+  let auditDown = true;
+  vi.spyOn(fs, "appendFileSync").mockImplementation(((f: fs.PathOrFileDescriptor, d: string | Uint8Array, o?: fs.WriteFileOptions) => {
+    if (auditDown && String(f).endsWith("audit.jsonl")) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+    return real(f, d, o);
+  }) as typeof fs.appendFileSync);
+  const rv = touchRevoke(s.dir, clock.t);
+  await status(s);
+  expect(fs.existsSync(rv)).toBe(false);                      // the revocation itself was saved and the file consumed
+  expect(notes(s)).toEqual([]);                               // but no audit line says so
+  expect(logs.filter((l) => /audit log is not being written/.test(l))).toHaveLength(1);
+  auditDown = false;
+  touchRevoke(s.dir, clock.t + 5_000);                        // touch it again: a new episode
+  await status(s);
+  expect(notes(s)).toEqual(["ALL tokens revoked"]);
+});

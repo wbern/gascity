@@ -61,10 +61,7 @@ export class SendMarkers {
       }
     } catch { throw new ReplyStateError("Invalid reply state; refusing to discard continuity metadata"); }
     this.prune();
-    for (const e of this.handles.values()) {
-      const key = `${e.client}|${e.session}`;
-      if ((this.m.get(key)?.ms ?? -1) < e.since) this.m.set(key, { ms: e.since, expiresAt: e.expiresAt });
-    }
+    for (const e of this.handles.values()) this.raiseMarker(e.client, e.session, e.since, e.expiresAt);
   }
   /** False while a save has failed and not yet succeeded: handles then live in this process only. */
   get persistent(): boolean { return !!this.o.file && !this.health.degraded; }
@@ -120,15 +117,35 @@ export class SendMarkers {
   }
   /** A handle id to register later with create(..., handle). Changes nothing: no tracking is added or evicted until create. */
   reserveHandle(): string { return `h${crypto.randomUUID()}`; }
-  create(client: string, session: string, since: number, replyWords?: number, reserved?: string): string {
+  /** The session's last-send marker moves to `since` only when there is none or it is older: the loader's rule, shared by restore(). */
+  private raiseMarker(client: string, session: string, since: number, expiresAt: number) {
+    const key = `${client}|${session}`;
+    if ((this.m.get(key)?.ms ?? -1) < since) this.m.set(key, { ms: since, expiresAt });
+  }
+  /** Registers the handle (and evicts at capacity): the part create() and restore() share. */
+  private register(client: string, session: string, since: number, handle: string, replyWords?: number): string {
     this.prune();
-    const handle = reserved ?? `h${crypto.randomUUID()}`, expiresAt = this.now() + this.ttlMs;
+    const expiresAt = this.now() + this.ttlMs;
     const entry = record.parse({ handle, client, session, since, expiresAt, ...(replyWords === undefined ? {} : { replyWords }) });
     const next = new Map(this.handles); next.set(handle, entry);
     while (next.size > this.maxHandles) next.delete(next.keys().next().value!);
     this.save(next);
+    return handle;
+  }
+  /** A fresh send: the session's last-send marker becomes this send, always (a clock that stepped back must not pin it to an older send). */
+  create(client: string, session: string, since: number, replyWords?: number, reserved?: string): string {
+    const handle = this.register(client, session, since, reserved ?? `h${crypto.randomUUID()}`, replyWords);
     this.set(client, session, since);
     return handle;
+  }
+  /**
+   * Registers a send that already happened, with its ORIGINAL since (a spawn's handle that a restart lost, or one first created on a late re-check). The session's
+   * marker moves only when there is none or it is older, so a newer send to the same session is never hidden by an older one.
+   */
+  restore(client: string, session: string, since: number, handle?: string): string {
+    const h = this.register(client, session, since, handle ?? `h${crypto.randomUUID()}`);
+    this.raiseMarker(client, session, since, this.now() + this.ttlMs);
+    return h;
   }
   resolve(client: string, handle: string) {
     this.prune();

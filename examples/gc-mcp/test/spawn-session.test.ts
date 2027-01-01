@@ -696,4 +696,31 @@ describe("spawn_session while state cannot be saved", () => {
     expect(f.markers.resolve(WHO.principal, handle)).toMatchObject({ session: "gc-77" });   // so "use wait_for_reply with the handle" is true
     vi.restoreAllMocks();
   });
+  it("J1: re-registering a lost spawn handle keeps its original since and never moves the session's last-send marker back over a newer send", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = tmp(), journalFile = path.join(dir, "send-journal.json");
+    const f = fixture({ journalFile });
+    const first = await f.spawn({ template: "lab/helper", message: "check the build" });
+    const handle = first.structured.handle as string, original = T0;
+    expect(first.structured.marker).toBe(`m${original}`);
+    const newer = original + 30_000;
+    f.markers.create(WHO.principal, "gc-77", newer);                       // a newer send to the same session
+    f.markers.remove(WHO.principal, handle);                               // the spawn's handle is lost (a restart)
+    await f.spawn({ template: "lab/helper", message: "check the build" }); // the replay registers it again
+    expect(f.markers.get(WHO.principal, "gc-77")).toBe(newer);             // a later wait_for_reply(session) still starts from the newest send
+    expect(f.markers.resolve(WHO.principal, handle)).toMatchObject({ session: "gc-77", since: original });   // and the restored handle keeps its own since
+    vi.restoreAllMocks();
+  });
+  it("J1: the same when the handle is first created on a late re-check", async () => {
+    const f = fixture({ readyAfterMs: 40_000 });
+    const r = await f.spawn({ template: "lab/helper", message: "hi" });
+    expect(r.structured.state).toBe("pending");
+    const newer = T0 + 50_000;
+    f.markers.create(WHO.principal, "gc-77", newer);                       // a newer send to the session that is about to appear
+    f.clock.t = T0 + 60_000;
+    const done = await f.spawn({ request_id: "req-1" });
+    expect(done.structured).toMatchObject({ state: "created", marker: `m${T0}` });
+    expect(f.markers.get(WHO.principal, "gc-77")).toBe(newer);
+    expect(f.markers.resolve(WHO.principal, done.structured.handle as string)).toMatchObject({ since: T0 });
+  });
 });

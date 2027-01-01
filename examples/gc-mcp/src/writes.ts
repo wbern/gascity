@@ -708,8 +708,8 @@ export class WriteGate {
         // Read fresh with no await before the write, so two concurrent re-checks never mint two handles.
         const cur = this.spawnLog.spawnByDigest(e.client, e.digest);
         let handle = cur?.handle;
-        if (handle) { if (this.markers.resolve(client, handle) === undefined) this.markers.create(client, id, e.since, undefined, handle); }   // the journal remembers it but reply state lost it (a restart): registered again under the same id
-        else if ((cur ?? e).withMessage) handle = this.markers.create(client, id, e.since);
+        if (handle) { if (this.markers.resolve(client, handle) === undefined) this.markers.restore(client, id, e.since, handle); }   // the journal remembers it but reply state lost it (a restart): registered again under the same id
+        else if ((cur ?? e).withMessage) handle = this.markers.restore(client, id, e.since);
         if (cur && (cur.session !== id || cur.handle !== handle)) this.spawnLog.updateSpawn(e.client, e.digest, { session: id, ...(handle ? { handle } : {}) });
         log("created", true, { ...more, session: id });
         const alias = out.session.alias || e.alias;
