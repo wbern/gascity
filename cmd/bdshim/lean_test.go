@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gastownhall/gascity/internal/bazeltest"
 )
 
 // Dependency-footprint guards for the bd shim. The shim is a hot-path thin
@@ -44,8 +46,20 @@ const shimSoftBudgetBytes = 10 << 20
 
 // TestBdshimForbiddenImports fails if the shim's transitive import graph
 // contains any package in forbiddenImports, printing the exact import chain that
-// pulled it in.
+// pulled it in. Under Bazel the sandbox has no module graph for `go list`, so
+// the test reads the genquery deps(//cmd/bdshim:bdshim_lib) set instead; that
+// set names the forbidden target but not the chain.
 func TestBdshimForbiddenImports(t *testing.T) {
+	if depsFile := bazeltest.DataPath(t, "GC_TEST_BDSHIM_DEPS_FILE"); depsFile != "" {
+		labels := readBazelDepLabels(t, depsFile)
+		for pkg, why := range forbiddenImports {
+			if label := bazelLabelForImport(pkg); labels[label] {
+				t.Errorf("bd shim must not import %s\n  reason: %s\n  found:  %s in deps(//cmd/bdshim:bdshim_lib); run `bazel query 'somepath(//cmd/bdshim:bdshim_lib, %s)'` for the chain",
+					pkg, why, label, label)
+			}
+		}
+		return
+	}
 	graph := loadImportGraph(t)
 	for pkg, why := range forbiddenImports {
 		if chain := shortestImportChain(graph, bdshimPkg, pkg); chain != nil {
@@ -57,10 +71,14 @@ func TestBdshimForbiddenImports(t *testing.T) {
 
 // TestBdshimBinaryStaysSmall is advisory: it builds the shim as production does
 // (CGO_ENABLED=0, -ldflags "-s -w"), logs the size, and warns past
-// shimSoftBudgetBytes without failing. Skipped in -short (it links a binary).
+// shimSoftBudgetBytes without failing. Skipped in -short (it links a binary)
+// and under Bazel, whose sandbox has no module graph for `go build`.
 func TestBdshimBinaryStaysSmall(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping binary-size build in -short mode")
+	}
+	if bazeltest.IsBazel() {
+		t.Skip("advisory size check builds with `go build`, which the Bazel sandbox cannot; run it with go test")
 	}
 	out := filepath.Join(t.TempDir(), "bdshim")
 	cmd := exec.Command("go", "build", "-ldflags", "-s -w", "-o", out, ".")
@@ -80,6 +98,33 @@ func TestBdshimBinaryStaysSmall(t *testing.T) {
 		t.Logf("ADVISORY: bd shim is %.1f MiB, over the %.0f MiB soft budget — check for a heavy dependency regression.",
 			sizeMiB, float64(shimSoftBudgetBytes)/(1<<20))
 	}
+}
+
+// readBazelDepLabels returns the target labels a genquery output file lists,
+// one per line.
+func readBazelDepLabels(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // a declared runfile
+	if err != nil {
+		t.Fatalf("reading Bazel deps file: %v", err)
+	}
+	labels := make(map[string]bool)
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			labels[line] = true
+		}
+	}
+	if !labels["//cmd/bdshim:bdshim_lib"] {
+		t.Fatalf("Bazel deps file %s does not list //cmd/bdshim:bdshim_lib; is it the genquery output?", path)
+	}
+	return labels
+}
+
+// bazelLabelForImport maps a module import path to the gazelle-named library
+// label that builds it, e.g. .../internal/api to //internal/api:api.
+func bazelLabelForImport(importPath string) string {
+	rel := strings.TrimPrefix(importPath, "github.com/gastownhall/gascity/")
+	return "//" + rel + ":" + filepath.Base(rel)
 }
 
 // loadImportGraph returns each package in the shim's dependency closure mapped

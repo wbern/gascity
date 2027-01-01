@@ -43,13 +43,25 @@ go_test(
         "routelog_test.go",
         "testenv_import_test.go",
     ],
+    # lean_test.go reads the Bazel dependency graph instead of `go list -deps`
+    # (the sandbox has no module graph to list).
+    data = [":bdshim_lib_deps"],
     embed = [":bdshim_lib"],
     deps = [
+        "//internal/bazeltest",
         "//internal/beadclient",
         "//internal/beadmeta",
         "//internal/testenv",
         "//internal/testutil",
     ],
+    env = {"GC_TEST_BDSHIM_DEPS_FILE": "$(rootpath :bdshim_lib_deps)"},
+)
+
+# TestBdshimForbiddenImports checks this set under Bazel.
+genquery(
+    name = "bdshim_lib_deps",
+    expression = "deps(//cmd/bdshim:bdshim_lib)",
+    scope = [":bdshim_lib"],
 )
 
 # --- bazel_repo_srcs (managed by tools/bazel/repo_tree.py) ---
