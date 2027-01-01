@@ -24,6 +24,11 @@ resource = "test_target"
 calls = 38
 
 [[count]]
+path = "cmd/bdshim/claim_refusal_test.go"
+resource = "http_test_server"
+calls = 1
+
+[[count]]
 path = "cmd/bdshim/lean_test.go"
 resource = "subprocess"
 calls = 2
@@ -484,7 +489,7 @@ calls = 1
 [[count]]
 path = "cmd/gc/cmd_session_logs_test.go"
 resource = "slow_process_gate"
-calls = 1
+calls = 2
 
 [[count]]
 path = "cmd/gc/cmd_session_reset_test.go"
@@ -749,6 +754,18 @@ calls = 2
 tagged = true
 
 [[count]]
+path = "cmd/gc/dispatch_control_ready_idle_gate_dolt_integration_test.go"
+resource = "fixed_sleep"
+calls = 1
+tagged = true
+
+[[count]]
+path = "cmd/gc/dispatch_control_ready_idle_gate_dolt_integration_test.go"
+resource = "subprocess"
+calls = 2
+tagged = true
+
+[[count]]
 path = "cmd/gc/dispatch_control_ready_test.go"
 resource = "cwd"
 calls = 2
@@ -917,6 +934,11 @@ calls = 2
 [[count]]
 path = "cmd/gc/fast_loop_helpers_test.go"
 resource = "subprocess"
+calls = 1
+
+[[count]]
+path = "cmd/gc/formula_order_run_worker_test.go"
+resource = "http_test_server"
 calls = 1
 
 [[count]]
