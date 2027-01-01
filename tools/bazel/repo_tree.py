@@ -85,6 +85,7 @@ filegroup(
 ROOT_EXTRAS = (
     ".devcontainer/**",
     "schemas/**",
+    "doc/**",
     "release-gates/**",
     "specs/**",
     "tools/**",

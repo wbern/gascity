@@ -1069,7 +1069,7 @@ func parseDeployedNudgeQueuePolicy(t *testing.T) map[string]int64 {
 
 // evalDeployedPolicyConstant evaluates the small expression grammar the
 // deployed policy constants are written in: an integer literal, a time unit,
-// or a product of the two.
+// a named nudgequeue constant, or a product of those.
 func evalDeployedPolicyConstant(expr ast.Expr) (int64, error) {
 	switch node := expr.(type) {
 	case *ast.BasicLit:
@@ -1079,6 +1079,17 @@ func evalDeployedPolicyConstant(expr ast.Expr) (int64, error) {
 		return strconv.ParseInt(node.Value, 0, 64)
 	case *ast.SelectorExpr:
 		pkg, ok := node.X.(*ast.Ident)
+		if ok && pkg.Name == "nudgequeue" {
+			// cmd/gc names the queue's shared TTL rather than respelling it
+			// (#330); only the constants listed here are understood.
+			shared, known := map[string]time.Duration{
+				"DefaultTTL": nudgequeue.DefaultTTL,
+			}[node.Sel.Name]
+			if !known {
+				return 0, fmt.Errorf("unsupported nudgequeue constant %s", node.Sel.Name)
+			}
+			return int64(shared), nil
+		}
 		if !ok || pkg.Name != "time" {
 			return 0, fmt.Errorf("unsupported selector %s", types.ExprString(expr))
 		}

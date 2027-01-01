@@ -225,6 +225,9 @@ func TestValidateSemantics_ScaleCheckWorkQueryAsymmetricPair(t *testing.T) {
 	if !strings.Contains(warnings[0], "custom scale_check is set without a corresponding custom work_query") {
 		t.Errorf("warning should mention asymmetric scale_check, got: %s", warnings[0])
 	}
+	if !IsScaleCheckWorkQueryAsymmetryWarning(warnings[0]) {
+		t.Errorf("IsScaleCheckWorkQueryAsymmetryWarning(%q) = false; strict start would turn this advisory fatal", warnings[0])
+	}
 
 	// 2. Multi-session agent with custom work_query but default scale_check
 	cfg = &City{
@@ -238,6 +241,9 @@ func TestValidateSemantics_ScaleCheckWorkQueryAsymmetricPair(t *testing.T) {
 	}
 	if !strings.Contains(warnings[0], "custom work_query is set without a corresponding custom scale_check") {
 		t.Errorf("warning should mention asymmetric work_query, got: %s", warnings[0])
+	}
+	if !IsScaleCheckWorkQueryAsymmetryWarning(warnings[0]) {
+		t.Errorf("IsScaleCheckWorkQueryAsymmetryWarning(%q) = false; strict start would turn this advisory fatal", warnings[0])
 	}
 
 	// 3. Fixed single-session agent with only work_query -> OK

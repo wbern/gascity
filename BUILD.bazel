@@ -1261,6 +1261,7 @@ filegroup(
     srcs = glob([
         ".devcontainer/**",
         "schemas/**",
+        "doc/**",
         "release-gates/**",
         "specs/**",
         "tools/**",
