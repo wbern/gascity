@@ -333,6 +333,9 @@ func TestReapClosedBeadWorktrees_ProductionLifecycle(t *testing.T) {
 				if tc.name == "unknown_descriptor" && (preview.Complete || preview.ReasonCode != "handle_inventory_incomplete") {
 					t.Fatalf("unknown descriptor classification: %+v", preview)
 				}
+				if tc.name == "transient_poisoned_index" && preview.ReasonCode != "tracked_content_unsafe" {
+					t.Fatalf("poisoned index classification: %+v", preview)
+				}
 				if preview.Outcome == "would_reap" || preview.Outcome == "reaped" {
 					t.Fatalf("protected work admitted: %+v; %s", preview, output.String())
 				}
@@ -508,9 +511,9 @@ func productionLifecycleGitOutput(t *testing.T, dir string, args ...string) stri
 // poisonIndexEntryBlob rewrites the blob ID recorded for path in wt's index
 // to staleBlob while keeping the entry's stat data, so the index claims the
 // file's current stat for content it no longer holds. Stat data matches under
-// default settings, so status reports the tree clean on every run. A stat race
-// is not deterministic: the ctime check flips it when a second boundary falls
-// between the index refresh and the content write.
+// default settings, so status reports the tree clean on every run. The blob ID
+// is rewritten directly because stat data cannot be staged stale: content
+// writes move ctime, which Git compares under default core.trustctime.
 func poisonIndexEntryBlob(t *testing.T, wt, path, staleBlob string) {
 	t.Helper()
 	indexPath := productionLifecycleGitOutput(t, wt, "rev-parse", "--git-path", "index")
