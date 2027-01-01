@@ -674,6 +674,7 @@ describe("spawn_session while state cannot be saved", () => {
     const spy = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EIO"), { code: "EIO" }); return real(fd); });
     const refused = await restarted.spawn({ template: "lab/helper" });
     expect(refused.structured).toMatchObject({ sent: false, reason: "state_unsaved" });
+    expect(refused.text).toBe("I did not re-send the start request because a disk error. Whether the earlier one started is still unknown. Check list_sessions.");
     expect(restarted.posts.filter((p) => p.path.endsWith("/sessions"))).toHaveLength(0);
     spy.mockRestore();
     const ok = await restarted.spawn({ template: "lab/helper" });

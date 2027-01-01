@@ -4,10 +4,12 @@ import path from "node:path";
 import crypto from "node:crypto";
 /** code: the errno of a failed save; reason: what it means in plain words; unsaved: the save itself failed (a refusal to keep going, as opposed to a full or colliding store). */
 export class ReplyStateError extends Error {
- constructor(message:string,readonly detail:{code?:string;reason?:string;unsaved?:boolean}={}){super(message);}
+ constructor(message:string,readonly detail:{code?:string;reason?:string;unsaved?:boolean;visible?:boolean}={}){super(message);}
  get code():string|undefined{return this.detail.code;}
  get reason():string|undefined{return this.detail.reason;}
  get unsaved():boolean{return this.detail.unsaved===true;}
+ /** A durable save failed only AFTER the rename: the new file is visible (a restart loads it) but its directory entry was not proven durable. */
+ get visible():boolean{return this.detail.visible===true;}
 }
 /** Why a write failed, in words a person can act on. */
 export function saveReason(code:string|undefined):string{
@@ -75,7 +77,7 @@ export function savePrivateJson(file:string,value:unknown,opts:{durable?:boolean
   const code=(e as NodeJS.ErrnoException)?.code;
   if(renamed&&!opts.durable){
    if(!syncWarned.has(file)){syncWarned.add(file);console.error(`gc-mcp: ${path.basename(file)} was saved but its directory could not be synced: ${saveReason(typeof code==='string'?code:undefined)} (${typeof code==='string'?code:'EUNKNOWN'}); it may not survive a power loss`);}
-  }else throw new ReplyStateError("Reply state could not be saved",{code:typeof code==='string'?code:'EUNKNOWN',reason:saveReason(code),unsaved:true});
+  }else throw new ReplyStateError("Reply state could not be saved",{code:typeof code==='string'?code:'EUNKNOWN',reason:saveReason(code),unsaved:true,visible:renamed});
  }
  finally{if(fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(temp);}catch{/* rename consumed it, or creation failed */}}
 }

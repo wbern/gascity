@@ -507,6 +507,7 @@ export class WriteGate {
       }catch(e){
         // Only mail_send: Gas City answers its 4xx before anything is stored or sent (bead_sling can fail with a 400 after it changed state).
         // Not cached, so the same mail again, with a full name, is a new send.
+        // spawnInFlight excludes 408, 429, the in-flight 409 (idempotency-in-flight) and the 422 idempotency-mismatch: those prove nothing, so they stay outcome_unknown below.
         if(kind==='mail_send'&&e instanceof GcError&&e.status>=400&&e.status<500&&!spawnInFlight(e)){
           const detail=clip(redactText(e.message),160);log('refused',false);
           return{text:clip(`Gas City refused that, so nothing was sent: ${detail}`,400),structured:{sent:false,reason:'refused',status:e.status,...(e.code?{code:e.code}:{}),detail}};
@@ -603,7 +604,7 @@ export class WriteGate {
         // The unconfirmed request again, under its own key. Its pending intent was loaded from disk, so it is saved again strictly and durably first: no POST rests on an unsynced intent.
         try { this.spawnLog.reassert(); }
         catch (e) {
-          if (e instanceof ReplyStateError && e.unsaved) return refuse("state_unsaved", `Nothing was started: I couldn't save the start record because ${e.reason ?? "the file could not be written"}. Ask again once that's fixed.`, { state_error: { code: e.code, reason: e.reason } });
+          if (e instanceof ReplyStateError && e.unsaved) return refuse("state_unsaved", `I did not re-send the start request because ${e.reason ?? "the file could not be written"}. Whether the earlier one started is still unknown. Check list_sessions.`, { state_error: { code: e.code, reason: e.reason } });
           throw e;
         }
         this.hit(ctx);

@@ -15,7 +15,7 @@ import type { Response } from "express";
 import { InvalidGrantError, InvalidTokenError, InvalidTargetError, OAuthError, TemporarilyUnavailableError, TooManyRequestsError } from "@modelcontextprotocol/server-legacy/auth";
 import type { OAuthServerProvider, AuthorizationParams, OAuthRegisteredClientsStore, AuthInfo } from "@modelcontextprotocol/server-legacy/auth";
 import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/server";
-import { SaveHealth, savePrivateJson } from "./private-json.js";
+import { ReplyStateError, SaveHealth, savePrivateJson } from "./private-json.js";
 import { CLAUDE_CALLBACKS, MAX_REDIRECTS_PER_CLIENT, isSafeRedirect, sanitizeClientName } from "./dcr.js";
 
 export const SCOPE = "gc:read";
@@ -50,6 +50,8 @@ export function validateChatgptRedirects(uris: string[]): string[] {
 }
 const ACCESS_TTL_S = 3600;
 const REFRESH_TTL_S = 30 * 24 * 3600;
+/** How often an unsaved revocation is retried (the kill-switch middleware is unauthenticated: this bounds its work). */
+const REVOCATION_RETRY_MS = 30_000;
 const CODE_TTL_MS = 5 * 60_000;
 const PENDING_TTL_MS = 10 * 60_000;
 const MAX_FAILS_PER_RID = 5;
@@ -186,13 +188,53 @@ export class OwnerApprovalProvider implements OAuthServerProvider {
       grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], client_name: CHATGPT_NAME, scope: this.scopeString() } as OAuthClientInformationFull;
   }
 
-  /** Writes the state; true when it reached the disk. A failure is logged once (enter and recovery) and never thrown: memory stays the truth. */
-  private write(): boolean {
-    if (!this.o.stateFile) return true;
-    try { savePrivateJson(this.o.stateFile, this.st); this.health.ok(); return true; }
-    catch (e) { this.health.failed(e); return false; }
+  /**
+   * Writes the state. `committed`: the new state is what a restart will load (a tolerant save whose rename landed counts, B1: token issue and rotation are never rolled back
+   * for a directory sync failure). `durable`: it is proven durable. A failure is logged once (enter and recovery) and never thrown: memory stays the truth.
+   * A revocation (`strict`) is different: it is durable or it is "unsaved". While one is unsaved EVERY write is durable, and only a durable save clears it.
+   */
+  private write(strict = false): { committed: boolean; durable: boolean } {
+    if (!this.o.stateFile) return { committed: true, durable: true };
+    const durable = strict || this.revocationUnsaved;
+    if (durable) this.lastRevocationTry = this.now();
+    try {
+      savePrivateJson(this.o.stateFile, this.st, { durable });
+      this.health.ok();
+      if (durable) this.revocationNowSaved();
+      return { committed: true, durable };
+    } catch (e) {
+      this.health.failed(e);
+      return { committed: e instanceof ReplyStateError && e.visible && !strict, durable: false };   // a visible rename of a non-revocation write stays committed (B1)
+    }
   }
   private save() { this.write(); }
+
+  /** Revocation state: true from a revocation whose durable save failed until a durable save succeeds. Memory stays revoked the whole time. */
+  private revocationUnsaved = false;
+  private unsavedNotes: { text: string; clientId?: string }[] = [];
+  private lastRevocationTry = -Infinity;
+  private revocationNowSaved() {
+    if (!this.revocationUnsaved) return;
+    this.revocationUnsaved = false;
+    for (const n of this.unsavedNotes.splice(0)) this.emit(n.text, true, n.clientId);
+  }
+  /** Records a revocation after its durable save: the audit line says "revoked" only once it is saved, and "not yet saved" otherwise (one line per state). */
+  private revoked(text: string, saved: boolean, clientId?: string) {
+    if (saved) { this.emit(text, true, clientId); return; }
+    if (!this.revocationUnsaved) this.emit(`${text.replace(/ revoked.*$/, "")} revoked in memory, not yet saved`, false, clientId);
+    this.revocationUnsaved = true;
+    this.unsavedNotes.push({ text, clientId });
+  }
+  /**
+   * True when no revocation is waiting for the disk. Otherwise retries the durable save, at most once per 30 s, and says whether it worked. Never throws; the server keeps
+   * serving and memory stays revoked. The kill-switch middleware runs unauthenticated, so this throttle is what bounds its work.
+   */
+  revocationSaved(): boolean {
+    if (!this.revocationUnsaved) return true;
+    if (this.now() - this.lastRevocationTry < REVOCATION_RETRY_MS) return false;
+    this.write(true);
+    return !this.revocationUnsaved;
+  }
 
   private staticClient(): OAuthClientInformationFull | undefined {
     if (!this.o.staticClientId) return undefined;
@@ -391,8 +433,8 @@ ${scopes.includes(WRITE_SCOPE)
     const key = sha(refreshToken);
     const reused = this.st.used[key];
     if (reused) { // a rotated-out token came back: assume theft, kill the whole family
-      this.revokeFamily(reused.fam);
-      this.emit("refresh token REUSE detected, family revoked", false, client.client_id);
+      this.revokeFamily(reused.fam, "refresh token REUSE detected, family revoked", client.client_id);
+      this.emit("refresh token REUSE detected", false, client.client_id);
       throw new InvalidGrantError("invalid or expired grant");
     }
     const rec = this.st.refresh[key];
@@ -407,10 +449,10 @@ ${scopes.includes(WRITE_SCOPE)
     return tokens;
   }
 
-  private revokeFamily(fam: string) {
+  private revokeFamily(fam: string, text = "token family revoked by client", clientId?: string) {
     for (const [k, v] of Object.entries(this.st.refresh)) if (v.fam === fam) delete this.st.refresh[k];
     for (const [k, v] of this.access) if (v.fam === fam) this.access.delete(k);
-    this.save();
+    this.revoked(text, this.write(true).durable, clientId);
   }
 
   /** undo: given, the tokens are handed out only if the state is saved; otherwise they are withdrawn, undo restores what they replaced, and the caller is told to retry. */
@@ -421,7 +463,7 @@ ${scopes.includes(WRITE_SCOPE)
     for (const [k, v] of Object.entries(this.st.refresh)) if (v.exp < this.now()) delete this.st.refresh[k];
     for (const [k, v] of Object.entries(this.st.used)) if (v.exp < this.now()) delete this.st.used[k];
     if (undo) {
-      if (!this.write()) {
+      if (!this.write().committed) {
         this.access.delete(sha(at)); delete this.st.refresh[sha(rt)];
         undo();
         this.emit("token not issued: state could not be saved", false, clientId);
@@ -442,17 +484,20 @@ ${scopes.includes(WRITE_SCOPE)
     const key = sha(req.token);
     const a = this.access.get(key), r = this.st.refresh[key];
     const rec = a ?? r;
-    if (!rec || rec.clientId !== client.client_id) return; // not yours: silently ignore (RFC 7009)
-    this.revokeFamily(rec.fam); // revoking either token kills the whole family
-    this.emit("token family revoked by client", true, client.client_id);
+    if (!rec || rec.clientId !== client.client_id) {
+      // Not yours: silently ignore (RFC 7009). But a retry of a revocation whose save failed finds the record already gone from memory: it must not report success.
+      if (!rec && !this.revocationSaved()) throw new TemporarilyUnavailableError("the revocation is not saved yet; try again shortly");
+      return;
+    }
+    this.revokeFamily(rec.fam, "token family revoked by client", client.client_id); // revoking either token kills the whole family
+    if (this.revocationUnsaved) throw new TemporarilyUnavailableError("the revocation is not saved yet; try again shortly");
   }
 
-  /** Owner kill switch: forget every token, pending grant AND every registered client (the static clients and the passphrase stay). */
+  /** Owner kill switch: forget every token, pending grant AND every registered client (the static clients and the passphrase stay). The audit says "ALL tokens revoked" only once saved. */
   revokeAll(): void {
     this.st.refresh = {}; this.st.used = {};
     this.st.clients = {}; this.st.clientMeta = {};
     this.access.clear(); this.codes.clear(); this.pending.clear();
-    this.save();
-    this.emit("ALL tokens revoked");
+    this.revoked("ALL tokens revoked", this.write(true).durable);
   }
 }
