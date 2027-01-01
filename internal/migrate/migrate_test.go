@@ -1164,6 +1164,8 @@ func TestAgentConfigFromAgentCoversPersistedFields(t *testing.T) {
 		WakeMode:                 "fresh",
 		MouseMode:                "on",
 		GrantTTL:                 "90s",
+		CapacityGroup:            "shared-pool",
+		ProviderPool:             []string{"claude", "codex"},
 		Admission:                &config.AdmissionConfig{Check: "scripts/admit.sh"},
 		SkillInclude:             []string{"review"},
 		SkillExclude:             []string{"deploy"},

@@ -110,6 +110,8 @@ type agentFile struct {
 	WakeMode                 string                  `toml:"wake_mode,omitempty"`
 	MouseMode                string                  `toml:"mouse_mode,omitempty"`
 	GrantTTL                 string                  `toml:"grant_ttl,omitempty"`
+	CapacityGroup            string                  `toml:"capacity_group,omitempty"`
+	ProviderPool             []string                `toml:"provider_pool,omitempty"`
 	Admission                *config.AdmissionConfig `toml:"admission,omitempty"`
 	SkillInclude             []string                `toml:"skill_include,omitempty"`
 	SkillExclude             []string                `toml:"skill_exclude,omitempty"`
@@ -974,6 +976,8 @@ func agentConfigFromAgent(agent config.Agent) agentFile {
 		WakeMode:                 agent.WakeMode,
 		MouseMode:                agent.MouseMode,
 		GrantTTL:                 agent.GrantTTL,
+		CapacityGroup:            agent.CapacityGroup,
+		ProviderPool:             agent.ProviderPool,
 		Admission:                agent.Admission,
 		SkillInclude:             agent.SkillInclude,
 		SkillExclude:             agent.SkillExclude,
@@ -1034,6 +1038,8 @@ func isZeroAgentConfig(cfg agentFile) bool {
 		cfg.WakeMode == "" &&
 		cfg.MouseMode == "" &&
 		cfg.GrantTTL == "" &&
+		cfg.CapacityGroup == "" &&
+		len(cfg.ProviderPool) == 0 &&
 		cfg.Admission == nil &&
 		len(cfg.SkillInclude) == 0 &&
 		len(cfg.SkillExclude) == 0
