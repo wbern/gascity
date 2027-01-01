@@ -664,4 +664,21 @@ describe("spawn_session while state cannot be saved", () => {
     }
     vi.restoreAllMocks();
   });
+  it("D1: after a restart, replaying a visible pending spawn needs a durable journal save first: refused with no POST while the directory sync fails, then exactly one POST once it clears", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = tmp(), journalFile = path.join(dir, "send-journal.json");
+    const first = fixture({ journalFile, loseFirstResponse: true });
+    expect((await first.spawn({ template: "lab/helper" })).structured).toMatchObject({ sent: false, reason: "outcome_unknown" });   // the entry stays on disk, unconfirmed
+    const restarted = fixture({ journalFile });                                                                                    // a restart: a new gate over the same journal
+    const real = fs.fsyncSync;
+    const spy = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EIO"), { code: "EIO" }); return real(fd); });
+    const refused = await restarted.spawn({ template: "lab/helper" });
+    expect(refused.structured).toMatchObject({ sent: false, reason: "state_unsaved" });
+    expect(restarted.posts.filter((p) => p.path.endsWith("/sessions"))).toHaveLength(0);
+    spy.mockRestore();
+    const ok = await restarted.spawn({ template: "lab/helper" });
+    expect(ok.structured).toMatchObject({ sent: true, state: "created" });
+    expect(restarted.posts.filter((p) => p.path.endsWith("/sessions"))).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
 });

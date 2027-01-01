@@ -599,7 +599,16 @@ export class WriteGate {
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.");
       const full = this.full(ctx);
       if (full) return refuse("rate_limited", "Too many actions in the last minute. Try again shortly.", { limit: full });
-      if (earlier) { this.hit(ctx); return this.postSpawn(ctx, earlier, body, o, log, true, c.onSent); }   // the unconfirmed request again, under its own key
+      if (earlier) {
+        // The unconfirmed request again, under its own key. Its pending intent was loaded from disk, so it is saved again strictly and durably first: no POST rests on an unsynced intent.
+        try { this.spawnLog.reassert(); }
+        catch (e) {
+          if (e instanceof ReplyStateError && e.unsaved) return refuse("state_unsaved", `Nothing was started: I couldn't save the start record because ${e.reason ?? "the file could not be written"}. Ask again once that's fixed.`, { state_error: { code: e.code, reason: e.reason } });
+          throw e;
+        }
+        this.hit(ctx);
+        return this.postSpawn(ctx, earlier, body, o, log, true, c.onSent);
+      }
       // 8. a fresh Idempotency-Key, journaled before the POST
       const key = crypto.randomUUID(), since = this.nowMs(), digest = crypto.createHash("sha256").update(`${rkey}\u0000${key}`).digest("hex");
       try { this.spawnLog.beginSpawn({ digest, requestDigest: rkey, client: grant, operation: "spawn", template, ...(alias ? { alias } : {}), ...(title !== undefined ? { title } : {}), withMessage: a.message !== undefined, key, since, expiresAt: since + SPAWN_TRACK_MS }); }

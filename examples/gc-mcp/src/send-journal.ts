@@ -72,6 +72,13 @@ export class SendJournal{
  unresolved(client:string,requestDigest:string):boolean{
   this.prune();return [...this.entries.values()].some(e=>e.operation!=='spawn'&&e.client===client&&(e.requestDigest===requestDigest||e.base===requestDigest)&&e.outcome!=='accepted');
  }
+ /**
+  * Saves every entry again, strictly and durably, and throws (unsaved) if that fails. A replay that POSTs from a pending entry loaded at startup calls it first:
+  * the entry may be visible on disk without its directory ever having been synced, and a POST must not rest on an intent a power loss could remove.
+  */
+ reassert(){
+  if(!this.write(this.entries,true)){const e=this.health.lastError!;throw new ReplyStateError('Reply state send journal could not be saved',{code:e.code,reason:e.reason,unsaved:true});}
+ }
  begin(e:Omit<Attempt,'outcome'|'requestId'>){
   this.prune();this.add(attempt.parse({...e,outcome:'pending'}));
  }
