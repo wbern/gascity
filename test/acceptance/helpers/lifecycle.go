@@ -147,6 +147,15 @@ func (c *City) WaitForReport(name string, timeout time.Duration) map[string]stri
 	return parseEnvReport(string(data))
 }
 
+// DumpDiagnostics logs the city's .gc files, gc status, the supervisor.log
+// tail and the city's logs, each command time-bounded, so a failure that
+// depends on controller behavior carries the controller's own evidence.
+// label names the failing condition in the log header.
+func (c *City) DumpDiagnostics(label string) {
+	c.t.Helper()
+	c.dumpDiagnostics(label)
+}
+
 // dumpDiagnostics prints useful debugging info when a report wait fails.
 // Each external command is bounded by diagTimeout so a wedged diagnostic
 // (e.g. an unresponsive supervisor under gc status) cannot convert a

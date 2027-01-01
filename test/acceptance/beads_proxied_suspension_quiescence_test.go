@@ -300,6 +300,9 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 	for _, root := range []string{cityRoot, rigDir} {
 		if leaked := waitForNoDoltProcesses(t, root, suspendDrainWait); len(leaked) > 0 {
 			sessions, _ := city.GC("session", "list")
+			// The pair stops only after every session drains, so record why
+			// the controller has not drained them.
+			city.DumpDiagnostics("suspended city did not drain")
 			t.Fatalf("a suspended city's pair under %s is still running:\n%s\nsessions:\n%s", root, strings.Join(leaked, "\n"), sessions)
 		}
 	}
