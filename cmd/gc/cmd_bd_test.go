@@ -3604,3 +3604,40 @@ func TestDoBdReleaseIfCurrentRefusesAbsentIssue(t *testing.T) {
 		t.Fatalf("absent issue: code=%d out=%q err=%q", code, out.String(), diag.String())
 	}
 }
+
+// The drift warning can only fire when GC_DOLT_HOST or GC_DOLT_PORT is set,
+// so with both unset it must not resolve the canonical target at all: each
+// resolution pays TCP reachability probes against Dolt (gcw-ngywt).
+func TestWarnExternalBdOverrideDriftSkipsResolutionWithoutOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		host      string
+		port      string
+		wantCalls int
+	}{
+		{name: "both unset", wantCalls: 0},
+		{name: "blank values", host: "  ", port: " ", wantCalls: 0},
+		{name: "host set", host: "db.example", wantCalls: 1},
+		{name: "port set", port: "3307", wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GC_DOLT_HOST", tc.host)
+			t.Setenv("GC_DOLT_PORT", tc.port)
+			calls := 0
+			old := driftDoltTarget
+			t.Cleanup(func() { driftDoltTarget = old })
+			driftDoltTarget = func(string, string) (contract.DoltConnectionTarget, bool, error) {
+				calls++
+				return contract.DoltConnectionTarget{}, false, nil
+			}
+			var stderr bytes.Buffer
+			warnExternalBdOverrideDrift(&stderr, t.TempDir(), execStoreTarget{ScopeRoot: t.TempDir()})
+			if calls != tc.wantCalls {
+				t.Fatalf("canonical target resolutions = %d, want %d", calls, tc.wantCalls)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected warning: %s", stderr.String())
+			}
+		})
+	}
+}

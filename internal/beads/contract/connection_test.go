@@ -1279,3 +1279,77 @@ func TestResolveDoltConnectionTargetManagedCity_EnvOverrideAppliesToReachability
 		t.Fatalf("reachability probe = %s:%s, want 192.0.2.1:3307", gotHost, gotPort)
 	}
 }
+
+// stubContractReachability replaces the probe's dialer and clock, and clears
+// the reachability memo before and after the test.
+func stubContractReachability(t *testing.T, dial func(network, address string, timeout time.Duration) (net.Conn, error)) *time.Time {
+	t.Helper()
+	oldDial, oldNow := contractDialTimeout, contractNow
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	contractDialTimeout = dial
+	contractNow = func() time.Time { return now }
+	resetContractReachableCache()
+	t.Cleanup(func() {
+		contractDialTimeout, contractNow = oldDial, oldNow
+		resetContractReachableCache()
+	})
+	return &now
+}
+
+// One gc bd call resolves the same Dolt target several times; a reachable
+// verdict is reused briefly so those resolutions share one TCP probe
+// (gcw-ngywt).
+func TestContractPortReachableReusesReachableVerdictWithinTTL(t *testing.T) {
+	dials := 0
+	now := stubContractReachability(t, func(_, _ string, _ time.Duration) (net.Conn, error) {
+		dials++
+		client, server := net.Pipe()
+		_ = server.Close()
+		return client, nil
+	})
+	for i := 0; i < 3; i++ {
+		if !contractPortReachable("127.0.0.1", "3307") {
+			t.Fatalf("probe %d: want reachable", i)
+		}
+	}
+	if dials != 1 {
+		t.Fatalf("dials within the TTL = %d, want 1", dials)
+	}
+	if !contractPortReachable("127.0.0.1", "3308") || dials != 2 {
+		t.Fatalf("a different port must probe on its own: dials = %d, want 2", dials)
+	}
+	*now = now.Add(contractReachableTTL)
+	if !contractPortReachable("127.0.0.1", "3307") || dials != 3 {
+		t.Fatalf("an expired verdict must probe again: dials = %d, want 3", dials)
+	}
+}
+
+// An unreachable verdict is never reused, so a recovering Dolt is seen at
+// once; a failed probe also drops any earlier reachable verdict.
+func TestContractPortReachableNeverCachesUnreachable(t *testing.T) {
+	dials, up := 0, false
+	stubContractReachability(t, func(_, _ string, _ time.Duration) (net.Conn, error) {
+		dials++
+		if !up {
+			return nil, fmt.Errorf("connection refused")
+		}
+		client, server := net.Pipe()
+		_ = server.Close()
+		return client, nil
+	})
+	for i := 0; i < 2; i++ {
+		if contractPortReachable("127.0.0.1", "3307") {
+			t.Fatalf("probe %d: want unreachable while the dial is refused", i)
+		}
+	}
+	if dials != 2 {
+		t.Fatalf("unreachable verdicts were reused: dials = %d, want 2", dials)
+	}
+	up = true
+	if !contractPortReachable("127.0.0.1", "3307") {
+		t.Fatal("a recovered port must be seen at once")
+	}
+	if contractPortReachable("127.0.0.1", "") {
+		t.Fatal("an empty port is never reachable")
+	}
+}

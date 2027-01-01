@@ -330,16 +330,27 @@ func runnableGCBinary(path string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
+// driftDoltTarget resolves the canonical Dolt target the drift warning compares
+// against; tests replace it to observe whether a resolution happened.
+var driftDoltTarget = canonicalScopeDoltTarget
+
 func warnExternalBdOverrideDrift(stderr io.Writer, cityPath string, target execStoreTarget) {
-	resolved, ok, err := canonicalScopeDoltTarget(cityPath, target.ScopeRoot)
+	host := strings.TrimSpace(os.Getenv("GC_DOLT_HOST"))
+	port := strings.TrimSpace(os.Getenv("GC_DOLT_PORT"))
+	if host == "" && port == "" {
+		// Nothing can drift. Resolving the canonical target would only pay
+		// its TCP reachability probes against Dolt on every gc bd call.
+		return
+	}
+	resolved, ok, err := driftDoltTarget(cityPath, target.ScopeRoot)
 	if err != nil || !ok || !resolved.External {
 		return
 	}
 	var drift []string
-	if host := strings.TrimSpace(os.Getenv("GC_DOLT_HOST")); host != "" && host != strings.TrimSpace(resolved.Host) {
+	if host != "" && host != strings.TrimSpace(resolved.Host) {
 		drift = append(drift, fmt.Sprintf("GC_DOLT_HOST=%s (canonical %s)", host, strings.TrimSpace(resolved.Host)))
 	}
-	if port := strings.TrimSpace(os.Getenv("GC_DOLT_PORT")); port != "" && port != strings.TrimSpace(resolved.Port) {
+	if port != "" && port != strings.TrimSpace(resolved.Port) {
 		drift = append(drift, fmt.Sprintf("GC_DOLT_PORT=%s (canonical %s)", port, strings.TrimSpace(resolved.Port)))
 	}
 	if len(drift) == 0 {
