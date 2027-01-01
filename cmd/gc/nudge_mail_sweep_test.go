@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1395,5 +1396,51 @@ func TestRunNudgeMailSweepWatchdog_SweepsRigStores(t *testing.T) {
 
 	if !strings.Contains(stderr.String(), "nudge-mail-sweep watchdog closed 2 nudge bead(s), 1 mail bead(s)") {
 		t.Errorf("watchdog log missing or wrong: %s", stderr.String())
+	}
+}
+
+// The unattended city sweep must not open a suspended rig's store: opening it
+// restarts the rig's bd proxy and Dolt server, which breaks suspension's
+// quiescence (TestProxiedSuspensionIsQuiescenceSuspendedRig). A root the city
+// or an awake rig also reads is still swept through the awake owner.
+func TestNudgeMailSweepAwakeRigsSkipsSuspendedRigStores(t *testing.T) {
+	t.Setenv("GC_BEADS", "bd")
+	t.Setenv("GC_SUSPENDED", "")
+	cfg := &config.City{
+		Workspace: config.Workspace{Name: "test-city"},
+		Rigs: []config.Rig{
+			{Name: "alpha", Path: "/rigs/alpha"},
+			{Name: "beta", Path: "/rigs/beta", SuspendedOnStart: true},
+			{Name: "gamma", Path: "/rigs/alpha", SuspendedOnStart: true},
+			{Name: "delta", Path: "/city", SuspendedOnStart: true},
+		},
+	}
+
+	awake, skipped := nudgeMailSweepAwakeRigs(cfg, "/city")
+	var names []string
+	for _, rig := range awake {
+		names = append(names, rig.Name)
+	}
+	if want := []string{"alpha", "gamma", "delta"}; !slices.Equal(names, want) {
+		t.Fatalf("swept rigs = %v, want %v", names, want)
+	}
+	if want := []string{"beta"}; !slices.Equal(skipped, want) {
+		t.Fatalf("skipped rigs = %v, want %v", skipped, want)
+	}
+}
+
+func TestNudgeMailSweepAwakeRigsKeepsEveryRigWhenNoneSuspended(t *testing.T) {
+	t.Setenv("GC_BEADS", "bd")
+	t.Setenv("GC_SUSPENDED", "")
+	cfg := &config.City{
+		Workspace: config.Workspace{Name: "test-city"},
+		Rigs:      []config.Rig{{Name: "alpha", Path: "/rigs/alpha"}, {Name: "beta", Path: "/rigs/beta"}},
+	}
+	awake, skipped := nudgeMailSweepAwakeRigs(cfg, "/city")
+	if len(awake) != 2 || len(skipped) != 0 {
+		t.Fatalf("awake = %v, skipped = %v; want both rigs swept", awake, skipped)
+	}
+	if awake, skipped := nudgeMailSweepAwakeRigs(nil, "/city"); awake != nil || skipped != nil {
+		t.Fatalf("nil cfg: awake = %v, skipped = %v", awake, skipped)
 	}
 }

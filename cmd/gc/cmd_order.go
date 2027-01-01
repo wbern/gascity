@@ -2491,10 +2491,17 @@ func cmdOrderSweepNudgeMail(nudgeTTL, mailTTL, unreadMailTTL time.Duration, mail
 			Mail:   cliMailStore(store, nil, cityPath),
 		})
 
-		// Sweep all bound rig stores in cfg.Rigs
+		// Sweep the bound rig stores of every awake rig in cfg.Rigs.
 		if cfg != nil && len(cfg.Rigs) > 0 {
-			rigStores := buildStandaloneRigStoresWithConfig(cfg, cityPath, stderr)
-			for _, rig := range cfg.Rigs {
+			awake, skipped := nudgeMailSweepAwakeRigs(cfg, cityPath)
+			if !quiet {
+				for _, rig := range skipped {
+					fmt.Fprintf(stderr, "gc order sweep-nudge-mail: rig %q is suspended; its store is swept once it resumes\n", rig) //nolint:errcheck // best-effort stderr
+				}
+			}
+			opened, failures := openStandaloneRigStores(awake, cityPath, oneShotRigStoreOpener(cfg), sequentialRigStoreOpens)
+			rigStores := reportStandaloneRigStoreFailures(opened, failures, stderr)
+			for _, rig := range awake {
 				if rs, ok := rigStores[rig.Name]; ok && rs != nil {
 					toClose = append(toClose, rs)
 					targets = append(targets, nudgeMailSweepTarget{
@@ -2515,6 +2522,30 @@ func cmdOrderSweepNudgeMail(nudgeTTL, mailTTL, unreadMailTTL time.Duration, mail
 		return cmdOrderSweepNudgeMailDryRunTargets(targets, statePtr, now, nudgeTTL, mailTTL, unreadMailTTL, quiet, stdout, stderr)
 	}
 	return cmdOrderSweepNudgeMailRunTargets(targets, statePtr, now, nudgeTTL, mailTTL, unreadMailTTL, quiet, stdout, stderr)
+}
+
+// nudgeMailSweepAwakeRigs is cfg.Rigs without the rigs whose store is asleep,
+// which it names in skipped. The unattended city sweep must leave those stores
+// unopened: opening one restarts the rig's bd proxy and Dolt server, and
+// suspension is quiescence (beads_quiescence.go). A store the city or an awake
+// rig also reads stays in, exactly as for gc convoy check
+// (convoyCheckStoreCandidates): suspension retires a rig, not a store
+// something awake reads from.
+func nudgeMailSweepAwakeRigs(cfg *config.City, cityPath string) (awake []config.Rig, skipped []string) {
+	rigs := cityRigs(cfg)
+	asleep := suspendedRigStoreRoots(cfg, cityPath)
+	if len(asleep) == 0 {
+		return rigs, nil
+	}
+	awake = make([]config.Rig, 0, len(rigs))
+	for _, rig := range rigs {
+		if strings.TrimSpace(rig.Path) != "" && len(asleep[normalizePathForCompare(resolveStoreScopeRoot(cityPath, rig.Path))]) > 0 {
+			skipped = append(skipped, rig.Name)
+			continue
+		}
+		awake = append(awake, rig)
+	}
+	return awake, skipped
 }
 
 //nolint:unparam // compatibility wrapper retains the full nudgeState seam for tests
