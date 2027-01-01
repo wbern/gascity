@@ -26,6 +26,7 @@ go_test(
     srcs = [
         "dolt_test.go",
         "failure_artifacts_test.go",
+        "git_test.go",
         "loopback_probe_test.go",
         "outputfirewall_test.go",
         "path_test.go",
