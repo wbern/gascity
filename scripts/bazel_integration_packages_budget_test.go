@@ -248,7 +248,8 @@ func TestIntegrationPackagesFitsTheJobsBudget(t *testing.T) {
 // the second wave without lengthening its tail. Raised to 87 on 2027-01-01
 // for //internal/bootstrap/packs/core:core_test (its integration-tagged
 // escalation test, 23-29 s on the lane), which the BUILD sync added to
-// //test:integration_packages on 2026-11-13 without a shard entry here.
+// //test:integration_packages on 2026-11-13 without a shard entry here; at
+// 23-29 s it finishes inside the second wave and does not lengthen its tail.
 const integrationPackagesTwoWaveExceptionPinned = 87
 
 // checkIntegrationPackagesJobsBudget reports whether total (the lane's test
