@@ -116,13 +116,15 @@ const BAD_CURSOR: ToolResult = { text: "That cursor is not valid, so nothing was
 /** One look at one agent: its small session record, then (only if that says something may be new) its transcript. Used by anything-back and by the notice
  *  refresher. `words` is the reply's word count (set with a preview, kept out of the entry so anything-back's answer is unchanged). `shared`, when given, is
  *  consulted and filled with successful transcript reads only; anything-back never passes it. */
-export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHandle, c: Cursor, cache: Cache, budget?: (cap: number) => number, shared?: SharedTurnCache, until?: number): Promise<{ entry: Entry; fetched: boolean; words?: number }> {
+export async function assessHandle(d: Deps, who: WriteCtx | undefined, h: OpenHandle, c: Cursor, cache: Cache, budget?: (cap: number) => number, shared?: SharedTurnCache, until?: number): Promise<{ entry: Entry; fetched: boolean; words?: number; closed?: true }> {
   let detail: any = null, unreadable: string | undefined;
   try { detail = await d.gc.get(`/session/${encodeURIComponent(h.session)}`, {}, budget?.(3000)); }
   catch (e) { if (!(e instanceof GcError)) throw e; unreadable = e.kind; }
   const ref: SessionRef = detail && typeof detail === "object" ? { ...detail, id: h.session } : { id: h.session };
   const base = { name: clip(clean(labelOf(ref)), 60), session: h.session, handle: h.handle };
-  const done = (entry: Entry, fetched = false, words?: number) => ({ entry, fetched, ...(words === undefined ? {} : { words }) });
+  // Positive evidence that the session is gone: its own read says state closed, or answers 404. Any other failure proves nothing.
+  const closed = (detail && typeof detail === "object" && String((detail as { state?: unknown }).state ?? "").toLowerCase() === "closed") || unreadable === "not_found";
+  const done = (entry: Entry, fetched = false, words?: number) => ({ entry, fetched, ...(words === undefined ? {} : { words }), ...(closed ? { closed: true as const } : {}) });
   const v = readVerdict(d, who, ref);
   if (!v.ok) return done({ ...base, status: "not_readable", reason: v.reason });
   if (!detail || typeof detail !== "object") return done({ ...base, status: "state_unknown", reason: unreadable ?? "no_record" });

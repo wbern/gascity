@@ -3,7 +3,8 @@
 // shows it was delivered (src/catch-up-state.ts). Everything is read up to a watermark taken first, so what arrives mid-answer belongs to the next one.
 import { z } from "zod";
 import { GcError, type GcClient } from "./gc-client.js";
-import { listPages, type SessionRef } from "./sessions.js";
+import { listPages, type Page, type SessionRef } from "./sessions.js";
+import { readPending } from "./pending.js";
 import { clip, guard, plural, type ToolResult } from "./text.js";
 import { callerScope, visibleTo } from "./notices.js";
 import { ConversationUnavailable } from "./wait-transcript.js";
@@ -15,12 +16,11 @@ import {
 } from "./catch-up-read.js";
 import {
   TRANSCRIPT_PARALLEL, TRANSCRIPT_TIMEOUT_MS, buildBroken, buildLanded, buildMoving, buildNeedsYou, itemsOf, movingCandidates, sectionViews,
-  type MovingRead, type Section,
+  type MovingRead, type PendingDetail, type Section,
 } from "./catch-up-sections.js";
 import {
   NO_EARLIER_RECAP, TOP_ITEMS, UNCONFIRMED_SENTENCE, andList, decodePage, encodePage, fitVoice, headlineParts, pageVoice, ranked, relative, textBody, EXPAND_HINT, type Missing,
 } from "./catch-up-shape.js";
-import { recapOffer, type Offer } from "./recap-agent.js";
 import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 
@@ -46,6 +46,8 @@ interface Gathered {
   closed: { truncated: boolean; unreadTo?: Mark };
   gap: { read: boolean; failed: boolean; partialTo?: Mark; olderThanWeek: boolean };
   gapNext?: GapNext;
+  /** Recap level 1: how many notices of closed sessions this answer retired. */
+  noticesExpired?: number;
 }
 interface Cached { key: string; at: number; gathered: Gathered }
 const caches = new WeakMap<CatchUpStore, Map<string, Cached>>();
@@ -68,6 +70,44 @@ async function readMoving(d: Deps, hard: Hard, sessions: readonly SessionRef[]):
   return out;
 }
 
+const PENDING_READ_MS = 2_000;
+const PENDING_DETAIL_MAX = 20;
+const isClosed = (s: SessionRef | undefined): boolean => String((s as { state?: unknown } | undefined)?.state ?? "").toLowerCase() === "closed";
+
+/** Each city-wide pending entry's own /pending (kind, prompt, options, request_id), four at a time, within the shared budget. A read that fails is "unreadable"; a session with nothing pending is null; entries past the cap are not read. */
+async function readPendingDetails(d: Deps, hard: Hard, entries: readonly { session_id?: unknown }[]): Promise<Map<string, PendingDetail>> {
+  const out = new Map<string, PendingDetail>();
+  const ids = [...new Set(entries.map((e) => (typeof e.session_id === "string" ? e.session_id : "")).filter(Boolean))].slice(0, PENDING_DETAIL_MAX);
+  for (let i = 0; i < ids.length; i += TRANSCRIPT_PARALLEL) {
+    await Promise.all(ids.slice(i, i + TRANSCRIPT_PARALLEL).map(async (id) => {
+      const r = await leg(hard, () => readPending(d.gc, id, Math.min(PENDING_READ_MS, hard.left()), hard.signal));
+      out.set(id, r.ok ? (r.value ?? null) : "unreadable");
+    }));
+  }
+  return out;
+}
+
+/**
+ * Retires the notices of sessions that are closed, and only on positive evidence: the session list was read in full and lists the session as closed, or omits it while a
+ * closed-state read, also complete, names it. A failed or partial list retires nothing. Returns how many notices were retired.
+ */
+async function retireClosedSessions(d: Deps, hard: Hard, sess: Leg<Page<SessionRef>>): Promise<number> {
+  const store = d.noticeStore;
+  if (!store || !sess.ok || sess.value.partial || sess.value.truncated) return 0;
+  const wanted = [...new Set(store.unseen().map((n) => n.session))];
+  if (!wanted.length) return 0;
+  const listed = new Map(sess.value.items.map((s) => [s.id, s]));
+  const closed = new Set(wanted.filter((id) => isClosed(listed.get(id))));
+  const omitted = wanted.filter((id) => !listed.has(id));
+  if (omitted.length) {
+    const all = await leg(hard, () => listPages<SessionRef>(d.gc, "/sessions", { state: "closed" }, 5, 200, hard.left, hard.signal));
+    if (all.ok && !all.value.partial && !all.value.truncated) for (const s of all.value.items) if (omitted.includes(s.id)) closed.add(s.id);
+  }
+  let n = 0;
+  for (const id of closed) n += store.retireSession(id);
+  return n;
+}
+
 /** Reads every source for one window, in parallel legs under one shared budget, and builds the four sections. Never throws: a leg that fails is named in `blocked` or `unavailable`. */
 async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now: number; gap: Range | undefined }): Promise<Gathered> {
   const gc: GcClient = d.gc, hard = hardBudget();
@@ -82,7 +122,10 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const closedLeg = events("bead.closed", { from, through }, CLOSED_MAX_EVENTS, CLOSED_BUDGET_MS);
     const gapLeg = gap ? events("bead.closed", { from: gap.from, through: gap.to }, CLOSED_MAX_EVENTS, CLOSED_BUDGET_MS) : undefined;
     const sessionsLeg = leg(hard, () => listPages<SessionRef>(gc, "/sessions", {}, 5, 200, hard.left, hard.signal));
+    const level = d.recapLevel ?? 0;
     const pendingLeg = leg(hard, () => gc.get("/pending", {}, hard.left(), undefined, hard.signal));
+    // Level 1: the city-wide /pending names who is waiting (ids and kind only); each one's own /pending gives the prompt, the options and the request_id to answer with.
+    const detailLeg = level >= 1 ? pendingLeg.then((p) => (p.ok ? readPendingDetails(d, hard, itemsOf(p.value)) : undefined)) : Promise.resolve(undefined);
     const gatesLeg = leg(hard, () => listPages<any>(gc, "/beads", { type: "gate", status: "open" }, 3, 200, hard.left, hard.signal));
     const mailLeg = leg(hard, () => gc.get("/mail", { agent: d.mailAgent, status: "unread", limit: 50 }, hard.left(), undefined, hard.signal));
 
@@ -97,7 +140,9 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
       const c = movingCandidates(d, who, s.value.items, from);
       return { ...c, reads: await readMoving(d, hard, c.read) };
     });
-    const [failed, closed, gapRead, sess, pend, gates, mail, history, moving] = await Promise.all([failedLeg, closedLeg, gapLeg ?? Promise.resolve(undefined), sessionsLeg, pendingLeg, gatesLeg, mailLeg, historyLeg, movingLeg]);
+    const [failed, closed, gapRead, sess, pend, gates, mail, history, moving, pendingDetail] = await Promise.all([failedLeg, closedLeg, gapLeg ?? Promise.resolve(undefined), sessionsLeg, pendingLeg, gatesLeg, mailLeg, historyLeg, movingLeg, detailLeg]);
+    // Level 1: a closed session's notices are retired first (positive evidence only), so every reader of the notice store agrees from here on.
+    const noticesExpired = level >= 1 && d.noticeStore?.enabled ? await retireClosedSessions(d, hard, sess) : 0;
 
     const blocked: string[] = [], unavailable: string[] = [];
     const need = (ok: boolean, name: string) => { if (!ok) { blocked.push(name); unavailable.push(name); } };
@@ -122,6 +167,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const needs = buildNeedsYou(d, who, {
       sessions, pending: pend.ok ? itemsOf(pend.value) : [], notices, gates: gates.ok ? gates.value.items : [], mail: mail.ok ? itemsOf(mail.value) : [],
       mailTotal: mail.ok && typeof (mail.value as { total?: unknown }).total === "number" ? (mail.value as { total: number }).total : undefined, from, through,
+      ...(level >= 1 ? { level1: { detail: pendingDetail ?? new Map<string, PendingDetail>(), pendingOk: pend.ok && !(pend.value as { partial?: unknown } | undefined)?.partial } } : {}),
     });
     const broken = buildBroken(d, who, history?.failing ?? [], history?.recovered ?? [], seqs, sessions);
     const landed = buildLanded(d, who, closed.ok ? closed.value.events : [], gapRead?.ok ? gapRead.value.events : []);
@@ -137,6 +183,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
       closed: { truncated: closed.ok && !closed.value.reachedFrom, unreadTo: closed.ok ? closed.value.unreadTo : undefined },
       gap: { read: !!gapRead?.ok, failed: !!gapRead && !gapRead.ok, partialTo: gapRead?.ok && !gapRead.value.reachedFrom ? gapRead.value.unreadTo : undefined, olderThanWeek: gapOlder || gapClamped },
       ...(Object.keys(next).length ? { gapNext: next } : {}),
+      ...(noticesExpired ? { noticesExpired } : {}),
     };
   } finally { hard.stop(); }
 }
@@ -267,28 +314,27 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
         bookmarkState = usable ? "first_use" : source === "unavailable" ? "unavailable" : "none";
       }
       const gap = win.source === "bookmark" && !win.logReset ? state?.gap ?? undefined : undefined;
-      const offerRead = recapOffer(d, who);   // 1-2 GETs for the dig-deeper target, in parallel with the window's reads; it never throws and never blocks the pending
       const g = await gatherCached(win, gap);
-      const offer = await offerRead;
 
       // ---- pending: only a default answer, or a since that covers everything since the bookmark, and only when every blocking leg was read
       const covers = win.source === "bookmark" || win.source === "first_use" || (win.source === "since" && (!committed || win.from.at <= committed.at));
       const prefix = win.source === "bookmark" && state?.last_recap && !state.last_recap.confirmed ? UNCONFIRMED_SENTENCE : undefined;
       const pendingSet = usable && covers && !g.blocked.length && !!store!.begin(scope!, { from: win.from, through, answered_at: d.now().getTime(), ...(g.gapNext ? { gap_next: g.gapNext } : {}) });
-      return composeAnswer(voice, win, g, { pendingSet, prefix, offer, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) } });
+      return composeAnswer(voice, win, g, { pendingSet, prefix, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) } });
     }),
   }];
 }
 
 /** The answer for a window that has been read: spoken or text, with the same structuredContent either way. */
-function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; offer?: Offer; nowMs: number; ms?: number; bookmark: { state: string; reason?: string } }): ToolResult {
+function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; nowMs: number; ms?: number; bookmark: { state: string; reason?: string } }): ToolResult {
   const list = ranked(g.sections), rest = Math.max(0, list.length - TOP_ITEMS);
-  const headline = `${lead(win, o.nowMs, o.ms)}: ${headlineParts(g.sections, g.missing, { landedAtLeast: g.closed.truncated })}`;
+  const unreadMail = g.sections.find((s) => s.id === "needs_you")?.extra.unread_mail;   // level 1 only: mail is a count beside the headline parts, never in needs you
+  const headline = `${lead(win, o.nowMs, o.ms)}: ${headlineParts(g.sections, g.missing, { landedAtLeast: g.closed.truncated })}${typeof unreadMail === "number" && unreadMail > 0 ? `, ${unreadMail} unread mail` : ""}`;
   const notes = notesOf(g, { now: o.nowMs, cappedAtWeek: win.cappedAtWeek });
   const windowLine = `Window: ${iso(win.from.at)} to ${iso(win.through.at)} (events after ${win.from.seq} up to ${win.through.seq}).`;
   const text = voice
-    ? fitVoice({ prefix: o.prefix, headline, notes, items: list, rest, offer: o.offer?.say }).text
-    : textBody({ prefix: o.prefix, headline, window: windowLine, notes, sections: g.sections, expand: true, offer: o.offer ? `${o.offer.say} Use ask_for_recap.` : undefined });
+    ? fitVoice({ prefix: o.prefix, headline, notes, items: list, rest }).text
+    : textBody({ prefix: o.prefix, headline, window: windowLine, notes, sections: g.sections, expand: true });
   const moving = g.sections.find((s) => s.id === "moving")?.extra.unchecked ?? [];
   return {
     text: clip(text, 60_000),
@@ -299,8 +345,8 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
       sections: sectionViews(g.sections),
       top_items: list.slice(0, TOP_ITEMS).map((i) => i.id),
       more: rest,
+      ...(g.noticesExpired ? { notices_expired: g.noticesExpired } : {}),
       ...(rest ? { page: encodePage({ v: 1, from: win.from, through: win.through, offset: TOP_ITEMS }) } : {}),
-      ...(o.offer ? { dig_deeper: o.offer.structured } : {}),
       truncated: { closed_work: g.closed.truncated, moving_unchecked: moving, earlier_closed_work: !!g.gap.partialTo },
       unavailable: g.unavailable,
       untrusted: true,

@@ -1,0 +1,97 @@
+// Recap S1 (gcw-odsfd): a closed session's notices are retired once, in the notice store, so briefing, whos_next and catch_up agree, and only on positive evidence.
+import { describe, it, expect, afterEach } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { GcClient } from "../src/gc-client.js";
+import { SendMarkers } from "../src/reply-state.js";
+import { buildTools, type ToolDef, type ToolResult } from "../src/tools.js";
+import { ownerScope, SharedTurnCache } from "../src/anything-back.js";
+import { NoticeStore, answeredId } from "../src/notice-state.js";
+import { attachNotice, NoticeRefresher } from "../src/notices.js";
+
+const T0 = 1_800_000_000_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+const CLAUDE = "claude-static";
+const who = { client: "app", principal: CLAUDE, scopes: ["gc:read"] };
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+
+type Detail = "open" | "closed" | "404" | "503";
+function world(level: number | undefined) {
+  let t = T0;
+  let detail: Detail = "open";
+  const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: (async (url: string) => {
+    const m = /\/session\/([^/]+)(\/transcript)?$/.exec(new URL(url).pathname);
+    if (!m) return Response.json({});
+    if (m[2]) return Response.json({ id: m[1], format: "conversation", turns: [{ role: "assistant", text: "Report one is done.", timestamp: iso(T0 + 1_000) }] });
+    if (detail === "404") return new Response(JSON.stringify({ status: 404, detail: "not found" }), { status: 404 });
+    if (detail === "503") return new Response("{}", { status: 503 });
+    return Response.json({ id: m[1], alias: "luna", state: detail === "closed" ? "closed" : "active", running: detail !== "closed", turn: { state: "ended" }, activity: "idle", last_active: iso(T0 + 1_000) });
+  }) as unknown as typeof fetch });
+  const clock = { now: () => t, sleep: () => new Promise<void>(() => {}) };
+  const markers = new SendMarkers({ now: () => t });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recap-s1-")); dirs.push(dir);
+  const store = new NoticeStore({ file: path.join(dir, "notice-state.json"), now: () => t });
+  const refresher = new NoticeRefresher({ store, shared: new SharedTurnCache(), now: () => t });
+  const d: any = { gc, markers, mailAgent: "human", now: () => new Date(t), clock, defaultSession: "s1", scopeOf: ownerScope([CLAUDE]), attentionNotices: true, noticeStore: store, noticeRefresher: refresher, ...(level === undefined ? {} : { recapLevel: level }) };
+  const handle = markers.create(CLAUDE, "s1", T0);
+  const refresh = async () => { t += 11_000; await refresher.refresh(d, who, [CLAUDE]); };
+  return { d, store, handle, refresh, setDetail: (x: Detail) => { detail = x; }, id: answeredId(handle), advance: (ms: number) => { t += ms; } };
+}
+
+describe("the refresher retires a closed session's notices (level 1)", () => {
+  it("a session read that says closed retires its unseen answer, for whos_next and the hook alike", async () => {
+    const w = world(1);
+    await w.refresh();
+    expect(w.store.unseen().map((i) => i.id)).toEqual([w.id]);                     // the answer is news while the session is open
+    w.setDetail("closed");
+    await w.refresh();
+    expect(w.store.unseen()).toEqual([]);
+    expect(w.store.get(w.id)).toMatchObject({ seen: true, announced: true });
+    const hook = await attachNotice(w.d, who, { name: "list_sessions" } as Pick<ToolDef, "name" | "isWrite">, {}, { text: "ok", structured: { ok: true } } as ToolResult);
+    expect(hook).toBeUndefined();
+    const next = await buildTools(w.d, who).find((t) => t.name === "whos_next")!.handler({});
+    expect(next.text).not.toContain("luna");
+  });
+  it("a 404 for the session retires it too", async () => {
+    const w = world(1);
+    await w.refresh();
+    w.setDetail("404");
+    await w.refresh();
+    expect(w.store.unseen()).toEqual([]);
+  });
+  it("a failed read (503) proves nothing: the notice stays, unseen", async () => {
+    const w = world(1);
+    await w.refresh();
+    w.setDetail("503");
+    await w.refresh();
+    expect(w.store.unseen().map((i) => i.id)).toEqual([w.id]);
+  });
+  it("level 0 retires nothing, as before", async () => {
+    for (const level of [0, undefined]) {
+      const w = world(level);
+      await w.refresh();
+      w.setDetail("closed");
+      await w.refresh();
+      expect(w.store.unseen().map((i) => i.id), String(level)).toEqual([w.id]);
+    }
+  });
+});
+
+describe("NoticeStore.retireSession", () => {
+  it("marks that session's unseen items seen, closes its cursors, counts them, touches no other session, and a second call retires nothing", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recap-s1-store-")); dirs.push(dir);
+    const store = new NoticeStore({ file: path.join(dir, "notice-state.json"), now: () => T0 });
+    const h1 = `h${"1".repeat(8)}-1111-1111-1111-${"1".repeat(12)}`, h2 = `h${"2".repeat(8)}-2222-2222-2222-${"2".repeat(12)}`;
+    const item = (handle: string, session: string) => ({ id: answeredId(handle), kind: "answered" as const, rank: 1, agent: "luna", session, handle, since: T0, ref: "abcdef012345", summary: "x", untrusted: true as const });
+    store.upsert(item(h1, "s1"), T0 + 86_400_000); store.upsert(item(h2, "s2"), T0 + 86_400_000);
+    store.advanceCursor(h1, "abcdef012345", T0, T0 + 86_400_000, false);
+    expect(store.retireSession("s1")).toBe(1);
+    expect(store.get(answeredId(h1))).toMatchObject({ seen: true, announced: true });
+    expect(store.cursor(h1)?.closed).toBe(true);
+    expect(store.get(answeredId(h2))?.seen).toBe(false);
+    expect(store.retireSession("s1")).toBe(0);
+    expect(store.retireSession("nobody")).toBe(0);
+  });
+});

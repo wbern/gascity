@@ -16,14 +16,14 @@ const EXPECTED: Record<string, Row> = {
   whats_new: R, session_state: R, latest_reply: R, read_more: R, wait_for_reply: R, task_status: R, whos_next: R, unlock_status: R,
   list_external_sessions: R, peek_external_session: R,
   send_to_session: [false, true, true, false], respond_to_session: [false, true, true, false], stop_turn: [false, true, false, true],
-  spawn_session: [false, true, true, false], ask_for_recap: [false, true, true, false], mail_send: [false, true, true, false],
+  spawn_session: [false, true, true, false], mail_send: [false, true, true, false],
   mail_reply: [false, true, true, false], mail_mark_read: [false, true, false, true], bead_create: [false, true, false, false],
   bead_sling: [false, true, true, false], run_command: [false, true, true, false], send_to_external_session: [false, true, true, false],
   unlock: [false, false, false, false], lock_now: [false, false, false, true],
 };
 const GATED_READS = ["list_external_sessions", "peek_external_session"];
 const FROZEN_READS = ["briefing", "session_state", "what_is_working_on", "latest_reply", "read_more", "wait_for_reply", "whos_next", "catch_up", "unlock_status", ...GATED_READS];
-const KEEP_DESTRUCTIVE = ["send_to_session", "respond_to_session", "spawn_session", "mail_send", "mail_reply", "bead_sling", "ask_for_recap", "run_command", "send_to_external_session"];
+const KEEP_DESTRUCTIVE = ["send_to_session", "respond_to_session", "spawn_session", "mail_send", "mail_reply", "bead_sling", "run_command", "send_to_external_session"];
 
 const dirs: string[] = [];
 let s: Booted | undefined;
@@ -34,7 +34,7 @@ async function bootAllOn(scope: string) {
   s = await boot({ writes: { enabled: true }, stepup: { secret: Buffer.from("0123456789abcdefghij") }, shell: { cwd: dir },
     external: { sockets: ["ken"], exec: (async () => ({ stdout: "", stderr: "", code: 0 })) as any, debounceMs: 0 },
     callsPerMinute: 100_000, noticeStateFile: path.join(dir, "notice-state.json"), catchUpStateFile: path.join(dir, "catch-up-state.json"),
-    deps: { attentionNotices: true, catchUpOn: true, recapAgent: "recap", whatsNewFull: true, now: () => new Date("2026-12-25T12:00:00.000Z") } } as any);
+    deps: { attentionNotices: true, catchUpOn: true, recapLevel: 4, whatsNewFull: true, now: () => new Date("2026-12-25T12:00:00.000Z") } } as any);
   return s.tools((await s.login(CLAUDE, CB, scope)).token.access_token);
 }
 
@@ -60,7 +60,7 @@ describe("tool annotations", () => {
   });
 
   it("only the two gated external reads are both read-only and behind the write gate", () => {
-    const writeGated = ["send_to_session", "respond_to_session", "stop_turn", "spawn_session", "ask_for_recap", "mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling", "run_command", ...GATED_READS, "send_to_external_session"];
+    const writeGated = ["send_to_session", "respond_to_session", "stop_turn", "spawn_session", "mail_send", "mail_reply", "mail_mark_read", "bead_create", "bead_sling", "run_command", ...GATED_READS, "send_to_external_session"];
     const readOnlyWrites = writeGated.filter((n) => EXPECTED[n]![0]);
     expect(readOnlyWrites.sort()).toEqual([...GATED_READS].sort());
   });

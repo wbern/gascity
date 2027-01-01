@@ -103,7 +103,9 @@ export class NoticeRefresher {
     const known = store.cursor(h.handle);
     if (known?.closed && !store.get(id)) return;   // a closed cursor without an item: the person was already handed this answer (or the item was evicted after it was announced), so the handle is done
     const c: Cursor = { v: 1, seen: known ? { [h.handle]: known.replyId } : {}, at: known ? { [h.handle]: known.at } : {} };
-    const { entry, words } = await assessHandle(d, who, h, c, new Map(), (cap) => cap, shared);
+    const { entry, words, closed } = await assessHandle(d, who, h, c, new Map(), (cap) => cap, shared);
+    // Recap level 1: the session's own read says it is closed (or 404): its notices are retired for every reader of the store, once, on positive evidence only.
+    if (closed && (d.recapLevel ?? 0) >= 1) { store.retireSession(h.session); return; }
     if (entry.status === "nothing_new" && entry.turn_state === "ended") { if (known) store.closeCursor(h.handle); return; }   // a read took progress or the final reply and the turn is over with nothing newer: done
     if (entry.status !== "answered" || typeof entry.reply_id !== "string" || typeof entry.preview !== "string") return;
     const at = Date.parse(String(entry.at));

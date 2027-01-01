@@ -10,6 +10,7 @@ import { clean, clip, plural } from "./text.js";
 import type { Deps } from "./tools.js";
 import { deriveState, type Turn } from "./voice.js";
 import type { StoredNotice } from "./notice-state.js";
+import { isQuestion, type Pending } from "./pending.js";
 
 export const SECTION_IDS = ["needs_you", "broken", "landed", "moving"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
@@ -50,19 +51,25 @@ const lastSegment = (s: string): string => s.slice(s.lastIndexOf("/") + 1);
 
 // ---------------------------------------------------------------- needs you
 
+/** What the per-session /pending read said about one city-wide pending entry: the live interaction, none (it cleared), or "unreadable". */
+export type PendingDetail = Pending | null | "unreadable";
+
 export interface NeedsInput {
   sessions: readonly SessionRef[];
-  pending: readonly { session_id?: unknown }[];
+  pending: readonly { session_id?: unknown; request_id?: unknown; kind?: unknown }[];
   notices: readonly StoredNotice[];
   gates: readonly any[];
   mail: readonly any[];
   mailTotal: number | undefined;
   from: Mark;
   through: Mark;
+  /** Recap level 1 or more: what needs the person is only what they must act on (see buildNeedsYouL1). Absent or 0: the section as it always was. */
+  level1?: { detail: ReadonlyMap<string, PendingDetail>; pendingOk: boolean };
 }
 
 /** Open interactions and unseen notices (current state), then human decisions and unread mail dated inside the window. Older ones are counts. */
 export function buildNeedsYou(d: Deps, who: Parameters<typeof readVerdict>[1], i: NeedsInput): Section {
+  if (i.level1) return buildNeedsYouL1(d, who, i, i.level1);
   const items: Item[] = [];
   const byId = new Map(i.sessions.map((s) => [s.id, s]));
   const nameOf = (s: SessionRef): string => spokenName(s);
@@ -102,6 +109,61 @@ export function buildNeedsYou(d: Deps, who: Parameters<typeof readVerdict>[1], i
   }
   const total = i.mailTotal ?? i.mail.length;
   return { id: "needs_you", items, extra: { older_decisions: olderDecisions, older_unread_mail: Math.max(0, total - fresh.length) } };
+}
+
+/**
+ * Recap level 1. Needs you is only what the person must act on: a question or a permission an agent is waiting on (each with the request_id that answers it), and an open
+ * human decision. Answered notices and mail are never here (mail is a count, `unread_mail`, outside the list). The list of who is waiting is the city-wide /pending; each
+ * entry's kind, prompt and options come from that session's own /pending, because the city-wide one carries only ids. An entry the session no longer shows is dropped; one
+ * whose session could not be read stays, marked `unconfirmed`. A needs_you notice is merged into its pending by session and request_id, and is listed on its own only when the
+ * city-wide /pending could not be read (then `unconfirmed` too). A notice about a question that is no longer pending is dropped.
+ */
+function buildNeedsYouL1(d: Deps, who: Parameters<typeof readVerdict>[1], i: NeedsInput, l1: NonNullable<NeedsInput["level1"]>): Section {
+  const items: Item[] = [];
+  const byId = new Map(i.sessions.map((s) => [s.id, s]));
+  const nameOf = (s: SessionRef): string => spokenName(s);
+  const seen = new Set<string>();
+  const waiting = (id: string, requestId: string, kind: "question" | "permission", name: string, detail: Pending | undefined): Item => {
+    const view: Record<string, unknown> = { kind, session_id: id, name, request_id: requestId, ...(detail ? { prompt: field(detail.prompt), ...(kind === "question" ? { options: detail.options.map((o) => field(o)) } : {}) } : { unconfirmed: true }), untrusted: true };
+    const asked = detail?.prompt ? `: ${field(detail.prompt)}` : "";
+    const how = kind === "question" ? "has a question" : "needs your permission";
+    const opts = kind === "question" && detail?.options.length ? ` Options: ${detail.options.map((o) => field(o)).join(", ")}.` : "";
+    return { id: `pending:${id}`, section: "needs_you", view, line: `${kind === "question" ? "Question" : "Permission"} from ${name} (${id}, request ${requestId})${detail ? asked : " (not confirmed)"}${opts}`,
+      speak: () => ({ lead: `${name} ${how}`, ...(detail?.prompt ? { text: detail.prompt } : {}) }) };
+  };
+  for (const p of i.pending) {
+    const id = str(p.session_id);
+    if (!id) continue;
+    const s = byId.get(id) ?? { id };
+    if (!readVerdict(d, who, s).ok) continue;
+    const detail = l1.detail.get(id);
+    if (detail === null) continue;                                  // the session shows nothing pending any more: the city-wide entry was stale
+    seen.add(id);
+    if (detail && detail !== "unreadable") items.push(waiting(id, detail.request_id, isQuestion(detail) ? "question" : "permission", nameOf(s), detail));
+    else items.push(waiting(id, str(p.request_id), str(p.kind) === "question" ? "question" : "permission", nameOf(s), undefined));
+  }
+  if (!l1.pendingOk) {
+    for (const n of i.notices) {
+      if (n.kind !== "needs_you" || seen.has(n.session)) continue;
+      if (!readVerdict(d, who, asRef(n.agent, n.session)).ok) continue;
+      const name = spokenName(asRef(n.agent, n.session));
+      seen.add(n.session);
+      items.push({ id: `pending:${n.session}`, section: "needs_you", view: { kind: "question", session_id: n.session, name: n.agent, request_id: n.ref, unconfirmed: true, untrusted: true },
+        line: `Question from ${n.agent} (${n.session}, request ${n.ref}) (not confirmed)`, speak: () => ({ lead: `${name} has a question` }) });
+    }
+  }
+  const created = (b: any): number => Date.parse(str(b.created_at));
+  const inWindow = (at: number): boolean => at > i.from.at && at <= i.through.at;
+  const human = i.gates.filter((b) => str(b.await_type) === "human" && str(b.status ?? "open") !== "closed");
+  const decisions = human.filter((b) => inWindow(created(b))).sort((a, b) => created(b) - created(a));
+  for (const b of decisions) {
+    const question = decisionQuestion(b, d.ownerName) || "a decision";
+    items.push({ id: `decision:${str(b.id)}`, section: "needs_you",
+      view: { kind: "decision", bead: str(b.id), question: field(question), asked_by: str(b.created_by ?? b.from) || undefined, created_at: str(b.created_at), untrusted: true },
+      line: `Decision ${str(b.id)} (${str(b.created_at)}): ${field(question)}`, speak: () => ({ lead: "Decision", text: question }) });
+  }
+  const unread = i.mailTotal ?? i.mail.length;
+  return { id: "needs_you", items, extra: { older_decisions: human.length - decisions.length, unread_mail: unread } };
 }
 
 // ---------------------------------------------------------------- broken

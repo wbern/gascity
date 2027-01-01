@@ -59,17 +59,17 @@ interface Settings {
   stepup: undefined | { idleMs: number; maxMs: number };
   shellTimeoutMs: number | undefined; external: boolean; unified: boolean; transcript: boolean;
   notices: boolean; noticesMidWait: boolean; ambientNotices: boolean;
-  catchUpOn: boolean; recapAgent: string | undefined;
+  catchUpOn: boolean; recapLevel: number | undefined;
   catalog: boolean; whatsNewFull: boolean; voiceQuietFollow: boolean; voiceReplyBudget: boolean;
   voiceHoldS: number | undefined;
 }
 const ALL_OFF: Settings = {
   writes: false, domainWrites: false, stepup: undefined, shellTimeoutMs: undefined, external: false, unified: false, transcript: false, notices: false, noticesMidWait: false, ambientNotices: false,
-  catchUpOn: false, recapAgent: undefined, catalog: false, whatsNewFull: false, voiceQuietFollow: false, voiceReplyBudget: false, voiceHoldS: undefined,
+  catchUpOn: false, recapLevel: undefined, catalog: false, whatsNewFull: false, voiceQuietFollow: false, voiceReplyBudget: false, voiceHoldS: undefined,
 };
 const ALL_ON: Settings = {
   writes: true, domainWrites: true, stepup: { idleMs: 1_800_000, maxMs: 14_400_000 }, shellTimeoutMs: 45_000, external: true, unified: true, transcript: true, notices: true, noticesMidWait: true, ambientNotices: true,
-  catchUpOn: true, recapAgent: "recap", catalog: true, whatsNewFull: true, voiceQuietFollow: true, voiceReplyBudget: true, voiceHoldS: 90,
+  catchUpOn: true, recapLevel: 4, catalog: true, whatsNewFull: true, voiceQuietFollow: true, voiceReplyBudget: true, voiceHoldS: 90,
 };
 const READ = { client: "app", principal: "p", fam: "f", scopes: ["gc:read"] };
 const WRITER = { client: "app", principal: "p", fam: "f", scopes: ["gc:read", WRITE_SCOPE] };
@@ -83,7 +83,7 @@ function depsFor(o: Settings): Deps {
   const store = new NoticeStore({ file: path.join(noticeDir, "notice-state.json") });
   const d: Deps = {
     gc, mailAgent: "human", now: () => new Date(0), markers, catalog: o.catalog, whatsNewFull: o.whatsNewFull, voiceQuietFollow: o.voiceQuietFollow,
-    voiceReplyBudget: o.voiceReplyBudget, voiceHoldS: o.voiceHoldS, catchUpOn: o.catchUpOn, recapAgent: o.recapAgent,
+    voiceReplyBudget: o.voiceReplyBudget, voiceHoldS: o.voiceHoldS, catchUpOn: o.catchUpOn, recapLevel: o.recapLevel,
     ...(o.writes ? { writes: new WriteGate(gc, { enabled: true, domainWrites: o.domainWrites }, audit) } : {}),
     ...(o.notices ? { attentionNotices: true, noticesMidWait: o.noticesMidWait, ambientNotices: o.ambientNotices, noticeStore: store, noticeRefresher: new NoticeRefresher({ store, shared: new SharedTurnCache() }) } : {}),
     ...(stepup ? { stepup } : {}),
@@ -130,12 +130,12 @@ const flips = (base: Settings, over: Partial<Settings>[]): [string, Settings][] 
 const FLIPS_FROM_OFF: Partial<Settings>[] = [
   { writes: true }, { writes: true, domainWrites: true }, { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 } },
   { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, shellTimeoutMs: 30_000 }, { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, external: true }, { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, external: true, unified: true }, { writes: true, stepup: { idleMs: 60_000, maxMs: 120_000 }, external: true, unified: true, transcript: true },
-  { notices: true }, { notices: true, noticesMidWait: true }, { notices: true, ambientNotices: true }, { catchUpOn: true }, { catchUpOn: true, writes: true, recapAgent: "recap" },
+  { notices: true }, { notices: true, noticesMidWait: true }, { notices: true, ambientNotices: true }, { catchUpOn: true }, { catchUpOn: true, writes: true, recapLevel: 4 },
   { catalog: true }, { whatsNewFull: true }, { voiceQuietFollow: true }, { voiceReplyBudget: true }, { voiceHoldS: 21 }, { voiceHoldS: 120 },
 ];
 const FLIPS_FROM_ON: Partial<Settings>[] = [
   { writes: false }, { domainWrites: false }, { stepup: undefined }, { stepup: { idleMs: 60_000, maxMs: 120_000 } }, { shellTimeoutMs: 120_000 }, { shellTimeoutMs: undefined },
-  { external: false }, { unified: false }, { transcript: false }, { notices: false }, { noticesMidWait: false }, { ambientNotices: false }, { catchUpOn: false }, { recapAgent: undefined }, { catalog: false },
+  { external: false }, { unified: false }, { transcript: false }, { notices: false }, { noticesMidWait: false }, { ambientNotices: false }, { catchUpOn: false }, { recapLevel: undefined }, { catalog: false },
   { whatsNewFull: false }, { voiceQuietFollow: false }, { voiceReplyBudget: false }, { voiceHoldS: undefined }, { voiceHoldS: 21 }, { voiceHoldS: 120 },
 ];
 
@@ -158,7 +158,7 @@ describe("unit matrix: no tool is served in two forms", () => {
     const stepups = [undefined, { idleMs: 60_000, maxMs: 120_000 }, { idleMs: 1_800_000, maxMs: 14_400_000 }];
     let n = 0;
     for (const voiceHoldS of [undefined, 21, 90, 120]) for (const stepup of stepups) for (const catchUpOn of [false, true]) {
-      const d = depsFor({ ...ALL_ON, stepup, shellTimeoutMs: stepup ? ALL_ON.shellTimeoutMs : undefined, external: stepup !== undefined, voiceHoldS, catchUpOn, recapAgent: catchUpOn ? "recap" : undefined });
+      const d = depsFor({ ...ALL_ON, stepup, shellTimeoutMs: stepup ? ALL_ON.shellTimeoutMs : undefined, external: stepup !== undefined, voiceHoldS, catchUpOn, recapLevel: catchUpOn ? 4 : undefined });
       for (const modern of [false, true]) for (const who of [READ, WRITER]) { seen.add(`hold=${voiceHoldS} stepup=${JSON.stringify(stepup)} catchUp=${catchUpOn}`, d, who, modern); n++; }
     }
     expect(n).toBe(96);
@@ -211,7 +211,7 @@ async function bootAllOn() {
   return boot({ writes: { enabled: true }, stepup: { secret: SECRET }, shell: { cwd: dir, timeoutMs: 45_000 }, external: { sockets: ["ken"], exec: (async () => ({ stdout: "", stderr: "", code: 0 })) as any, debounceMs: 0 },
     callsPerMinute: 100_000, replyStateFile: path.join(dir, "reply-state.json"), sendJournalFile: path.join(dir, "send-journal.json"), tasksFile: path.join(dir, "tasks.json"),
     noticeStateFile: path.join(dir, "notice-state.json"), catchUpStateFile: path.join(dir, "catch-up-state.json"),
-    deps: { attentionNotices: true, noticesMidWait: true, catchUpOn: true, recapAgent: "recap", whatsNewFull: true, voiceHoldS: 90, voiceQuietFollow: true, now: () => new Date(0) } } as any, dir);
+    deps: { attentionNotices: true, noticesMidWait: true, catchUpOn: true, recapLevel: 4, whatsNewFull: true, voiceHoldS: 90, voiceQuietFollow: true, now: () => new Date(0) } } as any, dir);
 }
 async function bootGc3Like() {
   const dir = tmp();

@@ -9,7 +9,6 @@ import { createApp, listen } from "./app.js";
 import { validateChatgptRedirects, type ChatgptClientSpec } from "./oauth.js";
 import { parseAmbientAgents } from "./notice-ambient.js";
 import { DEFAULT_WRITE_DENY, globMatch, validatePatterns, type WriteConfig } from "./writes.js";
-import { RECAP_AGENT_NAME } from "./recap-agent.js";
 import { validateExtraRedirects } from "./dcr.js";
 import { resolveCity } from "./city.js";
 import { resolveNetwork, resolveMcpPath, resolveIssuerPath, resolvePort } from "./netconfig.js";
@@ -208,14 +207,15 @@ console.error(`gc-mcp: whats_new full window ${whatsNewFullOn ? "ON" : "off"}`);
 let catchUpOn: boolean;
 try { catchUpOn = flag("GC_MCP_CATCH_UP", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 console.error(`gc-mcp: catch up ${catchUpOn ? "ON (state catch-up-state.json)" : "off"}`);
-// Recap agent, unset by default: the agent ask_for_recap and catch_up's "dig deeper" offer ask (src/recap-agent.ts). It needs catch-up and writes, and an agent on the
-// write deny list is dropped, because every request to it would be refused.
-let recapAgent = (process.env.GC_MCP_RECAP_AGENT ?? "").trim() || undefined;
-if (recapAgent && !RECAP_AGENT_NAME.test(recapAgent)) { console.error("gc-mcp: GC_MCP_RECAP_AGENT must be a plain session name"); process.exit(2); }
-const recapNoEffect = recapAgent === undefined ? undefined : !catchUpOn ? "GC_MCP_CATCH_UP is off" : !writes ? "writes are off" : undefined;
-if (recapAgent && recapNoEffect) { console.error(`gc-mcp: GC_MCP_RECAP_AGENT ${recapAgent} has no effect: ${recapNoEffect}`); recapAgent = undefined; }
-else if (recapAgent && (writes?.deny ?? DEFAULT_WRITE_DENY).some((p) => globMatch(p, recapAgent!))) { console.error(`gc-mcp: WARNING: GC_MCP_RECAP_AGENT ${recapAgent} is on the write deny list, so it is dropped`); recapAgent = undefined; }
-console.error(`gc-mcp: recap agent: ${recapAgent ?? "none"}`);
+// GC_MCP_RECAP_AGENT (the agent ask_for_recap and catch_up's "dig deeper" offer asked) is removed. A host that still sets it (the infra renders it until its own follow-up lands) starts normally.
+if ((process.env.GC_MCP_RECAP_AGENT ?? "").trim()) console.error("gc-mcp: GC_MCP_RECAP_AGENT is removed and ignored; remove it");
+// Recap level, 0 (default) to 4: 0 leaves catch_up's results as they were; 1 adds the tightened needs-you and closed-session notice rules (recap S1). Anything else refuses to start.
+let recapLevel = 0;
+{
+  const raw = (process.env.GC_MCP_RECAP_LEVEL ?? "").trim();
+  if (raw !== "") { if (!/^[0-4]$/.test(raw)) { console.error(`gc-mcp: GC_MCP_RECAP_LEVEL must be 0, 1, 2, 3 or 4 (got ${JSON.stringify(raw).slice(0, 40)})`); process.exit(2); } recapLevel = Number(raw); }
+}
+console.error(`gc-mcp: recap level ${recapLevel}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -244,7 +244,7 @@ const { app } = createApp({
     catalog,
     whatsNewFull: whatsNewFullOn,
     catchUpOn,
-    recapAgent,
+    recapLevel,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,

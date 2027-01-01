@@ -142,6 +142,24 @@ export class NoticeStore {
     if (this.off || !this.items.has(id)) return false;
     return this.commit(() => { this.items.delete(id); });
   }
+  /**
+   * The session is closed: every unseen item of it is marked seen (so briefing, whos_next and catch_up, which all read unseen(), stop offering it) and the cursors of its
+   * handles are closed. Only ever called on positive evidence that the session is closed. Returns how many unseen items it retired.
+   */
+  retireSession(session: string): number {
+    this.expire();
+    if (this.off) return 0;
+    const items = [...this.items.values()].filter((i) => i.session === session);
+    if (!items.length) return 0;
+    const unseen = items.filter((i) => !i.seen);
+    const open = items.filter((i) => { const c = this.cursors.get(i.handle); return c !== undefined && !c.closed; });
+    if (!unseen.length && !open.length) return 0;
+    this.commit(() => {
+      for (const i of unseen) this.items.set(i.id, { ...i, announced: true, seen: true });
+      for (const i of open) { const c = this.cursors.get(i.handle); if (c) this.cursors.set(i.handle, { ...c, closed: true }); }
+    });
+    return unseen.length;
+  }
   /** Mark every item matching the predicate seen, in one save. */
   markSeenWhere(match: (i: StoredNotice) => boolean): number {
     this.expire();

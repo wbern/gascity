@@ -74,25 +74,15 @@ describe("the pick and the budget", () => {
     expect(squeezed.text.length).toBeLessThan(wide.text.length);
   });
 
-  it("never cuts the unconfirmed sentence, the notes or the offer, and still speaks two items in 400 characters with all three present", () => {
+  it("never cuts the unconfirmed sentence or the notes, and still speaks two items in 400 characters", () => {
     const items = ranked([none("needs_you"), broken(2), none("landed"), moving(2)]);
-    const offer = "Want overseer to dig deeper?";
-    const out = fitVoice({ prefix: UNCONFIRMED_SENTENCE, headline: HEADLINE, notes: [], items, rest: 2, offer });
+    const out = fitVoice({ prefix: UNCONFIRMED_SENTENCE, headline: HEADLINE, notes: [], items, rest: 2 });
     expect(out.text.length).toBeLessThanOrEqual(BRIEFING_MAX);
     expect(out.spoken.length).toBeGreaterThanOrEqual(2);
     expect(out.text.startsWith(`${UNCONFIRMED_SENTENCE} Since you caught up`)).toBe(true);
-    expect(out.text.endsWith(offer)).toBe(true);
     expect(out.text).toContain("Want more? 2 more.");
     const withNotes = fitVoice({ headline: HEADLINE, notes: ["I couldn't read mail, so I'll cover this stretch again next time."], items, rest: 2 }, 300);
     expect(withNotes.text).toContain("I couldn't read mail, so I'll cover this stretch again next time.");
-  });
-
-  it("still speaks two items with the unconfirmed sentence and the busy-and-queue offer, the busy line must fit like the idle one", () => {
-    const items = ranked([none("needs_you"), broken(2), none("landed"), moving(2)]);
-    const out = fitVoice({ prefix: UNCONFIRMED_SENTENCE, headline: HEADLINE, notes: [], items, rest: 2, offer: "overseer is busy; queue it?" });
-    expect(out.text.length).toBeLessThanOrEqual(BRIEFING_MAX);
-    expect(out.spoken.length).toBeGreaterThanOrEqual(2);
-    expect(out.text.endsWith("overseer is busy; queue it?")).toBe(true);
   });
 
   it("keeps the unconfirmed sentence at 45 characters or fewer", () => { expect(UNCONFIRMED_SENTENCE.length).toBeLessThanOrEqual(45); });

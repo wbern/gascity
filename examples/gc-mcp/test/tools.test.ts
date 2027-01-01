@@ -209,3 +209,8 @@ describe("the supervisor client: reads are GET-only, the only mutations are the 
     expect(methods).toEqual(["get", "send", "write"]);
   });
 });
+
+it("whats_new description says it is not a recap and names catch_up (recap S1)", () => {
+  const d = buildTools({ gc: new GcClient({ baseUrl: "http://127.0.0.1:1", city: "c", fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch }), mailAgent: "human", now: () => new Date() } as any, { client: "c", scopes: ["gc:read"] }).find((t) => t.name === "whats_new")!.description;
+  expect(d).toBe("Use only when the person asks for raw event counts by type, for example to debug the event log. Not a recap: for what happened, what's new or what did I miss, use catch_up, or briefing when catch_up is not listed.");
+});

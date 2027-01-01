@@ -52,7 +52,6 @@ export const TOOL_MANIFEST: Readonly<Record<string, ToolManifestEntry>> = {
   read_more: { cli: LOGS, api: [SESSIONS, SESSION, PENDING, TRANSCRIPT], spoken: true },
   read_session: { cli: LOGS, api: [SESSIONS, SESSION, PENDING, TRANSCRIPT], spoken: true },
   read_skill: { cli: null, reason: "gc skill list names skills but no gc command prints a skill's files", api: [SKILLS, g("skill-by-name")], spoken: true },
-  ask_for_recap: { cli: "gc session submit {agent} <message> --intent follow_up", api: ["submit-session", SESSIONS, SESSION, PENDING], spoken: true },
   ready_work: { cli: "gc ready", api: [g("beads-ready-summary"), STATUS] },
   respond_to_session: { cli: null, reason: "no gc command answers an agent's pending permission or question", api: ["respond-session", SESSIONS, PENDING], spoken: true },
   run_command: { cli: null, reason: "runs a shell command on this host, which is not a gc command", api: [] },

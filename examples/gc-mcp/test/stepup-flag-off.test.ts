@@ -1,5 +1,6 @@
 // GC_MCP_STEPUP_TOTP unset must leave the server exactly as it was. The digests below were recorded from 41e57253e8 (the
 // Re-recorded for gcw-e2p74 (C8): mail_send's description and its `to` field now say to use the full name from list_sessions; only the write-token digests moved, every read digest is unchanged.
+// Re-recorded for gcw-odsfd (recap S1): whats_new's description says it counts raw events and is not a recap; the read and write digests moved and nothing else changed (frozen-tools.json is untouched).
 // commit this feature branches from) BEFORE any step-up code existed: tools/list for each kind of token, the consent page and
 // the protected-resource metadata. Any byte that changes in what a client sees fails here. Re-recorded once for a deliberate
 // tool-description change for gcw-pswkf: wait_for_reply (final answer vs interim progress), briefing (format: text|voice) and read_more (recent_replies); and again for gcw-0un4k: the write tools send_to_session and respond_to_session (answering a question with select) and the new stop_turn; then respond_to_session again for dismiss. Re-recorded for gcw-1ocss (MCP SDK v2): only the SDK's framing moved, every tool
@@ -27,16 +28,16 @@ import { boot, CB, CLAUDE, digestTools, GPT, GPT_CB, type Booted } from "./fixtu
 const listed = async (token: string) => (await s!.tools(token)).filter((t: any) => t.name !== "spawn_session");
 
 const BASELINE = {
-  writesOffRead: "199ad5527fcf306b8d54059ffd4782fe6b90da1c8f6443ee28769f23d1676305",
-  writesOnRead: "199ad5527fcf306b8d54059ffd4782fe6b90da1c8f6443ee28769f23d1676305",
-  writesOnWrite: "4d2ea51b9725b077dd6957b296b8ef56f75cdb1a141e0b39a4a5fdbcd34f27f4",
-  writesOnWriteChatgpt: "4d2ea51b9725b077dd6957b296b8ef56f75cdb1a141e0b39a4a5fdbcd34f27f4",
+  writesOffRead: "9c3f30199d5f1168bfb53c6d8b5d8d71b4a72e334c23fc0350de3e8a596948b1",
+  writesOnRead: "9c3f30199d5f1168bfb53c6d8b5d8d71b4a72e334c23fc0350de3e8a596948b1",
+  writesOnWrite: "1c524ebf58399ed48d64262e347aabdbacfa03a7ce3defa68bfb71d0d5c03b18",
+  writesOnWriteChatgpt: "1c524ebf58399ed48d64262e347aabdbacfa03a7ce3defa68bfb71d0d5c03b18",
   spawnSessionTool: "70c3f2748769e72da205bf29506ff4f4bbc806877c05457c3429efb108c19925",   // gcw-lfhh4: spawn_session alone
 };
 // The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, with the current voice description.
 const BEFORE_GCW_62LLZ = {
-  read: "ec71d8758abfa150797c60568c82048f2bd4299d664e5f8f9af044b860e0ba0d",
-  write: "a19862c471e6b9c98a402ec1f62f4bb2fd279a63ca5bffa99e43b9625784af10",
+  read: "6c483046277601a188ed58cea2369c93f77e5880c6e544ca34a12e05a8046f10",
+  write: "483de5c2cfa84ab2a02dbdc0d95e198d68377a4d0cdd732ad61b53007f085587",
 };
 
 let s: Booted | undefined;

@@ -32,6 +32,8 @@ export interface CityOpts {
   detail?: Record<string, Record<string, unknown>>;   // GET /session/{id} by id (state, turn, submission_capabilities...); an id not listed is 404, as before
   sessionPending?: Record<string, unknown>;           // GET /session/{id}/pending by id: the pending interaction, when one is open
   failDetail?: string[];                              // ids whose GET /session/{id} answers 503
+  failSessionPending?: string[];                      // ids whose GET /session/{id}/pending answers 503
+  closedSessions?: Record<string, unknown>[];         // GET /sessions?state=closed (the default list does not include them)
 }
 export interface Turn { role: string; text: string; timestamp?: string }
 export interface Post { path: string; body: Record<string, unknown>; key: string }
@@ -122,6 +124,7 @@ export function catchUpCity(o: CityOpts = {}): City {
       return ok({ items: list.slice(start, start + limit), total: Math.min(limit, list.length), next_cursor: next });
     }
     if (p === "/orders/history") { const h = history[q.scoped_name ?? ""]; return ok({ entries: (h ?? []).slice(0, Number(q.limit)) }); }
+    if (p === "/sessions" && q.state === "closed") return ok({ items: o.closedSessions ?? [], total: (o.closedSessions ?? []).length });
     if (p === "/sessions") return ok({ items: sessions, total: sessions.length });
     if (p === "/pending") return ok({ items: o.pending ?? [], total: (o.pending ?? []).length });
     if (p === "/beads") return ok({ items: q.type === "gate" ? gates : [], total: q.type === "gate" ? gates.length : 0 });
@@ -129,6 +132,7 @@ export function catchUpCity(o: CityOpts = {}): City {
     const detail = /^\/session\/([^/]+)$/.exec(p), pend = /^\/session\/([^/]+)\/pending$/.exec(p);
     if (detail && o.failDetail?.includes(detail[1])) return new Response("{}", { status: 503 });
     if (detail && o.detail?.[detail[1]]) return ok({ id: detail[1], ...o.detail[detail[1]] });
+    if (pend && o.failSessionPending?.includes(pend[1])) return new Response("{}", { status: 503 });
     if (pend && o.detail?.[pend[1]]) return ok({ pending: o.sessionPending?.[pend[1]] ?? null });
     const m = /^\/session\/([^/]+)\/transcript$/.exec(p);
     if (m) { o.onTranscript?.(city); return ok({ id: m[1], format: "conversation", turns: transcripts[m[1]] ?? [], pagination: { has_older_messages: false } }); }

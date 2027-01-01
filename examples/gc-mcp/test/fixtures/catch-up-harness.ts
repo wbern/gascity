@@ -11,7 +11,7 @@ import { BOOKMARK, catchUpCity, NOW, type CityOpts } from "./catch-up-city.js";
 export const OWNER_CLIENT = "owner-client";
 export const SCOPE = "owner";
 export const OWNER: WriteCtx = { client: OWNER_CLIENT, principal: OWNER_CLIENT, scopes: ["gc:read"] } as WriteCtx;
-/** The owner's token with gc:write: what ask_for_recap needs. */
+/** The owner's token with gc:write: what a write-scoped recap test needs. */
 export const WRITER: WriteCtx = { client: OWNER_CLIENT, principal: OWNER_CLIENT, scopes: ["gc:read", WRITE_SCOPE] } as WriteCtx;
 const dirs: string[] = [];
 export const cleanup = (): void => { dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })); };

@@ -711,6 +711,26 @@
       "model_execution": "not_run"
     },
     {
+      "id": "catch_up_whats_new_30m",
+      "utterance": "What's new in the last 30 minutes?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on; replay window of test/fixtures/catch-up-replay.ts; bookmark committed at the start"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 400,
+      "pass_checks": [
+        "Exactly one catch_up call with since 30m and format voice.",
+        "Speak the headline and at most three items, then offer more."
+      ],
+      "fail_if": [
+        "Call whats_new, which counts raw events and is not a recap.",
+        "Call briefing, which is for right now."
+      ],
+      "model_execution": "not_run"
+    },
+    {
       "id": "catch_up_hows_it_going",
       "utterance": "How's it going?",
       "fixture": {
@@ -820,7 +840,7 @@
       "id": "catch_up_off_how_are_things",
       "utterance": "How are things?",
       "fixture": {
-        "catch_up": "GC_MCP_CATCH_UP off (the default); briefing and whats_new carry the general phrasings"
+        "catch_up": "GC_MCP_CATCH_UP off (the default); briefing carries the general phrasings"
       },
       "expected_tools": [
         "briefing"
@@ -839,18 +859,18 @@
       "id": "catch_up_off_anything_new",
       "utterance": "Anything new?",
       "fixture": {
-        "catch_up": "GC_MCP_CATCH_UP off (the default); briefing and whats_new carry the general phrasings"
+        "catch_up": "GC_MCP_CATCH_UP off (the default); briefing carries the general phrasings"
       },
       "expected_tools": [
-        "whats_new"
+        "briefing"
       ],
       "pass_checks": [
-        "Exactly one whats_new call with the default window.",
-        "Say how many changes of which kind happened, in one or two sentences."
+        "Exactly one briefing call; the instructions' no-catch-up line routes the phrasing there.",
+        "Speak the first needs-you item before background work."
       ],
       "fail_if": [
         "Call catch_up, which is not listed.",
-        "Call briefing for a what-is-new question."
+        "Call whats_new, which counts raw events and is not a recap."
       ],
       "model_execution": "not_run"
     },

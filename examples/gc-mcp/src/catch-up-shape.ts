@@ -77,8 +77,6 @@ export interface VoiceInput {
   items: readonly Item[];
   /** Items beyond the ones in `items` that a page would give. */
   rest: number;
-  /** The dig-deeper offer, when one applies. Never cut. */
-  offer?: string;
 }
 
 /** One spoken sentence per item; the untrusted mark stands once, before the first agent-written text. */
@@ -96,7 +94,7 @@ function speakItems(items: readonly Item[], tight: boolean): string {
 const moreLine = (rest: number): string => (rest > 0 ? `Want more? ${rest} more.` : "");
 
 /**
- * The answer within BRIEFING_MAX characters. The prefix, the headline, the notes and the offer are never cut; items give way instead: three, then two, then two shortened,
+ * The answer within BRIEFING_MAX characters. The prefix, the headline and the notes are never cut; items give way instead: three, then two, then two shortened,
  * then one, then one shortened, then none. Returns the text and the items it spoke, in section order.
  */
 export function fitVoice(v: VoiceInput, max: number = BRIEFING_MAX): { text: string; spoken: Item[] } {
@@ -105,7 +103,7 @@ export function fitVoice(v: VoiceInput, max: number = BRIEFING_MAX): { text: str
   let last = { text: "", spoken: [] as Item[] };
   for (const [n, tight] of attempts) {
     const spoken = inSectionOrder(top.slice(0, n));
-    const text = [v.prefix, v.headline.endsWith(".") ? v.headline : `${v.headline}.`, ...v.notes, speakItems(spoken, tight), moreLine(v.rest), v.offer].filter(Boolean).join(" ");
+    const text = [v.prefix, v.headline.endsWith(".") ? v.headline : `${v.headline}.`, ...v.notes, speakItems(spoken, tight), moreLine(v.rest)].filter(Boolean).join(" ");
     last = { text, spoken };
     if (text.length <= max) break;
   }
@@ -127,8 +125,6 @@ export interface TextInput {
   notes: readonly string[];
   sections: readonly Section[];
   expand: boolean;
-  /** The dig-deeper offer, said last. */
-  offer?: string;
 }
 
 const TITLES: Record<SectionId, [string, string]> = {
@@ -161,7 +157,6 @@ export function textBody(t: TextInput): string {
     if (id === "moving" && s) for (const u of (s.extra.unchecked as { name: string; session_id: string; reason: string }[] | undefined) ?? []) out.push(`Not checked: ${u.name} (${u.session_id}), ${u.reason}.`);
   }
   if (t.expand) out.push(EXPAND_HINT);
-  if (t.offer) out.push(t.offer);
   return out.join("\n");
 }
 
