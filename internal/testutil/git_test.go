@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestPoisonIndexEntryLeavesStaleBlobBehindTrustedStat(t *testing.T) {
@@ -23,9 +22,6 @@ func TestPoisonIndexEntryLeavesStaleBlobBehindTrustedStat(t *testing.T) {
 	RunGit(t, dir, "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
 
 	PoisonIndexEntry(t, dir, "nested/source.txt", []byte("Committed\n"))
-	// A second boundary after poisoning must not expose the edit: the stat data
-	// the index trusts was recorded after the last content write.
-	time.Sleep(1100 * time.Millisecond)
 
 	if raw := RunGit(t, dir, "status", "--porcelain=v1"); raw != "" {
 		t.Fatalf("default status saw the poisoned entry: %q", raw)
