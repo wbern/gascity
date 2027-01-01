@@ -181,7 +181,7 @@ func (c *City) dumpDiagnostics(name string) {
 	// gc status, terminated and reaped if it outlives diagTimeout so a wedged
 	// supervisor cannot leave it running past the test.
 	if out, err := c.GCWithin(diagTimeout, "status", "--city", c.Dir); err != nil {
-		c.t.Logf("gc status: %v", err)
+		c.t.Logf("gc status: %v\n%s", err, out)
 	} else if out != "" {
 		c.t.Logf("gc status:\n%s", out)
 	}

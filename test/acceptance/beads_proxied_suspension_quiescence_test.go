@@ -301,7 +301,7 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 	// pairs, so this waits for the whole drain.
 	for _, root := range []string{cityRoot, rigDir} {
 		if leaked := waitForNoDoltProcesses(t, root, suspendDrainWait); len(leaked) > 0 {
-			sessions, _ := city.GCWithin(quiescenceDiagnosticTimeout, "session", "list")
+			sessions, sessionsErr := city.GCWithin(quiescenceDiagnosticTimeout, "session", "list")
 			// The pair stops only after every session drains, so record why
 			// the controller has not drained them: everything the supervisor
 			// logged since the suspend, the reconciler's reason codes and
@@ -310,7 +310,7 @@ func TestProxiedSuspensionIsQuiescenceSuspendedCity(t *testing.T) {
 			logBoundedGC(t, city, "gc trace reasons", "trace", "reasons", "--since", "10m")
 			logBoundedGC(t, city, "gc trace show", "trace", "show", "--since", "10m")
 			city.DumpDiagnostics("suspended city did not drain")
-			t.Fatalf("a suspended city's pair under %s is still running:\n%s\nsessions:\n%s", root, strings.Join(leaked, "\n"), sessions)
+			t.Fatalf("a suspended city's pair under %s is still running:\n%s\nsessions (err=%v):\n%s", root, strings.Join(leaked, "\n"), sessionsErr, sessions)
 		}
 	}
 	shim.reset(t)
