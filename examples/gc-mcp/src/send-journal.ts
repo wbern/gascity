@@ -37,15 +37,15 @@ export class SendJournal{
   * Disk may lag memory. Only begin and beginSpawn (strict) refuse on a failed save, and they roll back, so no send goes out without its durable
   * intent. Every other change is kept in memory and saved again on the next write: a finish, drop or expiry must never throw or be forgotten.
   */
- private write(next:Map<string,Entry>):boolean{
+ private write(next:Map<string,Entry>,durable=false):boolean{
   if(!this.file)return true;
   this.lastTry=this.now();
-  try{savePrivateJson(this.file,{version:1,attempts:[...next.values()]});this.health.ok();return true;}
+  try{savePrivateJson(this.file,{version:1,attempts:[...next.values()]},{durable});this.health.ok();return true;}
   catch(e){this.health.failed(e);return false;}
  }
  private save(next:Map<string,Entry>,strict=false,force=true){
   if(strict){
-   if(!this.write(next)){const e=this.health.lastError!;throw new ReplyStateError('Reply state send journal could not be saved',{code:e.code,reason:e.reason,unsaved:true});}
+   if(!this.write(next,true)){const e=this.health.lastError!;throw new ReplyStateError('Reply state send journal could not be saved',{code:e.code,reason:e.reason,unsaved:true});}
    this.entries=next;return;
   }
   this.entries=next;

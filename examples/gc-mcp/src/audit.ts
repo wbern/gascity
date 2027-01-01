@@ -79,6 +79,12 @@ export class AuditLog {
       command: e.command === undefined ? undefined : redactText(e.command),
       // redact BEFORE clipping (a clipped secret can fall under a pattern threshold), one line, first 80 characters only
       preview: e.preview ? redactText(e.preview).replace(/\s+/g, " ").trim().slice(0, 80) : undefined });
-    fs.appendFileSync(this.file, line + "\n", { mode: 0o600 });
+    try { fs.appendFileSync(this.file, line + "\n", { mode: 0o600 }); }
+    catch (e) {
+      // The directory is created at startup and again here: if that first mkdir failed (or the directory was removed), entries land as soon as the fault clears.
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+      fs.appendFileSync(this.file, line + "\n", { mode: 0o600 });
+    }
   }
 }

@@ -219,3 +219,67 @@ it("a failure before the rename still throws and leaves the old file", () => {
   expect(() => savePrivateJson(file, { v: 2 })).toThrow(ReplyStateError);
   expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ v: 1 });
 });
+
+// C1: the journal's pre-POST save must be durable: an unsynced directory is a failed save; best-effort updates stay tolerant.
+it("journal begin refuses when the directory sync fails after the rename; finish stays tolerant", () => {
+  const f = fixture(), j = new SendJournal(f.jfile, f.now);
+  const real = fs.fsyncSync;
+  const spy = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EIO"), { code: "EIO" }); return real(fd); });
+  let err: unknown;
+  try { j.begin(entry("a", f.now(), f.now() + 60000)); } catch (e) { err = e; }
+  expect(err).toMatchObject({ code: "EIO", reason: "a disk error", unsaved: true });
+  expect(j.lookup("c", "a".repeat(64), "b".repeat(64))).toBeUndefined();   // rolled back in memory
+  spy.mockRestore();
+  j.begin(entry("a", f.now(), f.now() + 60000));
+  const spy2 = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error("EIO"), { code: "EIO" }); return real(fd); });
+  expect(() => j.finish("c", "a".repeat(64), "accepted", "req-1")).not.toThrow();   // best-effort: the rename is visible
+  expect(j.lookup("c", "a".repeat(64), "b".repeat(64))?.outcome).toBe("accepted");
+  spy2.mockRestore();
+});
+
+// C2: the audit directory is created again on the append path.
+import { AuditLog } from "../src/audit.js";
+it("audit: a startup mkdir that failed is retried on append, so entries land once the fault clears (same logger)", () => {
+  const f = fixture(), file = path.join(f.dir, "nested", "audit.jsonl");
+  const real = fs.mkdirSync;
+  const spy = vi.spyOn(fs, "mkdirSync").mockImplementation(() => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); });
+  const log = new AuditLog(file);                                  // construction: mkdir fails
+  const ev = { kind: "write", app: "x", client: "abcd1234", target: "t", intent: "send", result: "sent", ok: true } as never;
+  log.write(ev);                                                   // still failing: dropped, one line, no throw
+  expect(logs.filter((l) => /audit log is not being written/.test(l))).toHaveLength(1);
+  spy.mockImplementation(real);                                    // the fault clears
+  log.write(ev);
+  expect(fs.readFileSync(file, "utf8").trim().split("\n")).toHaveLength(1);
+  expect(logs.filter((l) => /audit log is written again/.test(l))).toHaveLength(1);
+});
+
+// Sweep (b): no store depends on a directory that was created once at startup; each save creates it again.
+import { NoticeStore } from "../src/notice-state.js";
+import { CatchUpStore } from "../src/catch-up-state.js";
+it("every store saves again after its state directory disappears", async () => {
+  const f = fixture();
+  const sub = (n: string) => path.join(f.dir, n);
+  const gone = (d: string) => fs.rmSync(d, { recursive: true, force: true });
+  const m = new SendMarkers({ file: path.join(sub("a"), "reply-state.json"), now: f.now });
+  m.create("o", "s1", f.now()); gone(sub("a")); m.create("o", "s2", f.now());
+  expect(fs.existsSync(path.join(sub("a"), "reply-state.json"))).toBe(true);
+  const j = new SendJournal(path.join(sub("b"), "send-journal.json"), f.now);
+  j.begin(entry("a", f.now(), f.now() + 60000)); gone(sub("b")); j.finish("c", "a".repeat(64), "accepted");
+  expect(fs.existsSync(path.join(sub("b"), "send-journal.json"))).toBe(true);
+  const n = new NoticeStore({ file: path.join(sub("c"), "notice-state.json"), now: f.now, onError: () => {} });
+  n.advanceCursor("h" + "1".repeat(8) + "-1111-1111-1111-" + "1".repeat(12), "aaaaaaaaaaaa", f.now(), f.now() + 1000);
+  gone(sub("c")); n.advanceCursor("h" + "2".repeat(8) + "-2222-2222-2222-" + "2".repeat(12), "bbbbbbbbbbbb", f.now(), f.now() + 1000);
+  expect(fs.existsSync(path.join(sub("c"), "notice-state.json"))).toBe(true);
+  const cu = new CatchUpStore({ file: path.join(sub("d"), "catch-up-state.json"), ownerIds: ["o"], now: f.now, onError: () => {} });
+  const win = { from: { seq: 1, at: f.now() - 1000 }, through: { seq: 2, at: f.now() }, answered_at: f.now() };
+  cu.begin("o", win); gone(sub("d")); cu.begin("o", { ...win, through: { seq: 3, at: f.now() } });
+  expect(fs.existsSync(path.join(sub("d"), "catch-up-state.json"))).toBe(true);
+  const t = new GcTaskStore({ file: path.join(sub("e"), "tasks.json"), now: f.now, probe: async () => ({ state: "working", message: "x" }) });
+  const ctx = { context: { kind: "reply", handle: "h11111111-1111-4111-8111-111111111111", client: "c", principal: "p", ack: "a" }, ttlMs: 60_000, principal: "p" } as never;
+  await t.create(ctx); gone(sub("e")); await t.create(ctx);
+  expect(fs.existsSync(path.join(sub("e"), "tasks.json"))).toBe(true);
+  const o = new OwnerApprovalProvider({ resource: new URL("https://x.example/mcp"), ownerHash: hashPassphrase("pw"), staticClientId: "cid", stateFile: path.join(sub("f"), "oauth-state.json") });
+  (o as unknown as { issue: (c: string, s: string[], f: string) => unknown }).issue("cid", ["gc:read"], "fam");
+  gone(sub("f")); (o as unknown as { issue: (c: string, s: string[], f: string) => unknown }).issue("cid", ["gc:read"], "fam");
+  expect(fs.existsSync(path.join(sub("f"), "oauth-state.json"))).toBe(true);
+});

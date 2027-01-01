@@ -57,8 +57,10 @@ const syncWarned = new Set<string>();
  * Atomic write: temp file, fsync, rename, directory fsync. A failure BEFORE the rename leaves the old file and throws. A failure of the directory fsync AFTER
  * the rename does not throw: the new file is already what every later read and restart loads, so reporting it as unsaved would leave the caller's memory and the disk
  * disagreeing (for OAuth refresh rotation, a restart would then honour the new token while the client was told to retry with the old one). It is logged once instead.
+ * `durable: true` (the send journal's pre-POST intent) is the exception: the intent must survive a power loss, because after one a vanished pending entry would allow a second
+ * send of a message that was already delivered, so an unsynced directory is a failed save and throws.
  */
-export function savePrivateJson(file:string,value:unknown):void{
+export function savePrivateJson(file:string,value:unknown,opts:{durable?:boolean}={}):void{
  const temp=`${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
  let fd:number|undefined,renamed=false;
  try{
@@ -71,7 +73,7 @@ export function savePrivateJson(file:string,value:unknown):void{
   syncWarned.delete(file);
  }catch(e){
   const code=(e as NodeJS.ErrnoException)?.code;
-  if(renamed){
+  if(renamed&&!opts.durable){
    if(!syncWarned.has(file)){syncWarned.add(file);console.error(`gc-mcp: ${path.basename(file)} was saved but its directory could not be synced: ${saveReason(typeof code==='string'?code:undefined)} (${typeof code==='string'?code:'EUNKNOWN'}); it may not survive a power loss`);}
   }else throw new ReplyStateError("Reply state could not be saved",{code:typeof code==='string'?code:'EUNKNOWN',reason:saveReason(code),unsaved:true});
  }
