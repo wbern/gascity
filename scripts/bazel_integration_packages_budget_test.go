@@ -40,6 +40,7 @@ var integrationPackagesShards = map[string]int{
 	"//internal/bdflags:bdflags_test":                            1,
 	"//internal/beads/exec:exec_test":                            1,
 	"//internal/beads:beads_test":                                11,
+	"//internal/bootstrap/packs/core:core_test":                  1,
 	"//internal/credentialprovider:credentialprovider_test":      1,
 	"//internal/orders:orders_test":                              1,
 	"//internal/processgroup:processgroup_test":                  1,
@@ -244,8 +245,11 @@ func TestIntegrationPackagesFitsTheJobsBudget(t *testing.T) {
 // longest about 200 s), so its five new actions shorten the lane's tail.
 // Raised to 86 on 2026-10-31 for //cmd/gc-osc7501:gc-osc7501_test (the
 // OSC 7501 companion against a scratch tmux, about 4 s), which runs inside
-// the second wave without lengthening its tail.
-const integrationPackagesTwoWaveExceptionPinned = 86
+// the second wave without lengthening its tail. Raised to 87 on 2027-01-01
+// for //internal/bootstrap/packs/core:core_test (its integration-tagged
+// escalation test, 23-29 s on the lane), which the BUILD sync added to
+// //test:integration_packages on 2026-11-13 without a shard entry here.
+const integrationPackagesTwoWaveExceptionPinned = 87
 
 // checkIntegrationPackagesJobsBudget reports whether total (the lane's test
 // action count) is acceptable against effective (its --jobs). total may
