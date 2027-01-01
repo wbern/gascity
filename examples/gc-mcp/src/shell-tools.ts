@@ -19,7 +19,7 @@ export const SHELL_AUDIT_CLIP = 120;
 
 export class ShellGate {
   private secretText: RegExp;
-  constructor(private runner: ShellRunner, private stepup: StepUp, private writesActive: () => boolean, private audit: (e: AuditEvent) => void, totpSecret: Buffer) {
+  constructor(private runner: ShellRunner, private stepup: StepUp, private writesActive: () => boolean, private audit: (e: AuditEvent) => boolean | void, totpSecret: Buffer, private auditReason: () => string | undefined = () => undefined) {
     // The TOTP secret is readable by the server's user, so a command can print it: never hand it back (any case, with or without spaces).
     this.secretText = new RegExp(base32Encode(totpSecret).split("").join("\\s*"), "gi");
   }
@@ -33,8 +33,8 @@ export class ShellGate {
   async run(who: WriteCtx, command: string): Promise<ToolResult> {
     const redacted = redactText(command);
     const digest = crypto.createHash("sha256").update(redacted).digest("hex");
-    const log = (result: string, ok: boolean, full = false) => this.audit({ kind: "write", app: who.client, client: clientTag(who.principal ?? who.client), intent: "run_command", target: "shell",
-      command: full ? redacted : redacted.slice(0, SHELL_AUDIT_CLIP), command_sha256: digest, length: command.length, result, ok });
+    const log = (result: string, ok: boolean, full = false): boolean => this.audit({ kind: "write", app: who.client, client: clientTag(who.principal ?? who.client), intent: "run_command", target: "shell",
+      command: full ? redacted : redacted.slice(0, SHELL_AUDIT_CLIP), command_sha256: digest, length: command.length, result, ok }) !== false;
     const refuse = (reason: string, text: string): ToolResult => { log(reason, false); return { text, structured: { ran: false, reason } }; };
     if (!who.scopes.includes(WRITE_SCOPE)) return refuse("no_write_scope", "This connection only has read access.");
     if (!this.writesActive()) return refuse("writes_disabled", "Writes are switched off by the owner.");
@@ -43,7 +43,8 @@ export class ShellGate {
     if (!command.trim() || command.length > SHELL_MAX_COMMAND || command.includes("\u0000")) return refuse("bad_input", `The command must be 1 to ${SHELL_MAX_COMMAND} characters with no NUL byte.`);
     if (this.runner.full) return refuse("busy", "Another command is still running. Try again when it finishes.");
     // Recorded BEFORE it runs: a command that kills or restarts gc-mcp must still be on record.
-    log("started", true, true);
+    // On develop a failed append threw here and the command did not run. The record is a precondition: no "started" line, no command.
+    if (!log("started", true, true)) return refuse("audit_unsaved", `I did not run it: the audit record could not be saved because ${this.auditReason() ?? "the audit log could not be written"}.`);
     const ended = new AbortController();
     const watch = setInterval(() => { if (!p.alive()) ended.abort(); }, this.runner.watchMs);
     let r: ShellResult;

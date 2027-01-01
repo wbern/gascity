@@ -51,3 +51,9 @@ export function toGoDuration(s: string): string {
   const n = Number(m[1]);
   return m[2] === "d" ? `${n * 24}h` : `${n}${m[2]}`;
 }
+
+/** A reply-state READ that could not be made. Never an answer about the send: it may have landed, so the caller is told not to resend and to try again. */
+export const CANT_CHECK_SEND = "I can't check that send right now. Don't resend; try again shortly.";
+export function cantCheckSend(): ToolResult {
+  return { text: CANT_CHECK_SEND, structured: { found: false, reason: "reply_state_unavailable", complete: false, completion: "not_proven" } };
+}

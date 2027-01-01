@@ -61,18 +61,22 @@ it("refuses symlinks and leaves their target untouched", () => {
   expect(fs.readFileSync(target, "utf8")).toBe(original);
 });
 
-it("fails closed after an atomic save failure and retains the prior on-disk snapshot", () => {
+// Rewritten for gcw-e2p74: a failed save used to set a sticky flag (8964164c83) that made every call throw until a restart. The save failure is now
+// recoverable: memory stays the truth, the last good snapshot stays on disk, and the next successful save catches the disk up. Loads still fail closed.
+it("keeps serving from memory after an atomic save failure, retains the prior on-disk snapshot, and leaves no temp file", () => {
   const f = fixture(), first = new SendMarkers({ file: f.file, now: f.now });
   const handle = first.create("owner", "s1", f.now());
   const before = fs.readFileSync(f.file, "utf8");
+  vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(fs, "renameSync").mockImplementation(() => { throw new Error("disk unavailable"); });
-  expect(() => first.pinFirstReply("owner", handle, "abcdef012345")).toThrow(/reply state/i);
+  expect(first.pinFirstReply("owner", handle, "abcdef012345")).toBe("abcdef012345");
   expect(fs.readFileSync(f.file, "utf8")).toBe(before);
-  expect(() => first.resolve("owner", handle)).toThrow(/reply state/i);
+  expect(first.resolve("owner", handle)).toMatchObject({ firstReplyId: "abcdef012345" });
+  expect(first.persistent).toBe(false);
   expect(fs.readdirSync(path.dirname(f.file))).toEqual(["reply-state.json"]);
 });
 
-it("does not POST or retry when handle persistence fails before submission", async () => {
+it("still sends exactly once when handle persistence fails before submission, and says replies are tracked in memory only", async () => {
   const f = fixture(), markers = new SendMarkers({ file: f.file, now: f.now });
   let posts = 0;
   const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "test", fetchImpl: (async (_url: string, init: RequestInit) => {
@@ -80,12 +84,15 @@ it("does not POST or retry when handle persistence fails before submission", asy
     return new Response(JSON.stringify({ total: 1, items: [{ id: "s1", alias: "agent", running: true }] }));
   }) as typeof fetch });
   const gate = new WriteGate(gc, { enabled: true }, () => {}, f.now, markers);
+  vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(fs, "renameSync").mockImplementation(() => { throw new Error("disk unavailable"); });
   const who = { client: "owner", scopes: [WRITE_SCOPE] };
-  await expect(gate.submit(who, "s1", "check the tests")).rejects.toThrow(/reply state/i);
-  const retry = await guard(() => gate.submit(who, "s1", "check the tests"))({});
-  expect(retry.structured).toMatchObject({ error: true, kind: "reply_state_unavailable", automatic_retry: false });
-  expect(posts).toBe(0);
+  const sent = await guard(() => gate.submit(who, "s1", "check the tests"))({});
+  expect(sent.structured).toMatchObject({ sent: true, handle_persistence: "process_memory", reply_tracking: { saved: false } });
+  expect(posts).toBe(1);
+  const again = await gate.submit(who, "s1", "check the tests");   // an identical send is a replay while degraded too
+  expect(again.structured).toMatchObject({ sent: true, replayed: true });
+  expect(posts).toBe(1);
 });
 
 it("restores tracking cancellation without renewing expiry or affecting sibling handles", () => {

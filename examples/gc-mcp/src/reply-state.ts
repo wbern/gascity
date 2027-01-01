@@ -1,7 +1,7 @@
 // Bounded reply continuity metadata. No request/reply bodies or credentials belong here.
 import crypto from "node:crypto";
 import { z } from "zod";
-import { loadPrivateJson, savePrivateJson, ReplyStateError } from "./private-json.js";
+import { loadPrivateJson, savePrivateJson, ReplyStateError, SaveHealth } from "./private-json.js";
 export { ReplyStateError } from "./private-json.js";
 
 const record = z.object({
@@ -27,13 +27,17 @@ export interface OpenHandle { handle: string; client: string; session: string; s
  */
 export interface SendRequest { requestId: string; cursor: string; rkey: string; baseRkey: string; session: string; state: "unresolved" | "confirmed" }
 const MAX_REQUESTS = 200;
-export interface SendMarkerOptions { file?: string; now?: () => number; ttlMs?: number; maxHandles?: number }
+/** saveRetryMs: how often a read retries a failed save (30 s). log: where the one enter and one recovery line go (stderr). */
+export interface SendMarkerOptions { file?: string; now?: () => number; ttlMs?: number; maxHandles?: number; saveRetryMs?: number; log?: (line: string) => void }
+export const SAVE_RETRY_MS = 30_000;
 
 /** One server process owns this file. Expiry does not renew on reads or candidate pins. */
 export class SendMarkers {
   private handles = new Map<string, Entry>();
   private m = new Map<string, { ms: number; expiresAt: number }>();
-  private failed = false;
+  private health: SaveHealth;
+  private lastTry = -Infinity;
+  private saveRetryMs: number;
   private requests = new Map<string, SendRequest & { client: string }>();
   private cancelListeners = new Map<string, Set<() => void>>();
   private now: () => number;
@@ -43,6 +47,8 @@ export class SendMarkers {
     this.now = o.now ?? Date.now;
     this.ttlMs = o.ttlMs ?? 86_400_000;
     this.maxHandles = o.maxHandles ?? 500;
+    this.saveRetryMs = o.saveRetryMs ?? SAVE_RETRY_MS;
+    this.health = new SaveHealth("reply state", o.file, this.now, o.log);
     if (!Number.isInteger(this.ttlMs) || this.ttlMs < 1 || this.ttlMs > 7 * 86_400_000 || !Number.isInteger(this.maxHandles) || this.maxHandles < 1 || this.maxHandles > 500) throw new ReplyStateError("Invalid reply state bounds");
     if (!o.file) return;
     const raw = loadPrivateJson(o.file);
@@ -55,21 +61,29 @@ export class SendMarkers {
       }
     } catch { throw new ReplyStateError("Invalid reply state; refusing to discard continuity metadata"); }
     this.prune();
-    for (const e of this.handles.values()) {
-      const key = `${e.client}|${e.session}`;
-      if ((this.m.get(key)?.ms ?? -1) < e.since) this.m.set(key, { ms: e.since, expiresAt: e.expiresAt });
-    }
+    for (const e of this.handles.values()) this.raiseMarker(e.client, e.session, e.since, e.expiresAt);
   }
-  get persistent(): boolean { return !!this.o.file && !this.failed; }
-  private healthy() { if (this.failed) throw new ReplyStateError("Reply state is unavailable; automatic continuation is disabled"); }
-  private save(next: Map<string, Entry>) {
-    this.healthy();
-    if (this.o.file) {
-      try { savePrivateJson(this.o.file, { version: 1, handles: [...next.values()] }); }
-      catch (e) { this.failed = true; for (const h of [...this.cancelListeners.keys()]) this.notifyCancellation(h); throw e; }
-    }
+  /** False while a save has failed and not yet succeeded: handles then live in this process only. */
+  get persistent(): boolean { return !!this.o.file && !this.health.degraded; }
+  /** The last save failure while degraded (errno, plain reason, when); undefined when saved. */
+  get lastError() { return this.health.lastError; }
+  /** What a send result says about tracking: saved, or memory only and why. */
+  get tracking(): { saved: true } | { saved: false; reason: string; code: string } {
+    const e = this.health.lastError;
+    return e ? { saved: false, reason: e.reason, code: e.code } : { saved: true };
+  }
+  /** Tries to write the current handles. A failure is recorded, never thrown: memory is the truth and disk catches up at the next save. */
+  private flush() {
+    if (!this.o.file) return;
+    this.lastTry = this.now();
+    try { savePrivateJson(this.o.file, { version: 1, handles: [...this.handles.values()] }); this.health.ok(); }
+    catch (e) { this.health.failed(e); }
+  }
+  /** Applies `next` in memory, then saves. `force` (a mutation) always tries to save; a read's prune tries only when clean or when the retry interval has passed. */
+  private save(next: Map<string, Entry>, force = true) {
     const previous = this.handles;
     this.handles = next;
+    if (force || !this.health.degraded || this.now() - this.lastTry >= this.saveRetryMs) this.flush();
     for (const [h, old] of previous) if (!next.has(h) || (old.cancelledAt === undefined && next.get(h)?.cancelledAt !== undefined)) this.notifyCancellation(h);
   }
   private notifyCancellation(handle: string) {
@@ -94,22 +108,44 @@ export class SendMarkers {
     this.save(next); return true;
   }
   private prune() {
-    this.healthy();
     const now = this.now(), next = new Map(this.handles);
     for (const [h, e] of next) if (e.expiresAt <= now) next.delete(h);
     while (next.size > this.maxHandles) next.delete(next.keys().next().value!);
     for (const [k, e] of this.m) if (e.expiresAt <= now) this.m.delete(k);
-    if (next.size !== this.handles.size) this.save(next);
+    if (next.size !== this.handles.size) this.save(next, false);
+    else if (this.health.degraded && this.now() - this.lastTry >= this.saveRetryMs) this.flush();   // a read heals a degraded store at most once per interval
   }
-  create(client: string, session: string, since: number, replyWords?: number): string {
+  /** A handle id to register later with create(..., handle). Changes nothing: no tracking is added or evicted until create. */
+  reserveHandle(): string { return `h${crypto.randomUUID()}`; }
+  /** The session's last-send marker moves to `since` only when there is none or it is older: the loader's rule, shared by restore(). */
+  private raiseMarker(client: string, session: string, since: number, expiresAt: number) {
+    const key = `${client}|${session}`;
+    if ((this.m.get(key)?.ms ?? -1) < since) this.m.set(key, { ms: since, expiresAt });
+  }
+  /** Registers the handle (and evicts at capacity): the part create() and restore() share. */
+  private register(client: string, session: string, since: number, handle: string, replyWords?: number): string {
     this.prune();
-    const handle = `h${crypto.randomUUID()}`, expiresAt = this.now() + this.ttlMs;
+    const expiresAt = this.now() + this.ttlMs;
     const entry = record.parse({ handle, client, session, since, expiresAt, ...(replyWords === undefined ? {} : { replyWords }) });
     const next = new Map(this.handles); next.set(handle, entry);
     while (next.size > this.maxHandles) next.delete(next.keys().next().value!);
     this.save(next);
+    return handle;
+  }
+  /** A fresh send: the session's last-send marker becomes this send, always (a clock that stepped back must not pin it to an older send). */
+  create(client: string, session: string, since: number, replyWords?: number, reserved?: string): string {
+    const handle = this.register(client, session, since, reserved ?? `h${crypto.randomUUID()}`, replyWords);
     this.set(client, session, since);
     return handle;
+  }
+  /**
+   * Registers a send that already happened, with its ORIGINAL since (a spawn's handle that a restart lost, or one first created on a late re-check). The session's
+   * marker moves only when there is none or it is older, so a newer send to the same session is never hidden by an older one.
+   */
+  restore(client: string, session: string, since: number, handle?: string): string {
+    const h = this.register(client, session, since, handle ?? `h${crypto.randomUUID()}`);
+    this.raiseMarker(client, session, since, this.now() + this.ttlMs);
+    return h;
   }
   resolve(client: string, handle: string) {
     this.prune();
@@ -175,7 +211,6 @@ export class SendMarkers {
     return id;
   }
   set(client: string, session: string, ms: number) {
-    this.healthy();
     this.m.set(`${client}|${session}`, { ms, expiresAt: this.now() + this.ttlMs });
     if (this.m.size > 500) this.m.delete(this.m.keys().next().value!);
   }

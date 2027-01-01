@@ -346,3 +346,19 @@ describe("anything back: everything else stays as it was", () => {
     }
   });
 });
+
+// gcw-e2p74 (AC5, corrected in round 8): a failed reply-state READ must never become a definite answer. The default wait_for_reply / latest_reply say reply tracking is
+// unavailable (as develop did); they do not fall back to the default-session answer.
+describe("default wait_for_reply and latest_reply with an unreadable reply state", () => {
+  const boom = () => { throw new Error("reply state exploded"); };
+  const THROWING = { resolve: boom, openFor: boom, get: boom, set: boom, requestOf: () => undefined } as never;
+  for (const name of ["wait_for_reply", "latest_reply"] as const) {
+    it(`${name} says reply tracking is unavailable and does not answer about the default session`, async () => {
+      const w = twoAgents();
+      const r = await w.tool(CLAUDE, name, { markers: THROWING }).handler({ max_seconds: 1 });
+      expect(r.structured).toMatchObject({ error: true, kind: "reply_state_unavailable", automatic_retry: false });
+      expect(r.text).toContain("Do not resend automatically");
+      expect(r.structured.reply_available).toBeUndefined();
+    });
+  }
+});

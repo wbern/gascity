@@ -379,12 +379,19 @@ export class WriteGate {
 
   /** Spend one write from the caller's own bucket AND the global one, or neither. Returns the bucket that is full, if any. */
   private spend(ctx: WriteCtx): "client" | "global" | undefined {
-    const key = `client:${ctx.principal ?? ctx.client}`;
-    if (this.limiter.blocked(key)) return "client";
-    if (this.globalLimiter.blocked("all")) return "global";
-    this.limiter.hit(key);
+    const full = this.full(ctx);
+    if (!full) this.hit(ctx);
+    return full;
+  }
+  /** The bucket that is full for this caller, if any; spends nothing. */
+  private full(ctx: WriteCtx): "client" | "global" | undefined {
+    if (this.limiter.blocked(`client:${ctx.principal ?? ctx.client}`)) return "client";
+    return this.globalLimiter.blocked("all") ? "global" : undefined;
+  }
+  /** Spends one write from both buckets. Called only after the last step that can refuse before the POST, so a refusal never costs a token. */
+  private hit(ctx: WriteCtx): void {
+    this.limiter.hit(`client:${ctx.principal ?? ctx.client}`);
     this.globalLimiter.hit("all");
-    return undefined;
   }
 
   /** Mail and bead tools are on: writes are active and GC_MCP_DOMAIN_WRITES is not 0. */
@@ -497,7 +504,17 @@ export class WriteGate {
         const raw=redactDeep(await send(id,key));
         const response=domainResponse(raw);log('sent',true);confirmation.onSent?.();
         result={text:domainSentText(response),structured:{sent:true,operation:kind,response,untrusted:true}};
-      }catch(e){log('outcome_unknown',false);result={text:'The action could not be confirmed. Check its result before trying again.',structured:{sent:false,reason:'outcome_unknown',status:e instanceof GcError?e.status:0}};}
+      }catch(e){
+        // Only mail_send: Gas City answers its 4xx before anything is stored or sent (bead_sling can fail with a 400 after it changed state).
+        // Not cached, so the same mail again, with a full name, is a new send.
+        // spawnInFlight excludes 408, 429, the in-flight 409 (idempotency-in-flight) and the 422 idempotency-mismatch: those prove nothing, so they stay outcome_unknown below.
+        if(kind==='mail_send'&&e instanceof GcError&&e.status>=400&&e.status<500&&!spawnInFlight(e)){
+          const detail=clip(redactText(e.message),160);log('refused',false);
+          return{text:clip(`Gas City refused that, so nothing was sent: ${detail}`,400),structured:{sent:false,reason:'refused',status:e.status,...(e.code?{code:e.code}:{}),detail}};
+        }
+        log('outcome_unknown',false);
+        result={text:'The action could not be confirmed. Check its result before trying again.',structured:{sent:false,reason:'outcome_unknown',status:e instanceof GcError?e.status:0,...(e instanceof GcError&&e.code?{code:e.code}:{}),...(e instanceof GcError&&e.status>0?{detail:clip(redactText(e.message),160)}:{})}};
+      }
       this.replays.set(digest,{at:this.nowMs(),res:result});if(this.replays.size>200)this.replays.delete(this.replays.keys().next().value!);
       return result;
     })();
@@ -574,22 +591,33 @@ export class WriteGate {
         return refuse("outcome_unknown_stale", `I never learned whether the earlier request to start ${name} landed, and it is too old to re-send safely. Check list_sessions; ask again only if it is not there.`);
       }
       // Every POST below, a re-send under the journaled key included, passes the same rails as a first send.
-      // 6. the write buckets, the same ones send_to_session spends (no stricter spawn bucket), and 7. the second-factor hook, in send_to_session's order
-      const rate = (): WriteResult | undefined => {
-        const full = this.spend(ctx);
-        return full ? refuse("rate_limited", "Too many actions in the last minute. Try again shortly.", { limit: full }) : undefined;
-      };
-      if (!this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
+      // 6. the second-factor hook, in send_to_session's order. The write buckets, the same ones send_to_session spends (no stricter spawn bucket),
+      // are checked after the hook and spent only once nothing can refuse before the POST (see the end of this block).
       let c: Confirmation;
       try { c = await (this.cfg.confirm ?? confirmWrite)(this.confirmCtx(ctx, template, "spawn", message.length)); }
       catch { return refuse("confirmation_failed", "Owner confirmation could not be checked, so nothing was started."); }
       if (!c.allow) return refuse(c.code ?? "confirmation_refused", c.say ?? `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was started.`);
-      if (this.cfg.confirm) { const limited = rate(); if (limited) return limited; }
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.");
-      if (earlier) return this.postSpawn(ctx, earlier, body, o, log, true, c.onSent);   // the unconfirmed request again, under its own key
+      const full = this.full(ctx);
+      if (full) return refuse("rate_limited", "Too many actions in the last minute. Try again shortly.", { limit: full });
+      if (earlier) {
+        // The unconfirmed request again, under its own key. Its pending intent was loaded from disk, so it is saved again strictly and durably first: no POST rests on an unsynced intent.
+        try { this.spawnLog.reassert(); }
+        catch (e) {
+          if (e instanceof ReplyStateError && e.unsaved) return refuse("state_unsaved", `I did not re-send the start request because ${e.reason ?? "the file could not be written"}. Whether the earlier one started is still unknown. Check list_sessions.`, { state_error: { code: e.code, reason: e.reason } });
+          throw e;
+        }
+        this.hit(ctx);
+        return this.postSpawn(ctx, earlier, body, o, log, true, c.onSent);
+      }
       // 8. a fresh Idempotency-Key, journaled before the POST
       const key = crypto.randomUUID(), since = this.nowMs(), digest = crypto.createHash("sha256").update(`${rkey}\u0000${key}`).digest("hex");
-      this.spawnLog.beginSpawn({ digest, requestDigest: rkey, client: grant, operation: "spawn", template, ...(alias ? { alias } : {}), ...(title !== undefined ? { title } : {}), withMessage: a.message !== undefined, key, since, expiresAt: since + SPAWN_TRACK_MS });
+      try { this.spawnLog.beginSpawn({ digest, requestDigest: rkey, client: grant, operation: "spawn", template, ...(alias ? { alias } : {}), ...(title !== undefined ? { title } : {}), withMessage: a.message !== undefined, key, since, expiresAt: since + SPAWN_TRACK_MS }); }
+      catch (e) {
+        if (e instanceof ReplyStateError && e.unsaved) return refuse("state_unsaved", `Nothing was started: I couldn't save the start record because ${e.reason ?? "the file could not be written"}. Ask again once that's fixed.`, { state_error: { code: e.code, reason: e.reason } });
+        throw e;
+      }
+      this.hit(ctx);
       return this.postSpawn(ctx, this.spawnLog.spawnByDigest(grant, digest)!, body, o, log, false, c.onSent);
     })();
     this.sessionPending.set(rkey, attempt);
@@ -616,7 +644,7 @@ export class WriteGate {
     const name = spokenName({ id: "", template: s.template, ...(s.alias ? { alias: s.alias } : {}) });
     const fyi = suspended === true ? ` FYI the city is suspended, so ${name} will not start working until you resume it.` : "";
     const state = suspended === true ? { city_suspended: true } : suspended === undefined ? { city_suspended_unknown: true } : {};
-    return { text: `${r.text}${fyi} Same as: ${cli}`, structured: { ...r.structured, cli_equivalent: cli, ...state } };
+    return { text: `${r.text}${fyi} Same as: ${cli}`, structured: { ...r.structured, cli_equivalent: cli, ...state, ...(this.spawnLog.unsaved ? { journal_unsaved: true } : {}) } };
   }
 
   /**
@@ -633,12 +661,12 @@ export class WriteGate {
         this.dropSpawn(e);
         log("spawn_refused", false);
         const detail = clip(redactText(err.message), 120);
-        return { text: clip(`Gas City refused to start ${name}: ${detail}.`, 280), structured: { sent: false, reason: "spawn_refused", status: err.status, ...(err.code ? { code: err.code } : {}), detail } };
+        return { text: clip(`Gas City refused to start ${name}: ${detail}.`, 280), structured: { sent: false, reason: "spawn_refused", status: err.status, ...(err.code ? { code: err.code } : {}), detail, ...(this.spawnLog.unsaved ? { journal_unsaved: true } : {}) } };
       }
       this.spawnLog.updateSpawn(e.client, e.digest, { outcome: "unknown" });
       log("outcome_unknown", false);
       return { text: clip(`I could not confirm that Gas City got the request to start ${name}. Ask again the same way within 25 minutes: it re-sends the same request, so it will not start twice unless Gas City restarted in between. If unsure, check list_sessions first.`, 280),
-        structured: { sent: false, reason: "outcome_unknown", status: err instanceof GcError ? err.status : 0, template: e.template, idempotency_key: e.key, completion: "not_proven" } };
+        structured: { sent: false, reason: "outcome_unknown", status: err instanceof GcError ? err.status : 0, template: e.template, idempotency_key: e.key, completion: "not_proven", ...(this.spawnLog.unsaved ? { journal_unsaved: true } : {}) } };
     }
     const requestId = typeof r.request_id === "string" && REQUEST_ID.test(r.request_id) ? r.request_id : undefined;
     const cursor = typeof r.event_cursor === "string" && REQUEST_ID.test(r.event_cursor) ? r.event_cursor : undefined;
@@ -679,13 +707,17 @@ export class WriteGate {
         const id = out.session.id, client = ctx.principal ?? ctx.client;
         // Read fresh with no await before the write, so two concurrent re-checks never mint two handles.
         const cur = this.spawnLog.spawnByDigest(e.client, e.digest);
-        const handle = cur?.handle ?? ((cur ?? e).withMessage ? this.markers.create(client, id, e.since) : undefined);
+        let handle = cur?.handle;
+        if (handle) { if (this.markers.resolve(client, handle) === undefined) this.markers.restore(client, id, e.since, handle); }   // the journal remembers it but reply state lost it (a restart): registered again under the same id
+        else if ((cur ?? e).withMessage) handle = this.markers.restore(client, id, e.since);
         if (cur && (cur.session !== id || cur.handle !== handle)) this.spawnLog.updateSpawn(e.client, e.digest, { session: id, ...(handle ? { handle } : {}) });
         log("created", true, { ...more, session: id });
         const alias = out.session.alias || e.alias;
-        return { text: clip(`Started ${spokenName({ id, alias, template: out.session.template || e.template })}.${handle ? " Your message is its first turn: use wait_for_reply with the handle for the answer." : ""}`, 280),
+        const tracking = this.markers.tracking;
+        const memoryOnly = handle && !tracking.saved ? ` Replies are being tracked in memory only because ${tracking.reason}, so a server restart would lose track of this send.` : "";
+        return { text: clip(`Started ${spokenName({ id, alias, template: out.session.template || e.template })}.${handle ? " Your message is its first turn: use wait_for_reply with the handle for the answer." : ""}`, 280) + memoryOnly,
           structured: { sent: true, state: "created", session: id, name: alias || out.session.template || e.template, ...base, ...(alias ? { alias } : {}),
-            ...(handle ? { handle, marker: markerOf(e.since), handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven" } : {}) } };
+            ...(handle ? { handle, marker: markerOf(e.since), handle_persistence: this.markers.persistent ? "private_file" : "process_memory", completion: "not_proven", ...(tracking.saved ? {} : { reply_tracking: { saved: false, reason: tracking.reason } }) } : {}) } };
       }
       case "failed": {
         // Terminal: forget it, so the same request again starts fresh instead of replaying this failure.
@@ -707,6 +739,22 @@ export class WriteGate {
         return { text: clip(`Gas City is still starting ${name}. Check again with spawn_session and its request_id; that only re-checks and never starts another.`, 280),
           structured: { sent: true, state: "pending", ...base, continue: { tool: "spawn_session", arguments: { request_id: e.requestId } }, ...(lastError ? { last_error: lastError } : {}) } };
     }
+  }
+
+  /**
+   * What a result after a POST adds when state could not be saved: journal_unsaved (the true outcome stays; a restart answers the same send "outcome
+   * unknown, not resent"), and, while reply state is memory-only, reply_tracking and one plain sentence for the assistant to relay in its own words.
+   */
+  private sealed(r: WriteResult, hasHandle: boolean): WriteResult {
+    const structured: Record<string, unknown> = { ...r.structured };
+    let text = r.text;
+    const t = this.markers.tracking;
+    if (hasHandle && !t.saved) {
+      structured.reply_tracking = { saved: false, reason: t.reason };
+      if (r.structured.sent === true) text = `${text} Replies are being tracked in memory only because ${t.reason}, so a server restart would lose track of this send.`;
+    }
+    if (this.journal?.unsaved) structured.journal_unsaved = true;
+    return { text, structured };
   }
 
   private async run(ctx: WriteCtx, kind: "submit" | "respond" | "stop" | DomainOp, query: string | undefined, preview: string, intent: Intent | undefined,
@@ -741,8 +789,8 @@ export class WriteGate {
     if (res.kind === "incomplete") return refuse("incomplete_sessions", "The session list is incomplete, so I cannot safely choose an agent. Nothing was sent.");
     if (res.kind === "nodefault") return refuse("no_session_given", "Which session? No default session is set, so nothing was sent.", "");
     if (res.kind === "bad") return refuse("bad_session_name", "That is not a valid session name, so nothing was sent.", res.query);
-    if (res.kind === "none") return refuse("no_such_session", `No session matches "${clip(redactText(res.query), 40)}", so nothing was sent.`, res.query);
-    if (res.kind === "many") return refuse("ambiguous_session", `${disambiguation(res.hits)} Nothing was sent.`, asked, { candidates: res.hits.slice(0, 6).map((h) => labelOf(h)) });
+    if (res.kind === "none") return refuse("no_such_session", `No session matches "${clip(redactText(res.query), 40)}", so nothing was sent. Use list_sessions for the full name.`, res.query);
+    if (res.kind === "many") return refuse("ambiguous_session", `${disambiguation(res.hits)} Nothing was sent. Use list_sessions for the full name.`, asked, { candidates: res.hits.slice(0, 6).map((h) => labelOf(h)) });
     const hit = res.hit;
     if (!SESSION_ID.test(String(hit.id))) return refuse("no_such_session", "That session has an id I cannot use, so nothing was sent.", asked);
     const label = clip(redactText(labelOf(hit)), 60);
@@ -777,16 +825,20 @@ export class WriteGate {
       return refuse("outcome_unknown_repeat", `An earlier send of that message to ${speakName(label)} has no confirmed outcome, so I did not send it again. Check its result first.`, hit.id);
     const durable = this.journal?.lookup(this.grant(ctx), rkey, requestDigest);
     if (durable && !(repeat && durable.outcome === "accepted")) {
-      if (durable.session !== String(hit.id)) return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { handle: durable.handle, idempotency_key: durable.key, completion: "not_proven" });
+      if (durable.session !== String(hit.id)) {
+        const followable = !!durable.handle && this.markers.resolve(ctx.principal ?? ctx.client, durable.handle) !== undefined;   // only offer a handle reply state still knows
+        return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { ...(followable ? { handle: durable.handle } : { untracked: true }), idempotency_key: durable.key, completion: "not_proven" });
+      }
       const accepted = durable.outcome === "accepted";
-      const unsettled = accepted && !!durable.handle && this.markers.requestOf(ctx.principal ?? ctx.client, durable.handle)?.state === "unresolved";
+      const known = !!durable.handle && this.markers.resolve(ctx.principal ?? ctx.client, durable.handle) !== undefined;   // reply state may have lost it (a restart, eviction)
+      const unsettled = accepted && known && this.markers.requestOf(ctx.principal ?? ctx.client, durable.handle!)?.state === "unresolved";
       log("replayed", accepted, hit.id);
-      return { text: unsettled ? `Gas City accepted that for ${speakName(label)} earlier and has not confirmed delivery, so it was not sent twice. Use wait_for_reply with its handle.` : accepted ? (kind === "submit" ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : "Gas City already accepted that.") : "The earlier send outcome is unknown. I did not resend it; check its result before any new send.", structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, handle: durable.handle, marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } };
+      const untracked = accepted && !known && kind === "submit" ? `Already sent that to ${speakName(label)} earlier, so it was not sent twice. I no longer track replies to it, so there is no handle to follow; check with wait_for_reply(session, since=<marker>).` : undefined;
+      return { text: untracked ?? (unsettled ? `Gas City accepted that for ${speakName(label)} earlier and has not confirmed delivery, so it was not sent twice. Use wait_for_reply with its handle.` : accepted ? (kind === "submit" ? `Already sent that to ${speakName(label)} moments ago, so it was not sent twice. Ask with repeat to send it again.` : "Gas City already accepted that.") : "The earlier send outcome is unknown. I did not resend it; check its result before any new send."), structured: { sent: accepted, ...(accepted ? {} : { reason: "outcome_unknown" }), session: durable.session, name: label, ...(known ? { handle: durable.handle } : { untracked: true }), marker: markerOf(durable.since), idempotency_key: durable.key, request_id: durable.requestId, status: accepted ? "accepted" : "unknown", completion: "not_proven", replayed: true, replay_source: "private_journal", ...(known ? { handle_persistence: this.markers.persistent ? "private_file" : "process_memory" } : {}) } };
     }
     const attempt = (async (): Promise<WriteResult> => {
       // 6. rate limit (a replay or a refusal above never spends it) and 7. the second-factor hook. With a hook installed (the step-up) the
       // hook goes first, so writes it refuses cannot use up the owner's writes; without one the order is as it always was.
-      const rate = () => { const full = this.spend(ctx); return full ? refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full }) : undefined; };
       // The caller's precheck sits after the second factor and before the rate spend, so a refusal of any kind never uses a token.
       const precheck = async (): Promise<WriteResult | undefined> => {
         if (!opts.precheck) return undefined;
@@ -797,27 +849,38 @@ export class WriteGate {
         chosen = v.intent;
         return undefined;
       };
-      if (!this.cfg.confirm) { const refused = await precheck() ?? rate(); if (refused) return refused; }
+      if (!this.cfg.confirm) { const refused = await precheck(); if (refused) return refused; }
       let c: Confirmation;
       try { c = await (this.cfg.confirm ?? confirmWrite)(this.confirmCtx(ctx, String(hit.id), kind, length, intent)); }
       catch { return refuse("confirmation_failed", "Owner confirmation could not be checked, so nothing was sent.", hit.id); }
       if (!c.allow) return refuse(c.code ?? "confirmation_refused", c.say ?? `The owner confirmation was not given${c.reason ? ` (${clip(redactText(c.reason), 60)})` : ""}, so nothing was sent.`, hit.id);
-      if (this.cfg.confirm) { const refused = await precheck() ?? rate(); if (refused) return refused; }
+      if (this.cfg.confirm) { const refused = await precheck(); if (refused) return refused; }
       // 7b. after the gates, a default send to an agent mid-turn goes as follow_up where supported: queued for the turn boundary (gcw-nlcd0).
       // A precheck that picked the intent has already read the session, so it is not probed again.
       const auto = kind === "submit" && intent === "default" && !chosen && hit.running !== false ? await this.followUpFor(String(hit.id)) : undefined;
       const sendIntent: Intent | undefined = chosen ?? auto ?? intent;
       // The kill switch is checked here, the last await before the send: from this point to the POST nothing awaits, so a refusal
-      // can never leave a marker or a pending journal intent behind for a send that did not happen.
+      // can never leave a marker or a pending journal intent behind for a send that did not happen. Inside the same synchronous block:
+      // the rate check, the handle, the durable intent, and only then the rate token, so no refusal spends one and concurrent sends cannot overshoot.
       if (!this.active) return refuse("writes_disabled", "Writes are switched off by the owner.", hit.id);
+      const full = this.full(ctx);
+      if (full) return refuse("rate_limited", "Too many messages sent in the last minute. Try again shortly.", hit.id, { limit: full });
       // 8. send: a fresh idempotency key per call, and a marker so wait_for_reply knows "since when"
       const key = crypto.randomUUID();
       const sentAt = this.nowMs();
-      const handle = this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt, replyWords);
-      this.markers.set(ctx.principal??ctx.client, String(hit.id), sentAt);
+      // The handle id is only reserved here: reply tracking (and the eviction at capacity) changes only once the journal has accepted the intent.
+      const handle = this.markers.reserveHandle();
       // A repeat is its own request: a separate journal entry (the earlier one stays, and still blocks resending an unknown outcome).
       const journalDigest = repeat ? crypto.createHash("sha256").update(`${requestDigest}\u0000${rkey}`).digest("hex") : requestDigest;
-      this.journal?.begin({ digest: rkey, requestDigest: journalDigest, ...(repeat ? { base: requestDigest } : {}), client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs });
+      try { this.journal?.begin({ digest: rkey, requestDigest: journalDigest, ...(repeat ? { base: requestDigest } : {}), client: this.grant(ctx), operation: kind, session: String(hit.id), key, handle, since: sentAt, expiresAt: sentAt + windowMs }); }
+      catch (e) {
+        // Nothing was sent, and nothing in reply tracking changed: no handle was registered, no existing one evicted, the earlier last-send marker is untouched.
+        if (e instanceof ReplyStateError && e.unsaved) return refuse("state_unsaved", `Nothing was sent: I couldn't save the send record because ${e.reason ?? "the file could not be written"}. Ask again once that's fixed.`, hit.id, { state_error: { code: e.code, reason: e.reason } });
+        throw e;
+      }
+      try { this.markers.create(ctx.principal??ctx.client, String(hit.id), sentAt, replyWords, handle); }
+      catch (e) { this.journal?.drop(this.grant(ctx), rkey); throw e; }   // not sent: forget the intent too
+      this.hit(ctx);
       this.unresolvedSends.set(baseRkey, sentAt);   // until accepted or proven refused; an unknown outcome keeps it for the window
       try {
         const r = await send(String(hit.id), key, sendIntent);
@@ -852,7 +915,7 @@ export class WriteGate {
               // Nothing landed: forget the intent, the handle and any cached answer, so the same message again is a new send.
               this.journal?.drop(this.grant(ctx), rkey);
               this.markers.remove(client, handle);
-              return { text: clip(failureSay(followed.code, followed.message, said, sentIntent, true), 280), structured: { ...failure, delivery: "failed" } };
+              return this.sealed({ text: clip(failureSay(followed.code, followed.message, said, sentIntent, true), 280), structured: { ...failure, delivery: "failed" } }, false);
             }
             // Part of it may have landed: never an automatic resend, and the handle stays so a reply can still be followed.
             this.journal?.finish(this.grant(ctx), rkey, "unknown", journalId);
@@ -878,25 +941,26 @@ export class WriteGate {
             out = { text: clip(UNCONFIRMED_SAY(said), 280), structured: { sent: true, ...detail, ...common, status, delivery: "unconfirmed" } };
           }
         }
+        out = this.sealed(out, true);
         this.replays.set(rkey, { at: now, res: out });
         if (this.replays.size > 200) this.replays.delete(this.replays.keys().next().value as string);
         return out;
       } catch (e) {
-        if (e instanceof ReplyStateError) throw e; // A post-POST save failure must leave the pre-POST pending guard intact.
         // Refused before delivery: definitely not sent. Not cached or journaled, so the same message after answering is a new send.
         const refused = await this.refusalOf(e, kind, String(hit.id), extra?.action);
         if (refused) {
           this.journal?.drop(this.grant(ctx), rkey);
           this.unresolvedSends.delete(baseRkey);
           log(refused.reason, false, hit.id);
-          return { text: refused.say(speakName(label)), structured: { sent: false, reason: refused.reason, session: hit.id, name: label,
-            ...(refused.status ? { status: refused.status } : {}), ...(refused.detail ? { detail: refused.detail } : {}), ...(refused.pending ? { pending: refused.pending, untrusted: true } : {}) } };
+          return this.sealed({ text: refused.say(speakName(label)), structured: { sent: false, reason: refused.reason, session: hit.id, name: label,
+            ...(refused.status ? { status: refused.status } : {}), ...(refused.detail ? { detail: refused.detail } : {}), ...(refused.pending ? { pending: refused.pending, untrusted: true } : {}) } }, false);
         }
         this.journal?.finish(this.grant(ctx), rkey, "unknown");
         const status = e instanceof GcError ? e.status : 0;
         log(`error:${status || "no_response"}`, false, hit.id);
         const why = e instanceof GcError ? clip(redactText(e.message), 80) : "unexpected error";
-        const out: WriteResult = { text: clip(`Delivery to ${label} could not be confirmed (${status || "no response"}: ${why}). Check before sending again.`, 280), structured: { sent: false, reason: "outcome_unknown", status, handle, idempotency_key: key, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", marker: markerOf(sentAt), completion: "not_proven" } };
+        let out: WriteResult = { text: clip(`Delivery to ${label} could not be confirmed (${status || "no response"}: ${why}). Check before sending again.`, 280), structured: { sent: false, reason: "outcome_unknown", status, handle, idempotency_key: key, handle_persistence: this.markers.persistent ? "private_file" : "process_memory", marker: markerOf(sentAt), completion: "not_proven" } };
+        out = this.sealed(out, true);
         this.replays.set(rkey, { at: now, res: out });
         if (this.replays.size > 200) this.replays.delete(this.replays.keys().next().value!);
         return out;

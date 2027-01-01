@@ -840,3 +840,16 @@ describe("transcript freshness in reads (gcw-etnyx)", () => {
     expect((r.structured as any).freshness_hint).toBeUndefined();
   });
 });
+
+// gcw-e2p74 (AC5): session_state never fails because reply state cannot be read; the send observation is simply left out.
+describe("session_state with a failing reply state", () => {
+  it("answers the state and omits the observation", async () => {
+    const boom = () => { throw new Error("reply state exploded"); };
+    const w = world({ detail: { "gc2-wisp-s1": { turn: { state: "running" } } } });
+    const r = await w.tool(w.mk({}, { markers: { resolve: boom, openFor: boom, get: boom, set: boom } as never }).d, R, "session_state").handler({ session: "steve" });
+    expect(r.structured).toMatchObject({ state: "working" });
+    expect(r.structured.error).toBeUndefined();
+    expect(r.structured.observation).toBeUndefined();
+    expect(r.structured.observation_unavailable).toBe(true);   // left out, and flagged
+  });
+});

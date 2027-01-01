@@ -1,5 +1,5 @@
 // run_command (gcw-c4rbn S2): an arbitrary shell command as the server's user, only behind an active step-up unlock.
-import { describe, it, expect, afterEach, afterAll } from "vitest";
+import { describe, it, expect, afterEach, afterAll, vi } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -404,5 +404,37 @@ describe("independent review findings (gcw-o89l6)", () => {
     expect((await s.call(tok, "unlock_status", {})).structuredContent.idle_remaining_s).toBe(600);
     expect((await s.call(tok, "run_command", { command: "exit 3" })).structuredContent.exit_code).toBe(3);
     expect((await s.call(tok, "unlock_status", {})).structuredContent.idle_remaining_s).toBe(1800);
+  });
+});
+
+// gcw-e2p74 H1: the "started" audit line is a precondition. On develop a failed append threw and the command did not run; it must not run unrecorded now either.
+describe("run_command needs its audit record (disk full)", () => {
+  it("refuses when the started line cannot be written, runs again once it can, and a failing closing line keeps the real exit code", async () => {
+    const { s, code, cwd } = await start();
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "unlock", { code: code() });
+    const real = fs.appendFileSync;
+    let mode: "fail" | "ok" | "after-started" = "fail", startedSeen = false;
+    const spy = vi.spyOn(fs, "appendFileSync").mockImplementation(((f: fs.PathOrFileDescriptor, d: string | Uint8Array, o?: fs.WriteFileOptions) => {
+      if (String(f).endsWith("audit.jsonl")) {
+        if (mode === "fail" || (mode === "after-started" && startedSeen)) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        if (mode === "after-started" && String(d).includes('"started"')) startedSeen = true;
+      }
+      return real(f, d, o);
+    }) as typeof fs.appendFileSync);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const refused = await s.call(tok, "run_command", { command: "touch ran.flag; exit 7" });
+      expect(refused.structuredContent).toMatchObject({ ran: false, reason: "audit_unsaved" });
+      expect(text(refused)).toBe("I did not run it: the audit record could not be saved because the disk is full.");
+      expect(fs.existsSync(path.join(cwd, "ran.flag"))).toBe(false);          // the runner was never called
+      mode = "ok";
+      const ran = await s.call(tok, "run_command", { command: "touch ran.flag; exit 7" });   // recovers with no restart
+      expect(ran.structuredContent).toMatchObject({ ran: true, exit_code: 7 });
+      expect(fs.existsSync(path.join(cwd, "ran.flag"))).toBe(true);
+      mode = "after-started";
+      const closing = await s.call(tok, "run_command", { command: "exit 5" });      // started is written, the closing line fails
+      expect(closing.structuredContent).toMatchObject({ ran: true, exit_code: 5 });
+    } finally { spy.mockRestore(); vi.restoreAllMocks(); }
   });
 });

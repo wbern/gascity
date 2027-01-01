@@ -108,7 +108,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   if (o.shell && !stepup) throw new Error("run_command needs step-up (GC_MCP_STEPUP_TOTP=1)");
   if (o.external && !stepup) throw new Error("external sessions need step-up (GC_MCP_STEPUP_TOTP=1)");
   let writeGate: WriteGate | undefined;
-  const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret) : undefined;
+  const shell = o.shell && stepup ? new ShellGate(new ShellRunner(o.shell), stepup, () => !!writeGate?.active, (e) => audit.write(e), o.stepup!.secret, () => audit.lastReason) : undefined;
   const extTmux = o.external && stepup ? new ExternalTmux(o.external) : undefined;
   const external = extTmux && stepup ? new ExternalGate(extTmux, stepup, () => !!writeGate?.active, (e) => audit.write(e), now) : undefined;
   // GC_MCP_EXTERNAL_UNIFIED: send_to_session and wait_for_reply also serve external agents. Off, nothing is built and no code path changes.
@@ -161,9 +161,22 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   app.get("/healthz", (_q, r) => void r.send("ok"));
 
   // owner kill switch: touch DISABLED to stop serving, touch REVOKE_ALL to drop every token.
+  // REVOKE_ALL is an episode keyed on the file's identity (mtime + inode): revoke once, then keep the file until the revocation is durably saved (the throttled
+  // provider.revocationSaved() retries it on later requests, never revoking or auditing again, so a token issued after recovery survives). Touching the file again starts a new episode.
+  let revokeEpisode: { id: string; done: boolean } | undefined;
   app.use((_req, res, next) => {
     const rv = flag("REVOKE_ALL"), dis = flag("DISABLED");
-    if (rv && fs.existsSync(rv)) { try { fs.unlinkSync(rv); } catch { /* ignore */ } provider.revokeAll(); }
+    provider.revocationSaved();   // any unsaved revocation (REVOKE_ALL, /revoke, reuse detection) is retried on every request: a no-op when clean, throttled to once per 30 s otherwise
+    let rvStat: fs.Stats | undefined;
+    if (rv) { try { rvStat = fs.statSync(rv); } catch { /* absent */ } }
+    if (rv && rvStat) {
+      const id = `${rvStat.mtimeMs}:${rvStat.ino}`;
+      if (revokeEpisode?.id !== id) { revokeEpisode = { id, done: false }; provider.revokeAll(); }
+      if (!revokeEpisode.done && provider.revocationSaved()) {
+        revokeEpisode.done = true;   // even if the unlink fails: never revoke again for this file
+        try { fs.unlinkSync(rv); } catch (e) { console.error(`gc-mcp: REVOKE_ALL could not be removed after it was applied: ${(e as Error).message}`); }
+      }
+    }
     if (dis && fs.existsSync(dis)) { res.status(503).type("text/plain").send("disabled by owner"); return; }
     next();
   });

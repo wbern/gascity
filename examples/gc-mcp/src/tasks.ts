@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import { z } from "zod";
 import { ProtocolError, ProtocolErrorCode, type CallToolResult, type ServerContext } from "@modelcontextprotocol/server";
 import { declaresTasksExtension, TasksExtension, type CreateTaskParams, type DetailedTask, type Task, type TaskAccess, type TaskStore } from "@modelcontextprotocol/server/ext/tasks";
-import { loadPrivateJson, savePrivateJson, ReplyStateError } from "./private-json.js";
+import { loadPrivateJson, savePrivateJson, ReplyStateError, SaveHealth } from "./private-json.js";
 import type { ToolDef } from "./tools.js";
 import type { ToolResult } from "./text.js";
 import type { WriteCtx } from "./writes.js";
@@ -87,8 +87,10 @@ type TaskRecord = z.infer<typeof RecordSchema>;
 export class GcTaskStore implements TaskStore {
   private tasks = new Map<string, TaskRecord>();
   private readonly now: () => number;
+  private readonly health: SaveHealth;
   constructor(private readonly o: { file?: string; now?: () => number; probe: ReplyProbe; onCancel?: (task: ReplyTask) => Promise<void> }) {
     this.now = o.now ?? Date.now;
+    this.health = new SaveHealth("task state", o.file, this.now);
     if (o.file) {
       const raw = loadPrivateJson(o.file);
       if (raw !== undefined) {
@@ -107,7 +109,7 @@ export class GcTaskStore implements TaskStore {
       pollIntervalMs: params.pollIntervalMs, context, status: "working", statusMessage: context.ack };
     this.prune();
     this.tasks.set(rec.taskId, rec);
-    this.save();   // durable before the client can ask for it
+    this.save();   // durable before the client can ask for it when the disk allows; otherwise memory-only and saved again later
     return this.wire(rec);
   }
 
@@ -183,7 +185,9 @@ export class GcTaskStore implements TaskStore {
     for (const r of this.tasks.values()) total += size(r);
     const settled = [...this.tasks.values()].filter((r) => r.status !== "working").sort((a, b) => a.updatedAt - b.updatedAt);
     while (total > FILE_BUDGET_BYTES && settled.length) { const r = settled.shift()!; total -= size(r); this.tasks.delete(r.taskId); }
-    savePrivateJson(this.o.file, { tasks: [...this.tasks.values()] });
+    // A failed save keeps the task in memory (so tasks/get and wait_for_reply still work, and no orphan is left), logs once, and saves again at the next change.
+    try { savePrivateJson(this.o.file, { tasks: [...this.tasks.values()] }); this.health.ok(); }
+    catch (e) { this.health.failed(e); }
   }
 }
 

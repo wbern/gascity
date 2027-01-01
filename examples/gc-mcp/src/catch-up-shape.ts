@@ -47,7 +47,7 @@ export const countOf = (sections: readonly Section[], id: SectionId): number => 
 const extraOf = (sections: readonly Section[], id: SectionId, key: string): number => Number(sections.find((s) => s.id === id)?.extra[key] ?? 0);
 
 /** What could not be read, by section: the headline says so in place of a count. */
-export interface Missing { broken?: boolean; landed?: boolean; moving?: boolean; needs?: boolean }
+export interface Missing { broken?: boolean; landed?: boolean; moving?: boolean; needs?: boolean; notices?: boolean }
 
 /** "4 jobs failing, no work closed, 3 agents worked, nothing new needs you (3 older decisions open)": every part is a count or the explicit empty phrase. */
 export function headlineParts(sections: readonly Section[], missing: Missing, o: { landedAtLeast?: boolean } = {}): string {
@@ -60,7 +60,7 @@ export function headlineParts(sections: readonly Section[], missing: Missing, o:
   const moving = missing.moving && !moved ? "couldn't read the agents" : moved ? `${plural(moved, "agent")} worked` : "no agent turns";
   const needs = countOf(sections, "needs_you");
   const older = extraOf(sections, "needs_you", "older_decisions");
-  const need = missing.needs && !needs ? "couldn't read decisions and mail" : needs ? `${needs} ${needs === 1 ? "thing needs" : "things need"} you` : `nothing new needs you${older ? ` (${plural(older, "older decision")} open)` : ""}`;
+  const need = missing.needs && !needs ? "couldn't read decisions and mail" : missing.notices && !needs ? "couldn't read attention notices" : needs ? `${needs} ${needs === 1 ? "thing needs" : "things need"} you` : `nothing new needs you${older ? ` (${plural(older, "older decision")} open)` : ""}`;
   return [broken, closed, moving, need].join(", ");
 }
 

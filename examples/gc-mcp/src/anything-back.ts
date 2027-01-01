@@ -4,6 +4,7 @@
 // Cheap state reads first: one session record per agent, and a transcript only for an agent whose turn is not running and whose activity moved
 // past its send (and past what the caller's cursor already saw). The cursor is held by the client and only filters; the server stores nothing.
 // With no open handles in scope both tools answer exactly as before.
+import { ReplyStateError } from "./private-json.js";
 import { z } from "zod";
 import { readVerdict } from "./access.js";
 import { isExtKey, parseKey } from "./external-route.js";
@@ -277,7 +278,7 @@ export function withAnythingBack(tools: ToolDef[], d: Deps, who?: WriteCtx): Too
         if (!c.ok) return BAD_CURSOR;
         let open: OpenHandle[];
         try { open = d.markers?.openFor(scope, MAX_HANDLES_READ) ?? []; }
-        catch (e) { return guard(() => Promise.reject(e))({}); }   // reply state unavailable: the same honest answer every reply tool gives
+        catch (e) { return guard(() => Promise.reject(e instanceof ReplyStateError ? e : new ReplyStateError("reply state could not be read")))({}); }   // an unreadable reply state is the honest "unavailable" answer, never the default-session one
         if (!open.length) return t.handler(a);   // nothing sent from this scope: exactly today's default-session answer
         // A cursor only filters: entries for handles outside this scope are dropped, never read or echoed.
         const inScope = new Set(open.map((h) => h.handle));

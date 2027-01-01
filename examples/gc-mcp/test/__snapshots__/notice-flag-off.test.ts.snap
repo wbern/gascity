@@ -11,7 +11,7 @@ exports[`attention notices slice 0: no visible change > flag off: every tool, wi
     },
     {
      "type": "text",
-     "text": "{\\"version\\":\\"2026-11-23.2\\",\\"topic\\":\\"overview\\",\\"origin\\":\\"curated_operating_guide\\",\\"rules_scope\\":\\"core mechanics and curated safety; installed city policy is separate\\",\\"connection\\":{\\"verified\\":false,\\"basis\\":\\"no matching verified deployment profile\\"},\\"rules\\":[\\"Gas City coordinates configured agents, scoped work beads and formulas. Role names and powers come from city configuration, never from the name alone.\\",\\"Inspect the current city, target, bead custody, readiness and existing work before acting. Open or unassigned backlog is not evidence of abandonment or authority to dispatch.\\",\\"A message stored, an input accepted, an agent receipt and completed work are separate evidence. Active state or unchanged text does not prove completion. The wait tool reports candidate output with completion not proven; a send handle preserves one connection's target and boundary, not causal proof of a reply.\\",\\"Use existing authorization; do not invent a new approval ceremony. Preserve human holds, drafts, task ownership and the configured review/deployment path.\\"],\\"provenance\\":[{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"AGENTS.md\\",\\"sha256\\":\\"e9737399876fcbcb658f21b332cf2f5153fcd72e3eca156654d3b8c7ea8d80c6\\"},{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"internal/bootstrap/packs/core/template-fragments/claim-protocol.template.md\\",\\"sha256\\":\\"27af3063160ba4de8f86f6a508f106bdbddb2fe279d6b2ece103459238a929ff\\"},{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"examples/gc-mcp/src/voice.ts\\",\\"sha256\\":\\"b66ccbf00f35a80e422c2bf227e31b565930ca3e5dfaf43171ffa2d6775c201b\\"}]}"
+     "text": "{\\"version\\":\\"2026-11-23.2\\",\\"topic\\":\\"overview\\",\\"origin\\":\\"curated_operating_guide\\",\\"rules_scope\\":\\"core mechanics and curated safety; installed city policy is separate\\",\\"connection\\":{\\"verified\\":false,\\"basis\\":\\"no matching verified deployment profile\\"},\\"rules\\":[\\"Gas City coordinates configured agents, scoped work beads and formulas. Role names and powers come from city configuration, never from the name alone.\\",\\"Inspect the current city, target, bead custody, readiness and existing work before acting. Open or unassigned backlog is not evidence of abandonment or authority to dispatch.\\",\\"A message stored, an input accepted, an agent receipt and completed work are separate evidence. Active state or unchanged text does not prove completion. The wait tool reports candidate output with completion not proven; a send handle preserves one connection's target and boundary, not causal proof of a reply.\\",\\"Use existing authorization; do not invent a new approval ceremony. Preserve human holds, drafts, task ownership and the configured review/deployment path.\\"],\\"provenance\\":[{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"AGENTS.md\\",\\"sha256\\":\\"e9737399876fcbcb658f21b332cf2f5153fcd72e3eca156654d3b8c7ea8d80c6\\"},{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"internal/bootstrap/packs/core/template-fragments/claim-protocol.template.md\\",\\"sha256\\":\\"27af3063160ba4de8f86f6a508f106bdbddb2fe279d6b2ece103459238a929ff\\"},{\\"repository\\":\\"wbern/gascity\\",\\"path\\":\\"examples/gc-mcp/src/voice.ts\\",\\"sha256\\":\\"f006026edddaa410c4ea6c1e7b8bf7cf7a741feafb0b51ac5757f07fe6bb4180\\"}]}"
     }
    ],
    "structuredContent": {
@@ -43,7 +43,7 @@ exports[`attention notices slice 0: no visible change > flag off: every tool, wi
      {
       "repository": "wbern/gascity",
       "path": "examples/gc-mcp/src/voice.ts",
-      "sha256": "b66ccbf00f35a80e422c2bf227e31b565930ca3e5dfaf43171ffa2d6775c201b"
+      "sha256": "f006026edddaa410c4ea6c1e7b8bf7cf7a741feafb0b51ac5757f07fe6bb4180"
      }
     ]
    }
@@ -883,4 +883,4 @@ exports[`attention notices slice 0: no visible change > flag off: every tool, wi
 }"
 `;
 
-exports[`attention notices slice 0: no visible change > flag off: every tool, with every option on, answers byte-identically to before this work > tools/list digest 1`] = `"1f95faca8786d994f050b2540331fd53ef1af161c05c38f83d94165017f46f8e"`;
+exports[`attention notices slice 0: no visible change > flag off: every tool, with every option on, answers byte-identically to before this work > tools/list digest 1`] = `"c574f55df1b1a9f07ff7574e1474755208cbf29e4584210e517e7303abca5af5"`;

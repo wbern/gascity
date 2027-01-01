@@ -1,4 +1,5 @@
 // GC_MCP_STEPUP_TOTP unset must leave the server exactly as it was. The digests below were recorded from 41e57253e8 (the
+// Re-recorded for gcw-e2p74 (C8): mail_send's description and its `to` field now say to use the full name from list_sessions; only the write-token digests moved, every read digest is unchanged.
 // commit this feature branches from) BEFORE any step-up code existed: tools/list for each kind of token, the consent page and
 // the protected-resource metadata. Any byte that changes in what a client sees fails here. Re-recorded once for a deliberate
 // tool-description change for gcw-pswkf: wait_for_reply (final answer vs interim progress), briefing (format: text|voice) and read_more (recent_replies); and again for gcw-0un4k: the write tools send_to_session and respond_to_session (answering a question with select) and the new stop_turn; then respond_to_session again for dismiss. Re-recorded for gcw-1ocss (MCP SDK v2): only the SDK's framing moved, every tool
@@ -28,14 +29,14 @@ const listed = async (token: string) => (await s!.tools(token)).filter((t: any) 
 const BASELINE = {
   writesOffRead: "199ad5527fcf306b8d54059ffd4782fe6b90da1c8f6443ee28769f23d1676305",
   writesOnRead: "199ad5527fcf306b8d54059ffd4782fe6b90da1c8f6443ee28769f23d1676305",
-  writesOnWrite: "17335de30602dcaf9602ab7471d793c36d170435f2a53c86cf3deb15c771320c",
-  writesOnWriteChatgpt: "17335de30602dcaf9602ab7471d793c36d170435f2a53c86cf3deb15c771320c",
+  writesOnWrite: "4d2ea51b9725b077dd6957b296b8ef56f75cdb1a141e0b39a4a5fdbcd34f27f4",
+  writesOnWriteChatgpt: "4d2ea51b9725b077dd6957b296b8ef56f75cdb1a141e0b39a4a5fdbcd34f27f4",
   spawnSessionTool: "70c3f2748769e72da205bf29506ff4f4bbc806877c05457c3429efb108c19925",   // gcw-lfhh4: spawn_session alone
 };
 // The lists before gcw-62llz (8333a8c1c8): what GC_MCP_CATALOG=0 must still serve, with the current voice description.
 const BEFORE_GCW_62LLZ = {
   read: "ec71d8758abfa150797c60568c82048f2bd4299d664e5f8f9af044b860e0ba0d",
-  write: "a7e2a6a536840b7d933c06b81c435eacd5524dc6cd7833adbf6f8d288b489bec",
+  write: "a19862c471e6b9c98a402ec1f62f4bb2fd279a63ca5bffa99e43b9625784af10",
 };
 
 let s: Booted | undefined;

@@ -1,10 +1,11 @@
 // One send and one wait for city and external agents (GC_MCP_EXTERNAL_UNIFIED), end to end through the real app with a fake tmux server (real panes with
 // scrollback), a fake process table, fake provider state files and a fake clock whose sleep advances time. Nothing here touches a real tmux, ps or file.
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LOCKED_TEXT, totp } from "../src/stepup.js";
+import { SendMarkers } from "../src/reply-state.js";
 import { CB, CLAUDE, type Booted } from "./fixtures/e2e.js";
 import { LONG, SECRET, STATE, T0, para, startWorld, text, world, type W } from "./fixtures/external-world.js";
 
@@ -445,3 +446,43 @@ describe("anything-back lists external handles only to an unlocked caller", () =
     expect(w.srv.calls).toEqual([]);
   });
 });
+
+// gcw-e2p74: a failed reply-state save never stops an external send; it is typed once and says replies are tracked in memory only.
+describe("external send while reply state cannot be saved", () => {
+  it("types once and reports process_memory with the reason", async () => {
+    const w = world();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-ext-save-"));
+    const { s, tok, unlock } = await start(w, dir);
+    await unlock();
+    const real = fs.renameSync;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (path.basename(String(to)) === "reply-state.json") throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      return real(from, to);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await s.call(tok, "send_to_session", { session: "steve", text: "run the tests" });
+      expect(r.structuredContent).toMatchObject({ sent: true, source: "external", delivery: "typed", handle_persistence: "process_memory", reply_tracking: { saved: false, reason: "the disk is full" } });
+      expect(text(r)).toContain("Replies are being tracked in memory only because the disk is full");
+      expect(w.srv.sends()).toHaveLength(2);   // the line and Enter, typed once
+    } finally { spy.mockRestore(); vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+// gcw-e2p74 (triage 11): a typing failure with a cleanup that also fails still says part of the text may have arrived.
+describe("external typing failure while markers.remove fails", () => {
+  it("answers tmux_failed with 'part of the text may have arrived', not a raw error", async () => {
+    const w = world();
+    const realExec = w.srv.exec;
+    w.srv.exec = (async (args: string[]) => { if (args.includes("send-keys") && args.includes("-l")) throw new Error("tmux went away"); return realExec(args); }) as typeof w.srv.exec;
+    const markers = new SendMarkers();
+    markers.remove = () => { throw new Error("reply state exploded"); };
+    const { s, tok, unlock } = await startWorld(w, (b) => { sHolder = b; }, undefined, { deps: { markers } });
+    await unlock();
+    const r = await s.call(tok, "send_to_session", { session: "steve", text: "run the tests" });
+    expect(r.structuredContent).toMatchObject({ sent: false, reason: "tmux_failed" });
+    expect(text(r)).toContain("part of the text may have arrived");
+  });
+});
+let sHolder: Booted | undefined;
+afterEach(() => { sHolder?.close(); sHolder = undefined; });

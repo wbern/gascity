@@ -1,5 +1,5 @@
 // Catch-up bookmark, slice 2: the store and its transitions (pending, commit, the lazy ten-minute timer, the gap arithmetic), against a fake clock and a real catch-up-state.json.
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -206,19 +206,28 @@ describe("catch-up store: persistence and failure", () => {
     expect(setup({ file }).store.enabled).toBe(false);
   });
 
-  it("an unwritable file turns the store off, keeps the earlier state on disk and logs once", () => {
+  // Rewritten for gcw-e2p74: a failed save no longer turns the store off; the bookmark stays in memory and the next change saves again.
+  it("an unwritable file degrades the store to memory, keeps the earlier state on disk, logs once, and recovers with no restart", () => {
     const dir = tmp();
-    const { store, errors, file } = setup({ file: path.join(dir, "catch-up-state.json") });
+    const { store, errors, file, open } = setup({ file: path.join(dir, "catch-up-state.json") });
     store.begin("owner", win(1, 2));
     const before = fs.readFileSync(file, "utf8");
-    fs.chmodSync(dir, 0o500);
+    const real = fs.renameSync;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { if (String(to) === file) throw Object.assign(new Error("EACCES"), { code: "EACCES" }); return real(from, to); });
     try {
-      if (process.getuid?.() === 0) return;   // root writes anywhere: nothing to prove
-      expect(store.begin("owner", win(2, 3))).toBe(false);
-      expect(store.enabled).toBe(false);
-      expect(errors).toHaveLength(1);
+      expect(store.begin("owner", win(2, 3))).toBe(true);
+      expect(store.begin("owner", win(3, 4))).toBe(true);
+      expect(store.enabled).toBe(true);
+      expect(store.degraded).toBe(true);
+      expect(store.get("owner").pending).not.toBeNull();
+      expect(errors).toEqual(["catch up is memory-only: permission was denied (EACCES) writing catch-up-state.json"]);
       expect(fs.readFileSync(file, "utf8")).toBe(before);
-    } finally { fs.chmodSync(dir, 0o700); }
+      spy.mockImplementation(real);
+      expect(store.begin("owner", win(4, 5))).toBe(true);
+      expect(store.degraded).toBe(false);
+      expect(errors).toEqual([errors[0], "catch up is saved again"]);
+      expect(open().get("owner").pending).not.toBeNull();
+    } finally { spy.mockRestore(); }
   });
 
   it("keeps the 32 most recently updated of 40 scopes, and the file stays under 10 KB", () => {

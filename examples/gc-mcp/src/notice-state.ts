@@ -1,8 +1,8 @@
 // Attention notices (GC_MCP_ATTENTION_NOTICES): the item contract and the private state behind it. The store is its own file, never reply-state.json,
-// whose strict parse would make a rolled-back binary refuse new fields. A corrupt or unwritable file disables notices only; reply tracking is unaffected.
+// whose strict parse would make a rolled-back binary refuse new fields. A corrupt (or wrongly-permissioned) file disables notices only; an unwritable one only degrades them to memory (see `degraded`). Reply tracking is unaffected.
 // Items hold agent text, so the file is owner-only (0600) and bounded; one server process owns it.
 import { z } from "zod";
-import { loadPrivateJson, PRIVATE_JSON_MAX_BYTES, savePrivateJson } from "./private-json.js";
+import { loadPrivateJson, PRIVATE_JSON_MAX_BYTES, savePrivateJson, SaveHealth } from "./private-json.js";
 
 /** Needs-you outranks answered; compareItems orders by rank, then oldest first. */
 export const NOTICE_RANK = { needs_you: 0, answered: 1 } as const;
@@ -53,12 +53,14 @@ export class NoticeStore {
   private items = new Map<string, StoredNotice>();
   private cursors = new Map<string, z.infer<typeof cursorRecord>>();
   private off = false;
+  private health: SaveHealth;
   private now: () => number;
   private onError: (message: string) => void;
 
   constructor(private o: NoticeStoreOptions) {
     this.now = o.now ?? Date.now;
     this.onError = o.onError ?? ((m) => console.error(`gc-mcp: ${m}`));
+    this.health = new SaveHealth("attention notices", o.file, this.now, (line) => this.onError(line.replace(/^gc-mcp: /, "")), "are");
     try {
       const raw = loadPrivateJson(o.file);
       if (raw === undefined) return;
@@ -69,8 +71,10 @@ export class NoticeStore {
     this.expire();
   }
 
-  /** False once the file proved corrupt or unwritable; notices stay off until restart. */
+  /** False once the file proved corrupt on load; notices stay off until restart. A failed save only degrades the store to memory (see `degraded`); after a restart in that state a notice announced or seen only in memory is announced again, never skipped. */
   get enabled(): boolean { return !this.off; }
+  /** True while the last save failed: changes are kept in memory and saved again on the next commit. Separate from `off`, which a bad LOAD sets and which never writes. */
+  get degraded(): boolean { return this.health.degraded; }
   get size(): number { this.expire(); return this.items.size; }
 
   private disable(message: string) {
@@ -84,16 +88,15 @@ export class NoticeStore {
     for (const [k, i] of this.items) if (i.expiresAt <= now) this.items.delete(k);
     for (const [k, c] of this.cursors) if (c.expiresAt <= now) this.cursors.delete(k);
   }
-  /** Run a change; persist it; a failed save fails closed. Returns whether the change stuck. */
+  /** Run a change; persist it; a failed save keeps the change in memory and retries on the next commit. Returns whether the change stuck. */
   private commit(change: () => void): boolean {
     if (this.off) return false;
     this.expire();
-    const before = { items: new Map(this.items), cursors: new Map(this.cursors) };
     change();
     for (const m of [this.items, this.cursors]) while (m.size > MAX_NOTICE_ENTRIES) m.delete(m.keys().next().value!);
     this.fit();
-    try { savePrivateJson(this.o.file, { version: 1, items: [...this.items.values()], cursors: [...this.cursors.values()] }); }
-    catch { this.items = before.items; this.cursors = before.cursors; this.disable("attention notices are off: notice-state.json could not be saved"); return false; }
+    try { savePrivateJson(this.o.file, { version: 1, items: [...this.items.values()], cursors: [...this.cursors.values()] }); this.health.ok(); }
+    catch (e) { this.health.failed(e); }   // the change stays in memory; the next commit saves again
     return true;
   }
 

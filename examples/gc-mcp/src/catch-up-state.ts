@@ -1,9 +1,9 @@
 // Catch-up bookmark (GC_MCP_CATCH_UP): where the person last caught up with the city, kept per owner across apps. An answer does not move the bookmark when it is built:
 // it leaves a pending window, which commits when something later proves the answer was delivered (any later successful tool result in the scope, a page call) or, failing
 // that, ten minutes after the answer (lazily, at the next access, marked unconfirmed). The store is its own file, never reply-state.json or notice-state.json, whose strict
-// parses would make a rolled-back binary refuse new fields. A corrupt or unwritable file turns the store off only. One server process owns the file.
+// parses would make a rolled-back binary refuse new fields. A corrupt (or wrongly-permissioned) file turns the store off only; an unwritable one only degrades it to memory (see `degraded`). One server process owns the file.
 import { z } from "zod";
-import { loadPrivateJson, savePrivateJson } from "./private-json.js";
+import { loadPrivateJson, savePrivateJson, SaveHealth } from "./private-json.js";
 
 /** A pending window that nothing confirmed commits (unconfirmed) this long after it was answered. */
 export const PENDING_TTL_MS = 10 * 60_000;
@@ -88,20 +88,24 @@ export interface CatchUpStoreOptions { file: string; ownerIds?: readonly (string
 export class CatchUpStore {
   private scopes = new Map<string, z.infer<typeof scopeRecord>>();
   private off = false;
+  private health: SaveHealth;
   private now: () => number;
   private onError: (message: string) => void;
 
   constructor(private o: CatchUpStoreOptions) {
     this.now = o.now ?? Date.now;
     this.onError = o.onError ?? ((m) => console.error(`gc-mcp: ${m}`));
+    this.health = new SaveHealth("catch up", o.file, this.now, (line) => this.onError(line.replace(/^gc-mcp: /, "")));
     try {
       const raw = loadPrivateJson(o.file);
       if (raw !== undefined) for (const r of snapshot.parse(raw).scopes) this.scopes.set(r.key, r);
     } catch { this.disable("catch up is off: catch-up-state.json is unreadable or invalid and was left untouched"); }
   }
 
-  /** False once the file proved corrupt or unwritable; the bookmark stays off until restart. */
+  /** False once the file proved corrupt on load; the bookmark stays off until restart. */
   get enabled(): boolean { return !this.off; }
+  /** True while the last save failed: the bookmark is kept in memory and saved again on the next change. Separate from `off`, which a bad LOAD sets. After a restart in that state a bookmark committed only in memory reverts, so news repeats and is never skipped. */
+  get degraded(): boolean { return this.health.degraded; }
 
   /** The scope key for a caller's client id or principal; undefined when the caller has no bookmark. */
   scopeOf(clientId: string | undefined): string | undefined { return scopeKey(this.o.ownerIds ?? [], clientId); }
@@ -113,17 +117,16 @@ export class CatchUpStore {
     this.onError(message);
   }
 
-  /** Replace one scope's record and persist; a failed save rolls back and turns the store off. Returns whether the change stuck. */
+  /** Replace one scope's record and persist; a failed save keeps the change in memory (the store degrades, it does not turn off). Returns whether the change stuck. */
   private save(next: z.infer<typeof scopeRecord>): boolean {
-    const before = new Map(this.scopes);
     this.scopes.delete(next.key);
     this.scopes.set(next.key, next);
     while (this.scopes.size > MAX_SCOPES) {
       const oldest = [...this.scopes.values()].reduce((a, b) => (b.updated_at < a.updated_at ? b : a));
       this.scopes.delete(oldest.key);
     }
-    try { savePrivateJson(this.o.file, { version: 1, scopes: [...this.scopes.values()] }); }
-    catch { this.scopes = before; this.disable("catch up is off: catch-up-state.json could not be saved"); return false; }
+    try { savePrivateJson(this.o.file, { version: 1, scopes: [...this.scopes.values()] }); this.health.ok(); }
+    catch (e) { this.health.failed(e); }   // the bookmark stays in memory; the next change saves again
     return true;
   }
 

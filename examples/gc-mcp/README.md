@@ -405,9 +405,15 @@ first-candidate fingerprints and local cancellation state; it contains no
 request/reply bodies or credentials.
 Handles and candidate pins survive restart. Expiry, eviction or unavailable
 history remain explicit and never authorize resending. Corrupt/incompatible or
-nonprivate state refuses startup; a failed save disables continuation instead of
-silently discarding state. `handle_persistence` distinguishes private-file from
-memory-only embedding/testing.
+nonprivate state refuses startup (a LOAD still fails closed). A failed SAVE does not:
+the handle stays in memory, the last good file stays on disk, and the next save that
+works catches the disk up, with no restart. While it is memory-only, results say
+`handle_persistence: "process_memory"` and `reply_tracking: { saved: false, reason }`
+(for example "the disk is full"), the server logs one `reply state is memory-only` line
+and, on recovery, one `reply state is saved again` line. A restart while memory-only
+loses the handles made meanwhile and may bring back ones removed meanwhile (bounded by
+their expiry); neither ever causes a send. `handle_persistence` otherwise distinguishes
+private-file from memory-only embedding/testing.
 
 Production startup also uses private `send-journal.json` for **session submit and
 respond only**. Before POST it saves the OAuth-principal-bound intent digest,
@@ -416,8 +422,14 @@ configured replay window (default 60 seconds, including its boundary) replays a
 known acceptance or reports an unresolved outcome; it never blindly reposts a
 pending attempt. An alias or default moving to another session does not retarget
 that retry. At 200 unexpired entries new submits refuse rather than evict live
-guards. Post-POST save failure preserves the pending guard and disables automatic
-retry. These files have one server-process owner and contain no raw messages.
+guards. A journal save that fails BEFORE the POST refuses the send (`reason:
+"state_unsaved"`, "Nothing was sent: I couldn't save the send record because the disk is
+full"): the journal is the only cross-restart resend guard, so it is never degraded to
+memory. The next call after the fault clears works, with no restart. A journal save that
+fails AFTER the POST never replaces the real outcome: the result carries
+`journal_unsaved: true`, and a restart answers the same send "outcome unknown, not
+resent". A whole state directory that is full or unwritable therefore refuses sends with
+the reason; reply state failing alone (its own file) leaves sends working in memory. These files have one server-process owner and contain no raw messages.
 
 This is bounded replay protection, **not indefinite or global exactly-once
 execution**. Expiry permits a fresh attempt; check results before sending again.
