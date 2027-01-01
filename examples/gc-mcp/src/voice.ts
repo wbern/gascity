@@ -300,9 +300,8 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
 /** wait_for_reply's arguments. */
 export interface WaitArgs { session?: string; max_seconds?: number; since?: string; handle?: string; after_reply_id?: string; cancel_wait?: boolean }
 
-/** A reply-state read that fails (it should not: a failed save keeps memory) is treated as "nothing there", never as an error the caller sees. */
+/** For reads whose loss changes no answer about a send (the elapsed time, the pinned candidate): a failure is "nothing there". Reads that decide an answer use attempt() below. */
 function safely<T>(read: () => T): T | undefined { try { return read(); } catch { return undefined; } }
-/** The server does not know this handle: it expired, was settled as not delivered, or was lost in a restart. It says nothing about whether the send landed (never claim a delivery that was not proven). */
 /** A handle this connection cannot follow: expired, settled, lost in a restart, or someone else's. It says nothing about whether it exists or landed. */
 export const NOT_TRACKED = "I can't follow that send from this connection. Don't resend; check the agent's latest output.";
 const UNREADABLE = Symbol("unreadable");

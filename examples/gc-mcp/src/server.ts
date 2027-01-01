@@ -36,16 +36,16 @@ export function eraDeps(allDeps: Deps, modern: boolean): Deps {
   return modern ? { ...allDeps, voiceHoldS: undefined, voiceQuietFollow: undefined } : allDeps;
 }
 
-/** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
 /**
  * True when a wait_for_reply handle must NOT become an MCP task: an external agent's handle (its probe could never read it) or one reply state cannot read right now.
- * An unreadable handle is "not a task" on purpose: creating a task for it would follow something this server cannot check, and return false here means "go ahead and make one".
+ * An unreadable handle is "not a task" on purpose: creating a task for it would follow something this server cannot check, and returning false here would mean "go ahead and make one".
  */
 export function neverATask(markers: { resolve: (client: string, handle: string) => { session: string } | undefined } | undefined, client: string, handle: string): boolean {
   try { const m = markers?.resolve(client, handle); return m !== undefined && isExtKey(m.session); }
   catch { return true; }
 }
 
+/** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
 export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
   const deps = eraDeps(allDeps, tasks !== undefined);
   const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor({ notices: deps.noticeStore?.enabled === true, catchUp: deps.catchUpOn === true, stepUp: stepUpListed(deps, who) }), ...(tasks ? { extensions: [tasks.extension] } : {}) });

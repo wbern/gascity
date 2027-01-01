@@ -17,7 +17,7 @@ const A = { client: "Phone", principal: "oauth-a", scopes: [WRITE_SCOPE] };
 const tmp = () => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gc-dirs-"))); dirs.push(d); return d; };
 
 /** Records which directories are fsynced, in order, and fails the fsync of those in `failing` while it is non-empty. */
-function watchSyncs(failing: Set<string> = new Set()) {
+function watchSyncs(failing: Set<string> = new Set(), code = "EIO") {
   const real = fs.fsyncSync, order: string[] = [];
   const fdDir = new Map<number, string>();
   const realOpen = fs.openSync;
@@ -26,7 +26,7 @@ function watchSyncs(failing: Set<string> = new Set()) {
   vi.spyOn(fs, "closeSync").mockImplementation((fd) => { fdDir.delete(fd); return realClose(fd); });
   vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
     const d = fdDir.get(fd);
-    if (d !== undefined) { order.push(d); if (failing.has(d)) throw Object.assign(new Error("EIO"), { code: "EIO" }); }
+    if (d !== undefined) { order.push(d); if (failing.has(d)) throw Object.assign(new Error(code), { code }); }
     return real(fd);
   });
   return { order };
@@ -163,7 +163,7 @@ it("H4 (a): a mkdir -p that creates the first level and then fails still owes th
   vi.spyOn(fs, "mkdirSync").mockImplementationOnce(((p: fs.PathLike, o?: unknown) => { realMkdir(path.join(root, "a")); throw Object.assign(new Error("EACCES"), { code: "EACCES" }); }) as never);
   expect(() => savePrivateJson(file, { v: 1 }, { durable: true })).toThrow();        // the failed mkdir: a exists, a/b does not
   const watch = watchSyncs();
-  savePrivateJson(file, { v: 2 }, { durable: true });
+  savePrivateJson(file, { v: 2 });                                                    // tolerant: no ancestor walk, so only the recorded pending parent can put root in the order
   expect(watch.order).toContain(root);                                                // the parent of "a" was recorded before the mkdir and is synced now
 });
 
@@ -208,4 +208,32 @@ it("H4 (review): the same device and inode with a different creation time is a n
   const watch = watchSyncs();
   savePrivateJson(file, { v: 2 }, { durable: true });
   expect(watch.order).toEqual(expect.arrayContaining([path.join(root, "r"), root]));   // treated as new: its ancestors are synced again
+});
+
+// K1, K2
+it("K1: a pending parent this user can neither read nor write is dropped, so strict saves recover with no restart", () => {
+  const root = tmp(), file = path.join(root, "locked", "d", "s.json");
+  ensurePrivateDir(path.dirname(file));                                               // records root and root/locked as owed
+  const realOpen = fs.openSync;
+  vi.spyOn(fs, "openSync").mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+    if (String(p) === root) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    return (realOpen as (...a: unknown[]) => number)(p, ...rest);
+  }) as typeof fs.openSync);
+  expect(() => savePrivateJson(file, { v: 1 }, { durable: true })).not.toThrow();    // on EACCES the entry is dropped, not owed forever
+  expect(() => savePrivateJson(file, { v: 2 }, { durable: true })).not.toThrow();
+});
+
+it("K2: an owned existing ancestor on a filesystem that rejects directory fsync (EINVAL, ENOTSUP) is skipped; EIO still fails the save", () => {
+  for (const code of ["EINVAL", "ENOTSUP"]) {
+    const root = tmp(), file = path.join(root, "x", "y", "s.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const fail = watchSyncs(new Set([path.join(root, "x")]), code);
+    expect(() => savePrivateJson(file, { v: 1 }, { durable: true }), code).not.toThrow();
+    vi.restoreAllMocks(); vi.spyOn(console, "error").mockImplementation(() => {});
+    void fail;
+  }
+  const root = tmp(), file = path.join(root, "x", "y", "s.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  watchSyncs(new Set([path.join(root, "x")]), "EIO");
+  expect(() => savePrivateJson(file, { v: 1 }, { durable: true })).toThrow(/could not be saved/);
 });

@@ -22,6 +22,8 @@ it("AC5: catch_up (default, voice, repeat) answers with attention notices marked
     expect(JSON.stringify(r.structured)).toContain("attention notices");
     // round 8: the headline must not say nothing needs you, and the answer is not left pending
     expect(r.text).not.toMatch(/nothing (new )?needs you/i);
+    expect(r.text + JSON.stringify(r.structured)).toContain("couldn't read attention notices");   // its own wording: decisions and mail were read
+    expect(r.text).not.toContain("decisions and mail");
     expect(r.structured.bookmark).toMatchObject({ pending_set: false });
   }
   const again = await h.bare({ format: "voice" });

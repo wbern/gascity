@@ -77,7 +77,10 @@ function syncPendingParents(dir: string): void {
   const here = path.resolve(dir);
   const due = [...pendingParents].filter((p) => isAtOrAbove(p, here)).sort((a, b) => a.length - b.length);
   for (const p of due) {
-    const fd = fs.openSync(p, fs.constants.O_RDONLY);
+    let fd: number;
+    // A parent this user can neither read nor write (root-owned 0711, say) can never be synced from here: owing it forever would refuse every strict save until a restart.
+    try { fd = fs.openSync(p, fs.constants.O_RDONLY); }
+    catch (e) { const code = (e as NodeJS.ErrnoException).code; if (code === "EACCES" || code === "EPERM") { pendingParents.delete(p); continue; } throw e; }
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     pendingParents.delete(p);
   }
@@ -99,7 +102,12 @@ function syncExistingAncestors(dir: string): void {
     if (owned) {
       let fd: number | undefined;
       try { fd = fs.openSync(cur, fs.constants.O_RDONLY); } catch { /* cannot open: skip */ }
-      if (fd !== undefined) { try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
+      if (fd !== undefined) {
+        try { fs.fsyncSync(fd); }
+        // A filesystem that cannot fsync a directory (EINVAL, ENOTSUP) must not fail every strict save for an ancestor that used to be fine: skip it. EIO, ENOSPC and the rest still fail.
+        catch (e) { const code = (e as NodeJS.ErrnoException).code; if (code !== "EINVAL" && code !== "ENOTSUP") throw e; }
+        finally { fs.closeSync(fd); }
+      }
     }
     if (path.dirname(cur) === cur) break;
   }

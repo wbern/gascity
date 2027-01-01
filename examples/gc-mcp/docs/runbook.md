@@ -285,7 +285,7 @@ Do these in order. Revocation is applied by a request, so it must happen while t
 
 1. `touch <state>/DISABLED`: the server answers 503 at once.
 2. To invalidate every login, `touch <state>/REVOKE_ALL`, then send one request to the public MCP URL, for example `curl -s -o /dev/null -w '%{http_code}\n' <public MCP URL>` (503 is expected; `/healthz` does not trigger it).
-3. Confirm it in the audit log: `grep -h 'ALL tokens revoked' <state>/audit.jsonl | tail -1`. The note must be exactly `ALL tokens revoked`, with a timestamp after your `touch`. `ALL tokens revoked in memory, not yet saved` means the save failed: fix the disk, wait 30 seconds, send another request and check again. No new line at all means no request reached the server, or the audit line was lost (stderr says `audit log is not being written`): fix that, then `touch <state>/REVOKE_ALL` again and repeat step 2. Doing it twice is safe; it only ends logins made in between.
+3. Confirm it in the audit log: `grep -h 'ALL tokens revoked' <state>/audit.jsonl.1 <state>/audit.jsonl 2>/dev/null | tail -1` (`audit.jsonl.1` in case the log just rotated). The note must be exactly `ALL tokens revoked`, with a timestamp after your `touch`. `ALL tokens revoked in memory, not yet saved` means the save failed: fix the disk, wait 30 seconds, send another request and check again. No new line at all means no request reached the server, or the audit line was lost (stderr says `audit log is not being written`): fix that, then `touch <state>/REVOKE_ALL` again and repeat step 2. Doing it twice is safe; it only ends logins made in between.
 4. Disable the nginx vhost (or delete the HostUp DNS record) and stop the service.
 5. Rotate the passphrase if needed: new hash, then restart.
 

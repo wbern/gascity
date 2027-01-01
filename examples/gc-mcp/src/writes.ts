@@ -825,7 +825,10 @@ export class WriteGate {
       return refuse("outcome_unknown_repeat", `An earlier send of that message to ${speakName(label)} has no confirmed outcome, so I did not send it again. Check its result first.`, hit.id);
     const durable = this.journal?.lookup(this.grant(ctx), rkey, requestDigest);
     if (durable && !(repeat && durable.outcome === "accepted")) {
-      if (durable.session !== String(hit.id)) return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { handle: durable.handle, idempotency_key: durable.key, completion: "not_proven" });
+      if (durable.session !== String(hit.id)) {
+        const followable = !!durable.handle && this.markers.resolve(ctx.principal ?? ctx.client, durable.handle) !== undefined;   // only offer a handle reply state still knows
+        return refuse("retry_target_changed", "The earlier send belongs to a different session. I did not send to the replacement; check the original result.", durable.session, { ...(followable ? { handle: durable.handle } : { untracked: true }), idempotency_key: durable.key, completion: "not_proven" });
+      }
       const accepted = durable.outcome === "accepted";
       const known = !!durable.handle && this.markers.resolve(ctx.principal ?? ctx.client, durable.handle) !== undefined;   // reply state may have lost it (a restart, eviction)
       const unsettled = accepted && known && this.markers.requestOf(ctx.principal ?? ctx.client, durable.handle!)?.state === "unresolved";

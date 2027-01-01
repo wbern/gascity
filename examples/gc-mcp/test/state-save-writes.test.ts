@@ -23,7 +23,7 @@ function failRenames(target: string, code = "ENOSPC") {
 function fixture(opts: { mailStatus?: number; mailBody?: unknown; submitRefusal?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-save-writes-")); dirs.push(dir);
   const journalFile = path.join(dir, "send-journal.json"), markerFile = path.join(dir, "reply-state.json");
-  let now = 1_800_000_000_000, posts = 0, mail: { status: number; body: unknown } | undefined = opts.mailStatus !== undefined ? { status: opts.mailStatus, body: opts.mailBody ?? {} } : undefined;
+  let now = 1_800_000_000_000, posts = 0, target = "s1", mail: { status: number; body: unknown } | undefined = opts.mailStatus !== undefined ? { status: opts.mailStatus, body: opts.mailBody ?? {} } : undefined;
   const audit: any[] = [];
   const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "test", fetchImpl: (async (u: string, init: RequestInit) => {
     if (init.method === "POST") {
@@ -32,11 +32,11 @@ function fixture(opts: { mailStatus?: number; mailBody?: unknown; submitRefusal?
       if (opts.submitRefusal) return new Response(JSON.stringify({ status: 409, detail: "pending_interaction: the agent is waiting for an answer", code: "pending_interaction" }), { status: 409 });
       return new Response(JSON.stringify({ status: "accepted", request_id: "req-1" }), { status: 202 });
     }
-    return new Response(JSON.stringify({ total: 1, items: [{ id: "s1", alias: "agent", running: true }] }));
+    return new Response(JSON.stringify({ total: 1, items: [{ id: target, alias: "agent", running: true }] }));
   }) as typeof fetch });
   const make = (over: Partial<WriteConfig> = {}, sink: (e: any) => void = (e) => audit.push(e), markerOpts: { maxHandles?: number } = {}) =>
     new WriteGate(gc, { enabled: true, journalFile, replayWindowMs: 60000, ...over }, sink, () => now, new SendMarkers({ file: markerFile, now: () => now, ...markerOpts }));
-  return { make, journalFile, markerFile, dir, audit, posts: () => posts, advance: (ms: number) => { now += ms; }, setMail: (status: number, body: unknown) => { mail = { status, body }; } };
+  return { retarget: (id: string) => { target = id; }, make, journalFile, markerFile, dir, audit, posts: () => posts, advance: (ms: number) => { now += ms; }, setMail: (status: number, body: unknown) => { mail = { status, body }; } };
 }
 
 it("AC1/AC2: while reply state alone fails, send, respond and stop each POST once and say process_memory and why", async () => {
@@ -253,4 +253,17 @@ it("H5: after a restart that lost reply state, a durable send replay says it is 
   expect(replay.structured.handle_persistence).toBeUndefined();
   expect(replay.text).toContain("I no longer track replies to it, so there is no handle to follow");
   expect(replay.text).not.toMatch(/Use wait_for_reply with its handle/);
+});
+
+it("K4: a retry whose target changed offers a handle only if reply state still knows it", async () => {
+  const f = fixture();
+  const first = await f.make().submit(A, "agent", "check the tests");
+  f.retarget("s2");
+  const known = await f.make().submit(A, "agent", "check the tests");                  // reply state survived the restart
+  expect(known.structured).toMatchObject({ sent: false, reason: "retry_target_changed", handle: first.structured.handle });
+  fs.rmSync(f.markerFile);                                                              // and now it did not
+  const lost = await f.make().submit(A, "agent", "check the tests");
+  expect(lost.structured).toMatchObject({ sent: false, reason: "retry_target_changed", untracked: true });
+  expect(lost.structured.handle).toBeUndefined();
+  expect(f.posts()).toBe(1);
 });

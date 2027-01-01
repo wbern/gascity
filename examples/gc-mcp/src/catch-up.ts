@@ -133,7 +133,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (gapOlder && o.gap) next.read_through = o.gap.from;   // nothing of it is inside the week: it is cleared when this answer commits
     return {
       sections: [needs, broken, landed, movingSection], blocked, unavailable,
-      missing: { broken: !failed.ok, landed: !closed.ok, moving: !sess.ok, needs: !gates.ok || !mail.ok || noticesUnread },
+      missing: { broken: !failed.ok, landed: !closed.ok, moving: !sess.ok, needs: !gates.ok || !mail.ok, notices: noticesUnread },
       closed: { truncated: closed.ok && !closed.value.reachedFrom, unreadTo: closed.ok ? closed.value.unreadTo : undefined },
       gap: { read: !!gapRead?.ok, failed: !!gapRead && !gapRead.ok, partialTo: gapRead?.ok && !gapRead.value.reachedFrom ? gapRead.value.unreadTo : undefined, olderThanWeek: gapOlder || gapClamped },
       ...(Object.keys(next).length ? { gapNext: next } : {}),
