@@ -16,6 +16,7 @@ export const AGENT_VOICE_MAX = 600;
 export const AGENT_VOICE_FLOOR = 120;
 export const VOICE_AGENTS = 6;
 export const VOICE_LANDED = 5;
+const AGENT_WORDS_CHARS = 3_000;
 const DAY = 86_400_000;
 const STRUCT_LANDED_CAP = 25;
 const SENT = "\u0001";   // where the untrusted mark may go; the first one stays, the others go
@@ -230,14 +231,15 @@ function voiceAnswer(i: S3Input, needs: ReturnType<typeof needsOf>): { text: str
 
 function textAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number): { text: string; said: string[]; replied: string[]; listed: number } {
   const f = i.facts, out: string[] = [];
-  const cap = step >= 3 ? 10 : step >= 2 ? STRUCT_LANDED_CAP : f.landed.items.length;
+  const cap = step >= 7 ? 0 : step >= 3 ? 10 : step >= 2 ? STRUCT_LANDED_CAP : f.landed.items.length;
+  const promptMax = step >= 5 ? 160 : 400, wordsMax = step >= 6 ? 300 : AGENT_WORDS_CHARS;
   if (i.prefix) out.push(i.prefix);
   out.push(coverageLine(i.win.source, i.win.from, i.win.through, i.now), `Window: ${iso(i.win.from)} to ${iso(i.win.through)}.`);
   out.push(`Needs you (${needs.items.length}):`);
   if (!needs.items.length) out.push("- nothing new.");
   for (const n of needs.items) {
     const id = n.session ? ` (session ${n.session}, request ${(n.view.request_id as string) ?? "?"})` : n.bead ? ` (${n.bead})` : "";
-    out.push(`- ${n.kind === "decision" ? "Decision" : n.kind === "question" ? "Question" : n.kind === "permission" ? "Permission" : "Waiting for input"}${n.agent ? ` from ${n.agent}` : ""}${id}${n.sure ? "" : " (not confirmed)"}${n.prompt ? `: ${n.prompt}` : ""}${n.options.length ? ` Options: ${n.options.join(", ")}.` : ""}`);
+    out.push(`- ${n.kind === "decision" ? "Decision" : n.kind === "question" ? "Question" : n.kind === "permission" ? "Permission" : "Waiting for input"}${n.agent ? ` from ${n.agent}` : ""}${id}${n.sure ? "" : " (not confirmed)"}${n.prompt ? `: ${clip(n.prompt, promptMax)}` : ""}${n.options.length ? ` Options: ${n.options.map((o) => clip(o, step >= 5 ? 40 : 200)).join(", ")}.` : ""}`);
   }
   if (needs.older) out.push(`${plural(needs.older, "older decision")} still open.`);
   if (needs.unreadMail !== undefined) out.push(`${needs.unreadMail} unread mail.`);
@@ -263,7 +265,7 @@ function textAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number)
   f.agents.agents.forEach((a, idx) => {
     const turns = step >= 4 || (step >= 1 && idx >= 4) ? a.words.slice(0, 1) : a.words;
     out.push(`- ${a.agent} (session ${a.session_id}), ${a.turns_at_least ? "at least " : ""}${plural(a.turns, "turn")} since ${a.window_from}${a.created_in_window ? ", new in this window" : ""}:`);
-    for (const w of turns) out.push(`  ${w.at}: ${w.text}${w.cut ? " […cut]" : ""}`);
+    for (const w of turns) out.push(`  ${w.at}: ${clip(w.text, wordsMax)}${w.cut || w.text.length > wordsMax ? " […cut]" : ""}`);
     if (a.words.length > turns.length || a.more) out.push(`  more: read_session ${a.session_id}, last ${a.more?.arguments.last ?? a.turns}.`);
     if (a.holding) out.push(`  working on ${a.holding.bead}: ${a.holding.title}`);
     const whole = a.repliedNotice && a.replied_to_you && a.repliedNotice.whole && turns.some((w) => w.at === a.repliedNotice!.turnAt && !w.cut);
@@ -281,13 +283,16 @@ function textAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number)
 
 function structuredAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number, voiceSpoken: number): { s: Record<string, unknown>; listed: number } {
   const f = i.facts;
-  const cap = step >= 5 ? 10 : step >= 3 ? STRUCT_LANDED_CAP : f.landed.items.length;
+  const cap = step >= 8 ? 0 : step >= 5 ? 10 : step >= 3 ? STRUCT_LANDED_CAP : f.landed.items.length;
+  const wordsClip = step >= 9 ? 300 : step >= 7 ? 800 : undefined;
   const landed = f.landed.items.slice(0, cap).map((l) => landedView(step >= 2 ? { ...l, close_reason: clip(l.close_reason, 200) } : l));
   const shrink = (n: Need): Record<string, unknown> => (step >= 6 ? { ...n.view, ...(n.view.prompt ? { prompt: clip(String(n.view.prompt), 120) } : {}), ...(Array.isArray(n.view.options) ? { options: (n.view.options as string[]).map((o) => clip(o, 60)) } : {}) } : n.view);
   const agents = f.agents.agents.map((a, idx) => {
     const v = agentView(a) as Record<string, unknown>;
     const one = step >= 4 || (step >= 1 && idx >= 4);
-    return one && a.words.length > 1 ? { ...v, words: a.words.slice(0, 1), more: a.more ?? { tool: "read_session", arguments: { session: a.session_id, last: Math.min(50, Math.max(3, a.turns)) } } } : v;
+    const more = a.more ?? { tool: "read_session", arguments: { session: a.session_id, last: Math.min(50, Math.max(3, a.turns)) } };
+    const clipped = (ws: AgentEntry["words"]) => (wordsClip ? ws.map((w) => (w.text.length > wordsClip ? { at: w.at, text: clip(w.text, wordsClip), cut: true } : w)) : ws);
+    return one && a.words.length > 1 ? { ...v, words: clipped(a.words.slice(0, 1)), more } : wordsClip ? { ...v, words: clipped(a.words), more } : v;
   });
   const b = f.broke;
   const s: Record<string, unknown> = {
@@ -315,7 +320,7 @@ export function composeS3(i: S3Input): S3Answer {
   if (i.page) return pageAnswer(i);
   let voiceR: ReturnType<typeof voiceAnswer> | undefined;
   let step = 0, s: Record<string, unknown>, listed = 0;
-  for (; ; step++) { ({ s, listed } = structuredAnswer(i, needs, step, 0)); if (bytes(s) <= RECAP_BYTES_MAX || step >= 6) break; }
+  for (; ; step++) { ({ s, listed } = structuredAnswer(i, needs, step, 0)); if (bytes(s) <= RECAP_BYTES_MAX || step >= 9) break; }
   let said: string[], replied: string[], text: string, textListed = listed;
   if (i.voice) {
     voiceR = voiceAnswer(i, needs);
@@ -323,7 +328,7 @@ export function composeS3(i: S3Input): S3Answer {
     textListed = voiceR.landedSpoken.length;
   } else {
     let tstep = 0, t;
-    for (; ; tstep++) { t = textAnswer(i, needs, tstep); if (bytes(t.text) <= RECAP_BYTES_MAX || tstep >= 5) break; }
+    for (; ; tstep++) { t = textAnswer(i, needs, tstep); if (bytes(t.text) <= RECAP_BYTES_MAX || tstep >= 8) break; }
     ({ text, said, replied } = t); textListed = t.listed;
   }
   // A later page reaches what this answer did not say: the landed work older than the last item it spoke or listed.
