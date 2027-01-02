@@ -29,19 +29,23 @@ export const NO_CATCH_UP_LINE = "For how are things, is anything going on or wha
 /** With step-up on and writes listed for the caller's token, tells the model to check the lock before its first change. An unlock outlives a conversation, so it is not always locked. */
 export const STEPUP_LINE = "Writes may be locked: before the first change check unlock_status or a result's lock line; if locked, ask for the 6-digit code and call unlock.";
 
+/** GC_MCP_RECAP_BEFORE_REPLY (effective): what to do with `earlier_unheard`. Served only when the switch can act; the wording is fixed. */
+export const BEFORE_REPLY_LINE = "If a result has `earlier_unheard`, give one sentence on it before the reply, say it is that agent's, then give the reply as usual, never instead of it. Say nothing passed or was approved unless its words say so.";
+
 /** Which optional lines the served instructions carry. Each is a capability of this server and token, never a client name. */
 export interface InstructionOptions {
   notices?: boolean;   // attention notices are on
   pacing?: "one" | "inline";   // GC_MCP_NOTICE_PACING; absent means inline, today's lines byte for byte
   catchUp?: boolean;   // catch_up is listed
   recapLevel?: number;   // GC_MCP_RECAP_LEVEL: at 3 (and catch_up listed) the facts-by-category sentence is added; below, the instructions are as they were
+  beforeReply?: boolean;   // GC_MCP_RECAP_BEFORE_REPLY is on and the marks exist (recap level 2 or more): the earlier_unheard line is added
   stepUp?: boolean;    // step-up is on, writes are active and the token holds gc:write
 }
 
 /** The server instructions: INSTRUCTIONS (or its notices variant), the routing line for catch-up on or off, and the step-up line when it applies. */
 export function instructionsFor(o: InstructionOptions = {}): string {
   const base = o.notices === true ? withNotices(o.pacing === "one") : INSTRUCTIONS;
-  return [base, o.catchUp === true ? CATCH_UP_LINE : NO_CATCH_UP_LINE, ...(o.catchUp === true && (o.recapLevel ?? 0) >= 3 ? [CATCH_UP_SHAPE_LINE] : []), ...(o.stepUp === true ? [STEPUP_LINE] : [])].join("\n");
+  return [base, o.catchUp === true ? CATCH_UP_LINE : NO_CATCH_UP_LINE, ...(o.catchUp === true && (o.recapLevel ?? 0) >= 3 ? [CATCH_UP_SHAPE_LINE] : []), ...(o.beforeReply === true ? [BEFORE_REPLY_LINE] : []), ...(o.stepUp === true ? [STEPUP_LINE] : [])].join("\n");
 }
 
 function withNotices(paced: boolean): string {
