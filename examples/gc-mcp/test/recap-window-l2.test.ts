@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { vi } from "vitest";
+import { sinceFor } from "../src/catch-up-window.js";
 import { CatchUpStore } from "../src/catch-up-state.js";
 import { RecapMarks } from "../src/recap-marks.js";
 import { BOOKMARK } from "./fixtures/catch-up-city.js";
@@ -23,7 +24,7 @@ function setup(o: HarnessOpts = {}, level = 2) {
   const st = (r: { structured: Record<string, unknown> }) => r.structured as any;
   /** Present without a break (a call every 25 minutes) from `from` to `to`, the last call exactly at `to`: the person's tracked time, with no absence in it. */
   const stay = async (from: number, to: number) => { for (let t = from; ; t += 25 * MIN) { h.clock.t = Math.min(t, to); await other(); if (t >= to) break; } };
-  return { h, marks, lines, other, st, stay };
+  return { h, marks, lines, other, st, stay, deps };
 }
 
 describe("level 2 window", () => {
@@ -335,6 +336,65 @@ describe("review T1-T14 (each fails on 4263e3af28)", () => {
     const text = await h.call({ format: "text" }), voice = await h.call({ format: "voice" });
     expect(text.text).toMatch(/This covers (Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d+ [A-Z][a-z]{2} \d\d:\d\d UTC to now\./);
     expect(voice.text).toContain("Since you stepped away 2 days ago");
-    fs.writeFileSync("/tmp/s2/weekend.txt", `TEXT:\n${text.text}\n\nVOICE:\n${voice.text}\n`);
+  });
+  it("V2a: answer 1 is not delivered, 11 min later answer 2 is given, a repeat picks answer 1 and still names the night", async () => {
+    const { h, other, stay } = setup();
+    await stay(B - H, B + 50 * MIN);
+    h.clock.t += 10 * H; await other();
+    h.clock.t += 35 * MIN;
+    const one = await h.bare({ format: "text" });                        // not delivered: nothing touches the scope
+    expect(one.text).toContain("I didn't cover when you were away");
+    h.clock.t += 11 * MIN;
+    await h.bare({ format: "text" });                                    // answer 2 (answer 1 committed unconfirmed by the timer)
+    const again = await h.bare({ repeat: true, format: "text" });
+    expect(again.text).toContain("I didn't cover when you were away");
+    expect(again.text).not.toContain("I can't tell what was left out");
+  });
+  it("V2b: two catch_ups 2 min apart with no new events: the pending keeps the old window, and a repeat still names the night", async () => {
+    const { h, other, stay } = setup();
+    await stay(B - H, B + 50 * MIN);
+    h.clock.t += 10 * H; await other();
+    h.clock.t += 35 * MIN;
+    await h.bare({ format: "text" });
+    h.clock.t += 2 * MIN;
+    await h.bare({ format: "text" });
+    const again = await h.bare({ repeat: true, format: "text" });
+    expect(again.text).toContain("I didn't cover when you were away");
+    expect(again.text).not.toContain("I can't tell what was left out");
+  });
+  it("V3: covers.complete is false when an agent's transcript could not be read", async () => {
+    const { h, stay, st } = setup({ fail: ["/transcript"] });
+    await stay(B - H, B + 2 * H); h.clock.t += 3 * H;
+    const s = st(await h.call({}));
+    expect(s.truncated.moving_unchecked.length).toBeGreaterThan(0);
+    expect(s.covers.complete).toBe(false);
+  });
+  it("V4: a 9 day old bookmark, a calm week of presence and one recent absence: the week limit is said", async () => {
+    const { h, deps, st } = setup();
+    h.clock.t = B + 9 * D;
+    const now = h.clock.t;
+    fs.writeFileSync(path.join(h.dir, "recap-marks.json"), JSON.stringify({ version: 1, scopes: [{ key: "owner", last_call_at: now - 3 * H, tracking_from: B - H, absences: [], heard: {}, updated_at: now }] }), { mode: 0o600 });
+    const fresh = new RecapMarks({ file: path.join(h.dir, "recap-marks.json"), ownerIds: [OWNER_CLIENT], now: () => h.clock.t, onError: () => {} });
+    deps.recapMarks = fresh;
+    const r = await h.call({ format: "text" });
+    expect(st(r).window.source).toBe("away");
+    expect(r.text).toContain("Anything older than a week isn't covered.");
+  });
+  it("V6: the since said for a stretch reaches it when asked 3 minutes later, and the 7 day limit holds", () => {
+    const now = B;
+    expect(sinceFor(now, now - 10 * H)).toBe("11h");
+    expect(sinceFor(now, now - 7 * D + 5 * MIN)).toBe("7d");
+    expect(sinceFor(now, now - 7 * D - MIN)).toBeUndefined();
+    expect(sinceFor(now, now - 2 * D - 20 * H)).toBe("3d");
+  });
+  it("V7: a bookmark window capped at a week has cut (week_cap) at level 2, with the marks off", async () => {
+    const { h, deps } = setup();
+    const file = path.join(h.dir, "recap-marks.json");
+    fs.writeFileSync(file, "garbage", { mode: 0o600 });
+    deps.recapMarks = new RecapMarks({ file, ownerIds: [OWNER_CLIENT], now: () => h.clock.t, onError: () => {} });
+    h.clock.t = B + 10 * D;
+    const s = (await h.call({ format: "text" })).structured as any;
+    expect(s.window.capped_at_week).toBe(true);
+    expect(s.cut).toMatchObject({ reason: "week_cap" });
   });
 });

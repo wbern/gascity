@@ -232,8 +232,16 @@ function notesOf(g: Gathered, o: { now: number; cappedAtWeek: boolean; expired?:
 /** What a level 2 answer says about time it does not cover; kept with the answer so a repeat says the same (T3). */
 interface AwayInfo { notCovered: NotCovered[]; /** Closed work before this time is not covered (absolute: the line is built, with relative times, when the answer is given or repeated). */ gapBeforeAt?: number; /** A repeat of an answer nothing is known about. */ unknown?: boolean; cutFrom?: number; weekCut?: boolean }
 /** Per scope, the newest level 2 answer's window and what it left out, in memory like `reports`: a restart loses it and a repeat then says it cannot tell. */
-const awayReports = new WeakMap<CatchUpStore, Map<string, { key: string; away: AwayInfo }>>();
-const awayReported = (s: CatchUpStore): Map<string, { key: string; away: AwayInfo }> => awayReports.get(s) ?? awayReports.set(s, new Map()).get(s)!;
+const awayReports = new WeakMap<CatchUpStore, Map<string, { key: string; away: AwayInfo }[]>>();
+const MAX_AWAY_REPORTS = 8;
+/** Keeps an answer's not-covered list under its window key: the last few per scope, so an answer that was not delivered can still be repeated after a newer one. */
+function rememberAway(s: CatchUpStore, scope: string, key: string, away: AwayInfo): void {
+  const all = awayReports.get(s) ?? awayReports.set(s, new Map()).get(s)!;
+  const list = (all.get(scope) ?? []).filter((r) => r.key !== key);
+  list.push({ key, away });
+  all.set(scope, list.slice(-MAX_AWAY_REPORTS));
+}
+const recalledAway = (s: CatchUpStore, scope: string, key: string): AwayInfo | undefined => awayReports.get(s)?.get(scope)?.find((r) => r.key === key)?.away;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** "Fri 25 Dec 17:45 UTC": the server has no timezone, so the absolute time is UTC. */
 const utcLabel = (ms: number): string => { const t = new Date(ms), p = (n: number) => String(n).padStart(2, "0"); return `${DAYS[t.getUTCDay()]} ${t.getUTCDate()} ${MONTHS[t.getUTCMonth()]} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())} UTC`; };
@@ -326,8 +334,8 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const g = await gatherCached(win, undefined);
         if (pick.confirm && store && scope) store.confirmRecap(scope);
         // Level 2: the same not-covered facts as the answer being repeated (kept in memory); after a restart nothing is known about it, and the repeat says so.
-        const kept = l2 && store && scope ? awayReported(store).get(scope) : undefined;
-        const away: AwayInfo | undefined = !l2 ? undefined : kept && kept.key === windowKey(win) ? kept.away : { notCovered: [], unknown: true };
+        const kept = l2 && store && scope ? recalledAway(store, scope, windowKey(win)) : undefined;
+        const away: AwayInfo | undefined = !l2 ? undefined : kept ?? { notCovered: [], unknown: true };
         return composeAnswer(voice, win, g, { pendingSet: false, nowMs, bookmark: { state: "repeat" }, ...(away ? { away } : {}) });
       }
 
@@ -407,7 +415,12 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
       if (retired.length && pendingSet && store && scope) reported(store).set(scope, { through: through.seq, ids: retired.map((n) => n.id) });
       else if (retired.length && !(store && scope)) d.noticeStore!.clearRetired(retired.map((n) => n.id));   // no bookmark to wait for: reported now
       const away: AwayInfo = { notCovered: plan?.notCovered ?? [], gapBeforeAt, cutFrom: plan?.cutFrom, weekCut: plan?.weekCut };
-      if (l2 && pendingSet && store && scope) awayReported(store).set(scope, { key: windowKey({ from: win.from, through }), away });
+      if (l2 && pendingSet && store && scope) {
+        rememberAway(store, scope, windowKey({ from: win.from, through }), away);
+        // begin() may have kept an older pending window over this one: the list belongs to the window that is actually pending too.
+        const p = store.get(scope).pending;
+        if (p) rememberAway(store, scope, windowKey(p), away);
+      }
       return composeAnswer(voice, win, g, { pendingSet, prefix, expired: retired.length, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) },
         ...(l2 ? { away } : {}) });
     }),
@@ -429,12 +442,12 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
     else notes.push(...o.away.notCovered.map((n) => notCoveredLine(n, o.nowMs)));
     if (o.away.weekCut && !win.cappedAtWeek) notes.push("Anything older than a week isn't covered.");
   }
-  const cut = o.away ? (win.cappedAtWeek && o.away.cutFrom !== undefined ? { at: iso(win.from.at), reason: "week_cap", unread_to: iso(win.from.at) } : g.closed.truncated && g.closed.unreadTo ? { at: iso(o.nowMs), reason: "read_budget", unread_to: iso(g.closed.unreadTo.at) } : undefined) : undefined;
+  const moving = g.sections.find((s) => s.id === "moving")?.extra.unchecked ?? [];
+  const cut = o.away ? (win.cappedAtWeek ? { at: iso(win.from.at), reason: "week_cap", unread_to: iso(win.from.at) } : g.closed.truncated && g.closed.unreadTo ? { at: iso(o.nowMs), reason: "read_budget", unread_to: iso(g.closed.unreadTo.at) } : undefined) : undefined;
   const windowLine = `Window: ${iso(win.from.at)} to ${iso(win.through.at)} (events after ${win.from.seq} up to ${win.through.seq}).`;
   const text = voice
     ? fitVoice({ prefix: o.prefix, headline, notes, items: list, rest }).text
     : textBody({ prefix: o.prefix, headline, window: windowLine, notes, sections: g.sections, expand: true, ...(g.missing.needs && g.missing.needsText ? { needsUnread: g.missing.needsText } : {}) });
-  const moving = g.sections.find((s) => s.id === "moving")?.extra.unchecked ?? [];
   return {
     text: clip(text, 60_000),
     structured: {
@@ -444,7 +457,7 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
       sections: sectionViews(g.sections),
       top_items: list.slice(0, TOP_ITEMS).map((i) => i.id),
       more: rest,
-      ...(o.away ? { covers: { from: iso(win.from.at), to: iso(win.through.at), complete: !g.unavailable.length && !g.blocked.length && !g.closed.truncated && !g.gap.partialTo && !g.gap.failed && !g.missing.broken && !g.missing.landed && !g.missing.moving && !g.missing.needs && !g.missing.notices }, not_covered: o.away.notCovered.map((n) => ({ from: iso(n.from), to: iso(n.to), kind: n.kind, ...(n.merged ? { merged: n.merged } : {}), ...(n.clamped ? { clamped: true } : {}) })), ...(cut ? { cut } : {}) } : {}),
+      ...(o.away ? { covers: { from: iso(win.from.at), to: iso(win.through.at), complete: !g.unavailable.length && !g.blocked.length && !g.closed.truncated && !g.gap.partialTo && !g.gap.failed && !g.missing.broken && !g.missing.landed && !g.missing.moving && !g.missing.needs && !g.missing.notices && !(moving as unknown[]).length }, not_covered: o.away.notCovered.map((n) => ({ from: iso(n.from), to: iso(n.to), kind: n.kind, ...(n.merged ? { merged: n.merged } : {}), ...(n.clamped ? { clamped: true } : {}) })), ...(cut ? { cut } : {}) } : {}),
       ...(o.expired ? { notices_expired: o.expired } : {}),
       ...(rest ? { page: encodePage({ v: 1, from: win.from, through: win.through, offset: TOP_ITEMS }) } : {}),
       truncated: { closed_work: g.closed.truncated, moving_unchecked: moving, earlier_closed_work: !!g.gap.partialTo },

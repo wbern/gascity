@@ -46,15 +46,16 @@ export function planAway(now: number, base: Mark | null, view: MarksView | undef
     list.push({ from: base.at, to: start, kind: "since_bookmark" });
   } else return undefined;   // the bookmark is newer than every absence (or nothing else is known): today's rule
   const limit = now - WEEK_MS, capped = start < limit;
-  let weekCut = capped;
+  let weekCut = capped || (!!base && base.at < limit);
   const notCovered = list.filter((n) => { if (n.to > limit) return true; weekCut = true; return false; }).map((n) => { if (n.from < limit) { weekCut = true; return { ...n, from: limit, merged: undefined, clamped: true }; } return n; });
   return { from: { seq: 0, at: capped ? limit : start }, source, cappedAtWeek: capped, weekCut, ...(capped ? { cutFrom: start } : {}), notCovered };
 }
 
-/** The `since` value that reaches back to `at`, or undefined past the week cap. */
+/** The `since` value that reaches back to `at` (10 minutes of slack, so asking a little later still reaches it), or undefined past the week cap. */
 export function sinceFor(now: number, at: number): string | undefined {
-  const hours = Math.max(1, Math.ceil((now - at) / 3_600_000));
+  const need = now - at + 10 * 60_000, hours = Math.max(1, Math.ceil(need / 3_600_000));
   if (hours <= 48) return `${hours}h`;
   const days = Math.ceil(hours / 24);
-  return days <= 7 ? `${days}d` : undefined;
+  if (days <= 7) return `${days}d`;
+  return now - at <= WEEK_MS ? "7d" : undefined;
 }
