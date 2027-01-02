@@ -269,19 +269,24 @@ describe("delivery: whos_next gives one, in the order the note named", () => {
     expect(att!.note).not.toContain("steve");
   });
 
-  it("catch_up's spoken names feed the ledger; an agent its text did not say stays unmentioned", async () => {
+  it("catch_up feeds the ledger from the notices it actually said (its structured top_items), never from a match on its text", async () => {
     const { withLedgerFeed } = await import("../src/notice-paced-hook.js");
     const w = mk();
-    w.send("s1"); w.send("s2"); w.reply("s1", "A."); w.reply("s2", "B.");
+    const h1 = w.send("s1"); w.send("s2"); w.reply("s1", "A."); w.reply("s2", "B.");
     await w.refresher.refresh(w.d, { client: "app", principal: CLAUDE, scopes: [] }, [CLAUDE, GPT]);
-    const fake = { name: "catch_up", handler: async () => ({ text: "Luna has an answer waiting.", structured: {} }) } as any;
-    const [wrapped] = withLedgerFeed([fake], w.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] });
-    expect((await wrapped.handler({})).text).toBe("Luna has an answer waiting.");   // the result is untouched
+    const text = "Lunar build is done; Luna is working; steve is mentioned in passing.";
+    const feed = (structured: Record<string, unknown>) => withLedgerFeed([{ name: "catch_up", handler: async () => ({ text, structured }) } as any], w.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] })[0];
+    expect((await feed({ top_items: [] }).handler({})).text).toBe(text);   // the result is untouched
     w.advance(TTL);
-    const { att } = await w.call();
-    expect(agentsOf(att)).toEqual(["luna", "steve"]);
+    expect(agentsOf((await w.call()).att)).toEqual(["luna", "steve"]);   // nothing was said: both are news (and the substrings "Lunar", "Luna", "steve" matched nothing)
+    const w2 = mk();
+    const g1 = w2.send("s1"); w2.send("s2"); w2.reply("s1", "A."); w2.reply("s2", "B.");
+    await w2.refresher.refresh(w2.d, { client: "app", principal: CLAUDE, scopes: [] }, [CLAUDE, GPT]);
+    await withLedgerFeed([{ name: "catch_up", handler: async () => ({ text, structured: { top_items: [`notice:${answeredId(g1)}`] } }) } as any], w2.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] })[0].handler({});
+    w2.advance(TTL);
+    const { att } = await w2.call();
     expect(att!.note).toContain(": steve.");   // luna was said by catch_up: only steve is new
-    expect(att!.note).not.toMatch(/: luna/);
+    void h1;
   });
 });
 
@@ -319,8 +324,8 @@ describe("what is not delivered is never lost", () => {
     expect((await w.call()).att).toBeDefined();
     w.store.retireSession("s2");
     const next = await w.real("whos_next", {});
-    expect(next.text).toBe("Nothing is waiting. steve is no longer waiting.");
-    expect((next.structured as any).updates_waiting.no_longer_waiting).toEqual(["steve"]);
+    expect(next.text).toBe("Nothing is waiting. steve's session closed; its answer can still be read.");
+    expect((next.structured as any).updates_waiting).toMatchObject({ no_longer_waiting: ["steve"], session_closed: ["steve"] });
     expect((await w.real("whos_next", {})).text).toBe("Nothing is waiting.");
   });
 
@@ -508,12 +513,12 @@ describe("the spoken length limit", () => {
     w.send("s1"); w.reply("s1", LONG);
     for (let i = 2; i <= 6; i++) { w.send(`s${i}`); w.reply(`s${i}`, `Answer ${i}.`); }
     expect((await w.call()).att).toBeDefined();
-    w.store.retireSession("s6");   // mentioned, then its session closed
+    w.store.retireSession("s4");   // iris was named by the note, then her session closed
     const out = await w.real("whos_next", {});
     expect(out.text.length).toBeLessThanOrEqual(SPOKEN_MAX);
     expect(out.text).toMatch(/^luna answered, about \d+ words, starting/);
     expect(out.text).toContain("The rollout finished");
-    expect((out.structured as any).updates_waiting.no_longer_waiting).toEqual(["pia"]);   // always in the structured content, in the text only when it fits
+    expect((out.structured as any).updates_waiting.no_longer_waiting).toEqual(["iris"]);   // always in the structured content, in the text only when it fits
   });
 
   it("the note is its own block: a result at the spoken limit keeps its whole text", async () => {
@@ -523,7 +528,7 @@ describe("the spoken length limit", () => {
     const { r, att } = await w.call({ text });
     expect(wire(r, att)[0]).toHaveLength(SPOKEN_MAX);
     expect(att!.note.length).toBeLessThanOrEqual(NOTE_MAX);
-    expect(att!.note).toMatch(/and 3 more/);
+    expect(att!.note).toMatch(/2 more/);
   });
 });
 

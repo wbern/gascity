@@ -3,10 +3,9 @@
 import { keptEarlier, sendWindows } from "./notice-seen.js";
 import { excluded, callerScope, targetOf, visibleTo, NOTICE_BUDGET_MS } from "./notices.js";
 import { speakable } from "./notice-waiting.js";
-import { entriesOf, MentionLedger, noLongerWaiting, noteText, planNote, updatesWaiting, type ItemState, type PacedEntry, type Waiter } from "./notice-pacing.js";
+import { entriesOf, MentionLedger, noLongerWaiting, noteText, planNote, updatesWaiting, type ItemState, type Waiter } from "./notice-pacing.js";
 import type { StoredNotice } from "./notice-state.js";
-import { clean } from "./text.js";
-import { MAX_LISTED } from "./notice-waiting.js";
+import { speakName } from "./text.js";
 import type { Deps, ToolDef, ToolResult } from "./tools.js";
 import { realClock } from "./voice.js";
 import type { WriteCtx } from "./writes.js";
@@ -19,14 +18,14 @@ export interface Paced { note: string; structured: Record<string, unknown> }
 /** The ledger key of this caller: the owner scope and the client. Two apps of one owner share delivery (seen), never what they were told. */
 export const ledgerKeyOf = (d: Deps, who: WriteCtx | undefined, scope = callerScope(d, who)): string => MentionLedger.key(scope, who?.principal ?? who?.client ?? "");
 
-const ownWaiter = (i: StoredNotice, earlier: boolean): Waiter => ({ id: i.id, kind: i.kind, agent: i.agent, session: i.session, since: i.since, ref: i.ref, ...(i.words !== undefined ? { words: i.words } : {}),
-  ...(i.options?.length ? { options: i.options.length } : {}), ...(earlier ? { earlier: true } : {}) });
+export const ownWaiter = (i: StoredNotice, o: { earlier?: boolean; how?: string } = {}): Waiter => ({ id: i.id, kind: i.kind, agent: i.agent, session: i.session, since: i.since, ref: i.ref, ...(i.words !== undefined ? { words: i.words } : {}),
+  ...(i.options?.length ? { options: i.options.length } : {}), ...(o.earlier ? { earlier: true } : {}), ...(o.earlier && o.how ? { how: o.how } : {}) });
 
-/** The ambient news as waiters (pacing `one` never announces it: a mention is not a delivery). */
+/** The ambient news as waiters (pacing `one` never announces it: a mention is not a delivery). Ambient mail and closed work merge with an own agent on the QUALIFIED name only. */
 export function ambientWaiters(d: Deps, who: WriteCtx | undefined, scope: readonly string[], skipSession?: string): Waiter[] {
   const a = d.ambient;
   if (!a || !a.eligible(who?.principal ?? who?.client)) return [];
-  return a.waitingFor(d, scope, skipSession).map((i) => ({ id: i.id, kind: i.kind, agent: a.label(i), ...(i.session ? { session: i.session } : {}), since: i.at }));
+  return a.waitingFor(d, scope, skipSession).map((i) => ({ id: i.id, kind: i.kind, agent: a.label(i), qual: speakName(i.agent), ...(i.session ? { session: i.session } : {}), since: i.at }));
 }
 
 /** How the store and the ambient news see one id the ledger holds. An id that is not in the waiting set is gone, delivered or retired; one only filtered out of this result (another agent's target, a handle
@@ -54,33 +53,35 @@ export async function attachPaced(d: Deps, who: WriteCtx | undefined, tool: Pick
     const key = scope.length ? ledgerKeyOf(d, who, scope) : undefined;
     if (key) ledger.touch(key);   // every result counts toward the call, excluded tools included
     if (excluded(d, tool, r) || !key) return undefined;
+    const following = r.structured.keep_following !== undefined;
+    const midWait = following && d.noticesMidWait === true;
+    if (following && !midWait) return undefined;   // the closing point is never in the middle of a wait (whatever fields the result carries)
     ambient?.kick(d);
     await Promise.race([refresher.refresh(d, who, scope), (d.clock ?? realClock).sleep(NOTICE_BUDGET_MS)]);
     // One synchronous block from here: overlapping calls in this process mention an update once.
     const open = d.markers.openFor(scope, MAX_HANDLES_READ);
     const { newest } = sendWindows(open);
-    const unannounced = store.unannounced();
-    const kept = keptEarlier(store, open, unannounced);
+    const unseen = store.unseen();   // an item announced before an upgrade from `inline` and never heard is still news
+    const kept = keptEarlier(store, open, unseen, true);
     const state = ledger.state(key);
+    const toldAnywhere = ledger.mentioned(scope);   // told on either app: still listed here, or it is never mentioned on the other
     const target = targetOf(d, scope, args, r);
-    const following = r.structured.keep_following !== undefined;
-    const midWait = following && d.noticesMidWait === true;
-    const own = speakable(d, unannounced.filter((i) => (newest.get(i.session) === i.handle || kept.has(i.id) || state.items.has(i.id)) && visibleTo(d, who, i)
+    const own = speakable(d, unseen.filter((i) => (newest.get(i.session) === i.handle || kept.has(i.id) || toldAnywhere.has(i.id)) && visibleTo(d, who, i)
       && (i.session !== target || (kept.has(i.id) && !following))));
-    const waiters = [...own.map((i) => ownWaiter(i, kept.has(i.id) && i.session === target)), ...ambientWaiters(d, who, scope, target)];
+    const how = (i: StoredNotice) => (i.source === "external" && who && d.unified ? d.unified.howToRead(who, i.handle) : undefined);
+    const waiters = [...own.map((i) => ownWaiter(i, { earlier: kept.has(i.id) && i.session === target, how: how(i) })), ...ambientWaiters(d, who, scope, target)];
     const all = entriesOf(waiters);
     const entries = midWait ? all.filter((e) => e.blocked) : all;
     const now = ledger.nowMs();
     const plan = planNote({ entries, state, now, midWait });
     if (!plan.rides) return undefined;
-    const gone = midWait ? { agents: [] as string[], drop: [] as string[] } : noLongerWaiting(state, stateFn(d, new Set(waiters.map((w) => w.id))), new Set(all.map((e) => e.key)));
-    const note = noteText(plan, { midWait, total: entries.length });
-    const updates = updatesWaiting(entries, { isNew: (e) => plan.newKeys.has(e.key), reminders: plan.reminders, noLonger: gone.agents });
+    const gone = midWait ? { agents: [] as string[], closed: [] as string[], drop: [] as string[] } : noLongerWaiting(state, stateFn(d, new Set(waiters.map((w) => w.id))), new Set(all.map((e) => e.key)));
+    const { text, named } = noteText(plan, { midWait });
+    const updates = updatesWaiting(entries, { isNew: (e) => plan.newKeys.has(e.key), reminders: plan.reminders, noLonger: gone.agents, closed: gone.closed });
     ledger.forget(key, gone.drop);
-    const listed = new Map<string, PacedEntry>();
-    for (const e of [...entries.slice(0, MAX_LISTED), ...plan.mention]) listed.set(e.key, e);
-    ledger.record(key, [...listed.values()], { reminded: plan.reminders, blockedTold: plan.blockedNew, note: true });
-    return { note, structured: { ...r.structured, updates_waiting: updates } };
+    // Only who the note really named is told: an agent past its name limit stays new and is named by a later note.
+    ledger.record(key, named, { reminded: plan.reminders.filter((e) => named.includes(e)), blockedTold: plan.blockedNew.filter((e) => named.includes(e)), note: true });
+    return { note: text, structured: { ...r.structured, updates_waiting: updates } };
   } catch (e) {
     console.error(`gc-mcp: attaching pacing notes failed: ${(e as Error).message}`);
     return undefined;
@@ -95,8 +96,8 @@ export function pacedBlocks(r: { text: string; structured: Record<string, unknow
 }
 
 /**
- * Pacing `one`: catch_up names the agents that are waiting (it is excluded from the hook, so it never carries a note). The names its text actually said are recorded for this client, so
- * the next ordinary result does not repeat what the person just heard. Only a spoken name counts: an agent the text did not say stays unmentioned. Never throws, never changes the result.
+ * Pacing `one`: catch_up names the agents that are waiting (it is excluded from the hook, so it never carries a note). The notices it actually SAID (its structured `top_items`, the ids of the
+ * items in its answer, not a match on its text) are recorded for this client, so the next ordinary result does not repeat what the person just heard. Never throws, never changes the result.
  */
 export function withLedgerFeed(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolDef[] {
   const store = d.noticeStore, ledger = d.noticeLedger;
@@ -105,11 +106,14 @@ export function withLedgerFeed(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolD
     const r = await t.handler(args);
     try {
       const scope = callerScope(d, who);
-      if (scope.length && store.enabled) {
-        const said = r.text.toLowerCase();
-        const own = speakable(d, store.unseen().filter((i) => scope.some((c) => d.markers!.resolve(c, i.handle) !== undefined) && visibleTo(d, who, i)));
-        const named = own.filter((i) => i.agent.split(" slash ").pop()!.toLowerCase() !== "" && said.includes(clean(i.agent.split(" slash ").pop()!).toLowerCase()));
-        if (named.length) ledger.record(ledgerKeyOf(d, who, scope), entriesOf(named.map((i) => ownWaiter(i, false))));
+      const top = (r.structured as { top_items?: unknown }).top_items;
+      if (scope.length && store.enabled && Array.isArray(top)) {
+        const key = ledgerKeyOf(d, who, scope);
+        ledger.touch(key);
+        const said = new Set(top.filter((x): x is string => typeof x === "string" && x.startsWith("notice:")).map((x) => x.slice("notice:".length)));
+        const own = speakable(d, store.unseen().filter((i) => said.has(i.id) && scope.some((c) => d.markers!.resolve(c, i.handle) !== undefined) && visibleTo(d, who, i)));
+        const entries = entriesOf(own.map((i) => ownWaiter(i)));
+        if (entries.length) ledger.record(key, entries, { blockedTold: entries.filter((e) => e.blocked) });
       }
     } catch (e) { console.error(`gc-mcp: recording catch_up names for pacing failed: ${(e as Error).message}`); }
     return r;

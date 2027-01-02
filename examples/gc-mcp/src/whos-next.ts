@@ -8,8 +8,8 @@ import { redactText } from "./redact.js";
 import { clean, clip, guard, type ToolResult } from "./text.js";
 import { SPOKEN_MAX } from "./target.js";
 import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
-import { ambientWaiters, ledgerKeyOf, stateFn } from "./notice-paced-hook.js";
-import { asTail, entriesOf, compareWaiters, NO_LONGER_SENTENCE, noLongerWaiting, updatesWaiting, type Waiter } from "./notice-pacing.js";
+import { ambientWaiters, ledgerKeyOf, ownWaiter, stateFn } from "./notice-paced-hook.js";
+import { asTail, entriesOf, compareWaiters, noLongerSentence, noLongerWaiting, updatesWaiting, type Waiter } from "./notice-pacing.js";
 import { MAX_LISTED } from "./notice-waiting.js";
 import type { StoredNotice } from "./notice-state.js";
 import type { WriteCtx } from "./writes.js";
@@ -46,7 +46,7 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
       const earlier = (i: { session: string; handle: string }) => newest.has(i.session) && newest.get(i.session) !== i.handle;   // an answer to an older send, still unheard
       const waiting = store.enabled ? store.unseen().filter((i) => owns(i.handle) && visibleTo(d, who, i)) : [];
       if (unreadable) return { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
-      if (d.noticePacing === "one" && d.noticeLedger && store.enabled) return pacedNext(d, who, scope, waiting, earlier);
+      if (d.noticePacing === "one" && d.noticeLedger && store.enabled) return pacedNext(d, who, scope, () => store.unseen().filter((i) => owns(i.handle) && visibleTo(d, who, i)), earlier);
       const pick = waiting[0];
       if (!pick && store.enabled && d.ambient?.eligible(who?.principal ?? who?.client)) {
         d.ambient.touch();
@@ -92,51 +92,54 @@ export function whosNextFit(pick: Parameters<typeof body>[0], entries: Parameter
 
 /**
  * Pacing `one`: the ONE best item of everything waiting (the person's own blockers, including an ambient question, first; then answers oldest first; then mail and closed work), delivered and marked
- * seen. The rest is `updates_waiting`: names, kinds and counts, no text. What the ledger was told is updated here too, so an ordinary result never repeats names the person just heard, and an
- * agent that was mentioned and is gone is said to be no longer waiting.
+ * seen. The rest is `updates_waiting`: names, kinds and counts, no text. What the ledger was told is updated here too (only the names this answer really said), so an ordinary result never repeats
+ * names the person just heard, and an agent that was mentioned and is gone is said to be no longer waiting. After the one await, everything (read, pick, mark) is one synchronous block, so two
+ * overlapping calls never deliver the same item.
  */
-async function pacedNext(d: Deps, who: WriteCtx | undefined, scope: readonly string[], own: StoredNotice[], earlier: (i: { session: string; handle: string }) => boolean): Promise<ToolResult> {
+async function pacedNext(d: Deps, who: WriteCtx | undefined, scope: readonly string[], readOwn: () => StoredNotice[], earlier: (i: { session: string; handle: string }) => boolean): Promise<ToolResult> {
   const store = d.noticeStore!, ledger = d.noticeLedger!;
   const key = ledgerKeyOf(d, who, [...scope]);
   const ambient = d.ambient?.eligible(who?.principal ?? who?.client) ? d.ambient : undefined;
   if (ambient) { ambient.touch(); await ambient.refresh(d); }   // the person asked for this answer: never raced against a budget
+  ledger.touch(key);   // a call of its own: the next result must not start from an empty ledger
   // A read-denied agent is neither delivered nor named nor counted here: the deny list can match a name, and a name is as much a leak as a line of text.
-  own = speakable(d, own);
-  const ownByHandle = new Map(own.map((i) => [i.id, i]));
-  const waiters: Waiter[] = [...own.map((i): Waiter => ({ id: i.id, kind: i.kind, agent: i.agent, session: i.session, since: i.since, ref: i.ref, ...(i.words !== undefined ? { words: i.words } : {}), ...(i.options?.length ? { options: i.options.length } : {}) })),
-    ...ambientWaiters(d, who, [...scope])].sort(compareWaiters);
+  const own = speakable(d, readOwn());
+  const ownById = new Map(own.map((i) => [i.id, i]));
+  const waiters: Waiter[] = [...own.map((i) => ownWaiter(i)), ...ambientWaiters(d, who, [...scope])].sort(compareWaiters);
   const state = ledger.state(key);
-  const present = new Set(waiters.map((w) => w.id));
   const pick = waiters[0];
   const rest = waiters.slice(1);
   const entries = entriesOf(rest, pick?.session);
-  const gone = noLongerWaiting(state, stateFn(d, present), new Set(entries.map((e) => e.key)));
-  const sayGone = gone.agents.length ? NO_LONGER_SENTENCE(gone.agents) : "";
-  const updates = (told: (e: { ids: string[] }) => boolean) => (entries.length || gone.agents.length
-    ? { updates_waiting: updatesWaiting(entries, { isNew: (e) => !told(e), noLonger: gone.agents }) } : {});
-  const bookkeeping = (delivered: string[]) => {
-    ledger.forget(key, [...delivered, ...gone.drop]);
-    ledger.record(key, entries.slice(0, MAX_LISTED));
-  };
+  // The picked agent is waiting too: a replaced question is the same agent's, never "no longer waiting".
+  const gone = noLongerWaiting(state, stateFn(d, new Set(waiters.map((w) => w.id))), new Set(entriesOf(waiters).map((e) => e.key)));
+  const sayGone = noLongerSentence(gone.agents, gone.closed);
   const told = (e: { ids: string[] }) => e.ids.some((id) => state.items.has(id));
+  const updates = () => (entries.length || gone.agents.length
+    ? { updates_waiting: updatesWaiting(entries, { isNew: (e) => !told(e), noLonger: gone.agents, closed: gone.closed }) } : {});
+  /** Forget what was delivered or went away, and record only the agents the spoken tail named (blocked ones as told blocked). */
+  const bookkeeping = (delivered: string[], namedCount: number) => {
+    ledger.forget(key, [...delivered, ...gone.drop]);
+    const named = entries.slice(0, namedCount);
+    ledger.record(key, named, { blockedTold: named.filter((e) => e.blocked) });
+  };
+  const fit = (text: string) => redactText(sayGone && text.length + 1 + sayGone.length <= SPOKEN_MAX ? `${text} ${sayGone}` : text);
   if (!pick) {
-    const out = { text: sayGone ? `${EMPTY_QUEUE_TEXT} ${sayGone}` : EMPTY_QUEUE_TEXT, structured: { notices: [], ...updates(told) } };
-    bookkeeping([]);
+    const out = { text: sayGone ? `${EMPTY_QUEUE_TEXT} ${sayGone}` : EMPTY_QUEUE_TEXT, structured: { notices: [], ...updates() } };
+    bookkeeping([], 0);
     return out;
   }
-  const item = ownByHandle.get(pick.id);
+  const item = ownById.get(pick.id);
   if (item) {
     if (!store.markSeen(item.id)) return { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
-    const { text } = whosNextFit(item, asTail(entries), earlier(item));
-    const out = { text: redactText(sayGone && text.length + 1 + sayGone.length <= SPOKEN_MAX ? `${text} ${sayGone}` : text), structured: { notices: [view(item, false, earlier(item))], ...updates(told) } };
-    bookkeeping([item.id]);
+    const { text, tail } = whosNextFit(item, asTail(entries), earlier(item));
+    const out = { text: fit(text), structured: { notices: [view(item, false, earlier(item))], ...updates() } };
+    bookkeeping([item.id], tail.named);
     return out;
   }
   const news = d.ambient?.take(pick.id);
   if (!news) return { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
   const tail = waitingTail(asTail(entries));
-  const text = `${news.text}${tail.text ? ` ${tail.text}` : ""}`;
-  const out = { text: redactText(sayGone && text.length + 1 + sayGone.length <= SPOKEN_MAX ? `${text} ${sayGone}` : text), structured: { notices: [news.view], ...updates(told) } };
-  bookkeeping([pick.id]);
+  const out = { text: fit(`${news.text}${tail.text ? ` ${tail.text}` : ""}`), structured: { notices: [news.view], ...updates() } };
+  bookkeeping([pick.id], tail.named);
   return out;
 }

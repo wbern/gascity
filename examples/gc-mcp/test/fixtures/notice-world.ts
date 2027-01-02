@@ -9,10 +9,11 @@ import { buildTools, type ToolResult, type ToolDef } from "../../src/tools.js";
 import { ownerScope, SharedTurnCache } from "../../src/anything-back.js";
 import { NoticeStore } from "../../src/notice-state.js";
 import { attachNotice, NoticeRefresher } from "../../src/notices.js";
-import { attachPaced } from "../../src/notice-paced-hook.js";
 import { AmbientNotices } from "../../src/notice-ambient.js";
-import { MentionLedger } from "../../src/notice-pacing.js";
 
+// Pacing modules are imported lazily (top-level await), so the inline goldens can be re-recorded on a commit that does not have them yet.
+const pacing = await import("../../src/notice-pacing.js").catch(() => undefined);
+const pacedHook = await import("../../src/notice-paced-hook.js").catch(() => undefined);
 export const T0 = 1_800_000_000_000;
 export const DAY = 86_400_000;
 export const iso = (ms: number) => new Date(ms).toISOString();
@@ -56,7 +57,7 @@ export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unkno
   const store = new NoticeStore({ file, now: () => t });
   const shared = new SharedTurnCache();
   const paced = o.deps?.noticePacing === "one";
-  const ledger = paced ? new MentionLedger({ now: () => t }) : undefined;
+  const ledger = paced ? new pacing!.MentionLedger({ now: () => t }) : undefined;
   const refresher = new NoticeRefresher({ store, shared, now: () => t, ...(ledger ? { mentioned: (scope: readonly string[]) => ledger.mentioned(scope) } : {}) });
   const ambient = o.ambient ? new AmbientNotices({ ownerIds: [CLAUDE, GPT], agents: o.ambient, now: () => t }) : undefined;
   const d: any = { gc, markers, mailAgent: "human", now: () => new Date(t), clock, defaultSession: "s1", scopeOf: ownerScope([CLAUDE, GPT]), attentionNotices: true, noticeStore: store, noticeRefresher: refresher, sharedTurns: shared,
@@ -73,7 +74,7 @@ export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unkno
     const r: ToolResult = { text: over.text ?? "ok", structured: over.structured ?? { ok: true } };
     const tool = { name: over.name ?? "list_sessions", isWrite: over.isWrite } as Pick<ToolDef, "name" | "isWrite">;
     const dd = { ...d, ...over.deps };
-    const hook = dd.noticePacing === "one" ? attachPaced : attachNotice;
+    const hook = dd.noticePacing === "one" ? pacedHook!.attachPaced : attachNotice;
     if (dd.ambient) { (dd.ambient as any).finishedAt = undefined; dd.ambient.touch(); await dd.ambient.refresh(dd); }
     return { r, att: await hook(dd, who(over.principal), tool, over.args ?? {}, r) as any };
   };

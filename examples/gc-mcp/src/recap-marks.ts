@@ -105,6 +105,11 @@ export class RecapMarks {
 
   private save(at: number, scope: string): void {
     this.clock(this.savedAt, scope, at);
+    this.write();
+  }
+
+  /** The disk write alone (a test that is not about saving replaces it, so thousands of marks do not mean thousands of real saves). */
+  private write(): void {
     try { ensurePrivateDir(path.dirname(this.o.file)); savePrivateJson(this.o.file, { version: 1, scopes: [...this.scopes.values()] }); this.health.ok(); }
     catch (e) { this.health.failed(e); }   // memory stays current; the next change writes again
   }

@@ -97,7 +97,7 @@ export class AmbientNotices {
   /** A tool result happened: it starts a new call after a gap, which clears the queue. Every result touches, excluded tools included. */
   touch(): void {
     const now = this.o.now();
-    if (this.lastCallAt === undefined || now - this.lastCallAt >= CALL_GAP_MS) {
+    if (this.lastCallAt === undefined || now < this.lastCallAt || now - this.lastCallAt >= CALL_GAP_MS) {   // a clock that stepped back starts a new call
       this.callStart = now;
       this.items.clear();
       this.known.clear();
@@ -115,7 +115,7 @@ export class AmbientNotices {
   refresh(d: Deps): Promise<void> {
     if (this.callStart === undefined) return Promise.resolve();
     if (this.flight) return this.flight;
-    if (this.finishedAt !== undefined && this.o.now() - this.finishedAt < AMBIENT_TTL_MS) return Promise.resolve();
+    if (this.finishedAt !== undefined && this.o.now() >= this.finishedAt && this.o.now() - this.finishedAt < AMBIENT_TTL_MS) return Promise.resolve();
     const flight = this.run(d, this.gen, this.callStart)
       .catch((e) => console.error(`gc-mcp: reading ambient notices failed: ${(e as Error).message}`))
       .then(() => { if (this.flight === flight) { this.flight = undefined; this.finishedAt = this.o.now(); } });
@@ -202,7 +202,7 @@ export class AmbientNotices {
   /** The one line for this result, or nothing: at most one per AMBIENT_GAP_MS. Announcing marks it. Synchronous, so overlapping calls announce an item once. */
   pick(d: Deps, scope: readonly string[], target: string | undefined, write: boolean): { text: string; structured: { notices: AmbientView[]; notices_more?: number } } | undefined {
     const now = this.o.now();
-    if (this.lastAmbientAt !== undefined && now - this.lastAmbientAt < AMBIENT_GAP_MS) return undefined;
+    if (this.lastAmbientAt !== undefined && now >= this.lastAmbientAt && now - this.lastAmbientAt < AMBIENT_GAP_MS) return undefined;
     const [first, ...rest] = this.waiting(d, scope, { skipSession: target });
     if (!first) return undefined;
     first.announced = true;

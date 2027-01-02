@@ -50,7 +50,7 @@ export class NoticeRefresher {
   refresh(d: Deps, who: WriteCtx | undefined, scope: readonly string[]): Promise<void> {
     const key = [...scope].sort().join("|");
     const old = this.flights.get(key);
-    if (old && !old.stale && (old.at === undefined || this.now() - old.at < NOTICE_TTL_MS)) return old.done;
+    if (old && !old.stale && (old.at === undefined || (this.now() >= old.at && this.now() - old.at < NOTICE_TTL_MS))) return old.done;   // a clock that stepped back makes the answer stale, not fresh
     const after = old && old.at === undefined ? old.done : Promise.resolve();   // a look still running: the fresh one follows it
     const flight: Flight = { done: Promise.resolve() };
     flight.done = after
