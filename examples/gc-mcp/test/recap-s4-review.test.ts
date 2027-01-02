@@ -33,15 +33,16 @@ describe.each(TOOLS)("L1 %s: where the reply's own turn begins", (tool) => {
     expect(field(r).turns_at_least).toBeUndefined();
   });
   it("a send 15 h ago whose answer was never heard, work overnight on nudges, then this reply: the answer, the night work, turns_at_least", async () => {
-    const turns = [u("deploy", T0 - 15 * H), a("Deployed, all green.", T0 - 14 * H), u("keep going", T0 - 10 * H), a("Night work A.", T0 - 9 * H), u("and then?", T0 - 3 * H), a("Night work B.", T0 - 2 * H), u("status?", T0 - 10 * MIN), a("All green now.", T0 - 5 * MIN)];
+    const turns = [a("Old.", T0 - 21 * H), u("deploy", T0 - 15 * H), a("Deployed, all green.", T0 - 14 * H), u("keep going", T0 - 10 * H), a("Night work A.", T0 - 9 * H), u("and then?", T0 - 3 * H), a("Night work B.", T0 - 2 * H), u("status?", T0 - 10 * MIN), a("All green now.", T0 - 5 * MIN)];
     const r = await call(world(base({ turns })), tool, 15 * H);
     expect(texts(r)).toEqual(["Night work B.", "Night work A.", "Deployed, all green."]);
     expect(field(r).turns_at_least).toBe(true);
   });
   it("a send at or before the heard mark is over: the boundary is the last message of the person's", async () => {
-    const turns = [u("deploy", T0 - 4 * H), a("Deployed.", T0 - 3.5 * H), a("Work after the mark.", T0 - 2.5 * H), u("status?", T0 - 20 * MIN), a("All green now.", T0 - 5 * MIN)];
+    const turns = [a("Old.", T0 - 21 * H), u("deploy", T0 - 4 * H), a("Deployed.", T0 - 3.5 * H), a("Work after the mark.", T0 - 2.5 * H), u("status?", T0 - 20 * MIN), a("All green now.", T0 - 5 * MIN)];
     const r = await call(world(base({ turns, markAgo: 3 * H })), tool, 4 * H);
     expect(texts(r)).toEqual(["Work after the mark."]);
+    expect(field(r).turns_at_least).toBeUndefined();   // the send is over: no floor from it
   });
   it("no send on record: the last message of the person's before the reply bounds the words", async () => {
     if (tool === "wait_for_reply") return;   // a wait always has a boundary: its handle or its since

@@ -82,8 +82,7 @@ function field(d: Deps, who: WriteCtx | undefined, session: string, replyAt: num
     if (after.length) { end = Math.max(...after.map((x) => x.at)); atLeast = end - S > LOG_LAG_MS; }
     else { end = S; atLeast = read.readAt !== undefined && read.readAt < S; }
   } else {
-    if (!users.length) return undefined;
-    end = Math.max(...users.map((x) => x.at));
+    end = Math.max(-Infinity, ...users.map((x) => x.at));   // none either: nothing lies before the reply's turn, so no field
   }
   const inside: Inside[] = dated.filter((x) => ASSISTANT.test(String(x.t.role ?? "")) && x.at > since && x.at < end && !MARKERS_ONLY.test(String(x.t.text ?? "")) && wordsOf(x.t.text) !== "").sort((p, q) => q.at - p.at);
   if (!inside.length) return undefined;
