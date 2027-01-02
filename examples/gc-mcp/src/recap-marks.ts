@@ -115,42 +115,69 @@ export class RecapMarks {
   }
 
   /**
+   * The record after a call of this scope at `at`, computed and nothing else (no store, no save, no clock): `present` applies it, `peekView` only reads it, so the two can not differ.
+   * `saveNow` is true when the write may not wait (a new absence, a new scope, a clock that stepped back), `stepBack` when the save clock must be forgotten first.
+   */
+  private step(scope: string, at: number, end: boolean): { rec: Record_; saveNow: boolean; stepBack: boolean } {
+    const base = this.fresh(scope, at);
+    let r: Record_ = this.prune(base, at);
+    let pushed = false, stepBack = false;
+    if (end) r = { ...r, last_call_at: Math.max(r.last_call_at, at) };
+    else if (at < r.last_call_at) {
+      // The clock stepped back: resync with no absence, drop what now ends in the future (it would sit there for days) and let the next save through at once.
+      // An absence that started before `at` is kept and cut there (a 3 s correction must not erase a night); one that starts at or after `at` never happened by this clock.
+      const { earlier: e, ...rest } = r;
+      const cut = <T extends { from: number; to: number }>(x: T): T | undefined => (x.from < at ? { ...x, to: Math.min(x.to, at) } : undefined);
+      const kept = e ? cut(e) : undefined;
+      r = { ...rest, last_call_at: at, absences: r.absences.map(cut).filter((a): a is Absence => !!a), ...(kept ? { earlier: kept } : {}) };
+      stepBack = true; pushed = true;
+    }
+    else {
+      if (this.scopes.has(scope) && at - r.last_call_at >= AWAY_GAP_MS) {
+        let absences = [{ from: r.last_call_at, to: at }, ...r.absences];
+        let merged = r.earlier;
+        while (absences.length > MAX_ABSENCES) {
+          const old = absences.pop()!;
+          merged = merged ? { from: Math.min(merged.from, old.from), to: Math.max(merged.to, old.to), merged: merged.merged + 1 } : { from: old.from, to: old.to, merged: 1 };
+        }
+        r = { ...r, absences, ...(merged ? { earlier: merged } : {}) };
+        pushed = true;
+      }
+      r = { ...r, last_call_at: at };
+    }
+    return { rec: r, saveNow: pushed || !this.scopes.has(scope), stepBack };
+  }
+
+  /**
    * A call of this scope starts (`end` false) or ends (`end` true) at `at`. A start after a gap of AWAY_GAP_MS or more closes an absence {last call, this call}; a clock that stepped
    * back resyncs without one. An end only moves the last call forward, so a long wait is presence and not an absence. Never throws.
    */
   present(scope: string, at: number, end = false): void {
     if (this.off) return;
     try {
-      const base = this.fresh(scope, at);
-      let r: Record_ = this.prune(base, at);
-      let pushed = false;
-      if (end) r = { ...r, last_call_at: Math.max(r.last_call_at, at) };
-      else if (at < r.last_call_at) {
-        // The clock stepped back: resync with no absence, drop what now ends in the future (it would sit there for days) and let the next save through at once.
-        // An absence that started before `at` is kept and cut there (a 3 s correction must not erase a night); one that starts at or after `at` never happened by this clock.
-        const { earlier: e, ...rest } = r;
-        const cut = <T extends { from: number; to: number }>(x: T): T | undefined => (x.from < at ? { ...x, to: Math.min(x.to, at) } : undefined);
-        const kept = e ? cut(e) : undefined;
-        r = { ...rest, last_call_at: at, absences: r.absences.map(cut).filter((a): a is Absence => !!a), ...(kept ? { earlier: kept } : {}) };
-        this.savedAt.delete(scope); pushed = true;
-      }
-      else {
-        if (this.scopes.has(scope) && at - r.last_call_at >= AWAY_GAP_MS) {
-          let absences = [{ from: r.last_call_at, to: at }, ...r.absences];
-          let merged = r.earlier;
-          while (absences.length > MAX_ABSENCES) {
-            const old = absences.pop()!;
-            merged = merged ? { from: Math.min(merged.from, old.from), to: Math.max(merged.to, old.to), merged: merged.merged + 1 } : { from: old.from, to: old.to, merged: 1 };
-          }
-          r = { ...r, absences, ...(merged ? { earlier: merged } : {}) };
-          pushed = true;
-        }
-        r = { ...r, last_call_at: at };
-      }
-      const isNew = !this.scopes.has(scope);
-      this.store(r, at);
-      if (pushed || isNew || at - (this.savedAt.get(scope) ?? 0) >= SAVE_EVERY_MS) this.save(at, scope);
+      const { rec, saveNow, stepBack } = this.step(scope, at, end);
+      if (stepBack) this.savedAt.delete(scope);
+      this.store(rec, at);
+      if (saveNow || at - (this.savedAt.get(scope) ?? 0) >= SAVE_EVERY_MS) this.save(at, scope);
     } catch (e) { this.health.failed(e); }
+  }
+
+  /** The view a call of this scope at `at` WOULD leave (its last call, absences and earlier range), with nothing stored, saved or created: asking does not make an unknown scope known. For a scope never seen it is what its first call would leave (no absence, tracked from `at`), and it stays unknown. Undefined when the marks are off. */
+  peekView(scope: string, at: number): MarksView | undefined {
+    if (this.off) return undefined;
+    try {
+      const p = this.prune(this.step(scope, at, false).rec, at);
+      return { lastCallAt: p.last_call_at, ...(p.tracking_from !== undefined ? { trackingFrom: p.tracking_from } : {}), absences: p.absences, ...(p.earlier ? { earlier: p.earlier } : {}) };
+    } catch { return undefined; }
+  }
+
+  /** Every agent the person has a mark for, newest first, as session id and the date of the newest WORDS they were shown in full (not the time they were shown them). A copy: nothing is stored. */
+  heardList(scope: string): { session: string; upTo: number }[] {
+    if (this.off) return [];
+    const r = this.scopes.get(scope);
+    if (!r) return [];
+    const limit = this.now() - MAX_AGE_MS;
+    return Object.entries(r.heard).filter(([, t]) => t >= limit).map(([session, upTo]) => ({ session, upTo })).sort((x, y) => y.upTo - x.upTo);
   }
 
   /** The scope's last call and absences, newest first; undefined when the scope is unknown or the marks are off. */

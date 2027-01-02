@@ -50,7 +50,7 @@ export function scopeKey(ownerIds: readonly (string | undefined)[], clientId: st
 
 const higher = (a: Mark, b: Mark): Mark => (b.seq > a.seq ? b : a);
 /** The bookmark after a commit: the higher seq, unless the event log was reset (a lower seq that was read strictly later), which restarts it from the new head. */
-const advance = (a: Mark, b: Mark): Mark => (b.seq > a.seq || (b.seq < a.seq && b.at > a.at) ? b : a);
+export const advance = (a: Mark, b: Mark): Mark => (b.seq > a.seq || (b.seq < a.seq && b.at > a.at) ? b : a);
 const lower = (a: Mark, b: Mark): Mark => (b.seq < a.seq ? b : a);
 
 /** Two begins over one pending: the larger window wins, and the gap news merges so that nothing either answer left unread is skipped. */
@@ -132,15 +132,30 @@ export class CatchUpStore {
     return true;
   }
 
+  /**
+   * What a pending recap past its time limit becomes, computed and nothing else: the record as `fresh` would leave it (commit, unconfirmed) and which confirmed recap that would replace. No save,
+   * no change to `heard` or to the order of scopes, no `onCommit`. `fresh` applies this same result, so the two can never differ.
+   */
+  private settle(r: z.infer<typeof scopeRecord> | undefined): { rec: z.infer<typeof scopeRecord> | undefined; expired: boolean; heardThrough?: number } {
+    if (!r?.pending || this.now() < r.pending.answered_at + PENDING_TTL_MS) return { rec: r, expired: false };
+    return { rec: commitPending(r, false, this.now()), expired: true, ...(r.last_recap?.confirmed ? { heardThrough: r.last_recap.through.at } : {}) };
+  }
+
   /** Every access starts here: an expired pending commits unconfirmed before anything else happens. */
   private fresh(scope: string): z.infer<typeof scopeRecord> | undefined {
     const r = this.scopes.get(scope);
-    if (!r?.pending || this.now() < r.pending.answered_at + PENDING_TTL_MS) return r;
-    if (r.last_recap?.confirmed) this.noteHeard(r.key, r.last_recap.through.at);   // the newer recap commits unconfirmed and would replace it: keep what was heard
-    const done = commitPending(r, false, this.now());
-    const saved = this.save(done);
-    this.committed(r.key, false);
-    return saved ? done : undefined;
+    const s = this.settle(r);
+    if (!s.expired) return r;
+    if (s.heardThrough !== undefined) this.noteHeard(r!.key, s.heardThrough);   // the newer recap commits unconfirmed and would replace it: keep what was heard
+    const saved = this.save(s.rec!);
+    this.committed(r!.key, false);
+    return saved ? s.rec : undefined;
+  }
+
+  /** The scope's bookmark as `get` would give it, without the timer's write: an expired pending is shown committed (unconfirmed) and nothing is saved, remembered or announced. */
+  peek(scope: string): CatchUpState {
+    const r = this.off ? undefined : this.settle(this.scopes.get(scope)).rec;
+    return { committed: r?.committed ?? null, pending: r?.pending ?? null, last_recap: r?.last_recap ?? null, gap: r?.gap ?? null };
   }
 
   /** The scope's bookmark, after the timer has run. Empty when the scope is unknown or the store is off. */
@@ -174,7 +189,7 @@ export class CatchUpStore {
 
   /**
    * The `through` time of the newest recap the person heard, or undefined: the newest confirmed one (a newer recap that only the timer committed does not cancel an older confirmed one), plus
-   * a pending one when THIS call confirms it (the same rule `touch` applies: any call but a catch_up without a page). Reads only; nothing is confirmed or reordered.
+   * a pending one when THIS call confirms it (the same rule `touch` applies: any call but a catch_up without a page). Nothing is confirmed or reordered, but like `get` it starts with `fresh`, so it commits and saves a pending recap past its time limit. `peek` is the path that writes nothing.
    */
   heardThrough(scope: string, call: { tool: string; page: boolean }): number | undefined {
     if (this.off) return undefined;

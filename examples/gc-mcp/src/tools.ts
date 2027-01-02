@@ -34,6 +34,7 @@ import type { CatchUpStore } from "./catch-up-state.js";
 import { buildWhosNextTool } from "./whos-next.js";
 import { whatsNewFull } from "./whats-new-full.js";
 import { buildCatchUpTools } from "./catch-up.js";
+import { buildCatchUpStatusTools } from "./catch-up-status.js";
 import type { RecapMarks } from "./recap-marks.js";
 import { withRecapMarks } from "./recap-heard.js";
 
@@ -140,6 +141,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     ...buildApiReadTools(d, who),
     ...buildBriefingTools(d, who),
     ...buildCatchUpTools(d, who),
+    ...buildCatchUpStatusTools(d, who),
     ...(d.catalog === false ? [] : buildCatalogTools(d, who)),
     {
       name: "city_status", title: "Quick health check of the city",

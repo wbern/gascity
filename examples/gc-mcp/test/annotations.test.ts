@@ -11,7 +11,7 @@ import { boot, CB, CLAUDE, type Booted } from "./fixtures/e2e.js";
 type Row = [readOnly: boolean, destructive: boolean, openWorld: boolean, idempotent?: boolean];
 const R: Row = [true, false, false];
 const EXPECTED: Record<string, Row> = {
-  city_guide: R, read_session: R, gc_api_list_operations: R, gc_api_read: R, briefing: R, what_is_working_on: R, catch_up: R,
+  city_guide: R, read_session: R, gc_api_list_operations: R, gc_api_read: R, briefing: R, what_is_working_on: R, catch_up: R, catch_up_status: R,
   list_skills: R, read_skill: R, agent_info: R, city_status: R, list_sessions: R, peek_session: R, mail_inbox: R, ready_work: R, bead_show: R,
   whats_new: R, session_state: R, latest_reply: R, read_more: R, wait_for_reply: R, task_status: R, whos_next: R, unlock_status: R,
   list_external_sessions: R, peek_external_session: R,

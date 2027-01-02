@@ -19,6 +19,7 @@ export function toContent(r: { text: string; structured: Record<string, unknown>
 
 /** A tool result reached the person: confirm the answer a catch_up call left pending in their scope. Only a catch_up call carrying a page token counts as a later call. */
 function touchCatchUp(deps: Deps, who: WriteCtx | undefined, tool: string, args: unknown): void {
+  if (tool === "catch_up_status") return;   // asking where catch up would start is not a later call: it confirms nothing, so the answer it gave stays true for the next catch_up
   const scope = deps.catchUp?.scopeOf(who?.principal ?? who?.client);
   if (!deps.catchUp || !scope) return;
   const page = (args as { page?: unknown } | null | undefined)?.page;

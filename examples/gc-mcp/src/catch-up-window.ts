@@ -1,5 +1,6 @@
 // Recap S2: where a catch_up window starts when the person's absences are known (GC_MCP_RECAP_LEVEL 2). Pure: the bookmark and the marks go in, a window and what it does not cover come out.
-import type { Mark } from "./catch-up-state.js";
+import type { Mark, Range } from "./catch-up-state.js";
+import { FIRST_WINDOW_MS, MAX_WINDOW_MS } from "./catch-up-read.js";
 import { AWAY_GAP_MS, type MarksView } from "./recap-marks.js";
 
 export const RECENT_MS = 12 * 3_600_000;
@@ -58,4 +59,57 @@ export function sinceFor(now: number, at: number): string | undefined {
   const days = Math.ceil(hours / 24);
   if (days <= 7) return `${days}d`;
   return now - at <= WEEK_MS ? "7d" : undefined;
+}
+
+/** Where a window came from. `repeat` (an earlier window read again) is not decided here. */
+export type StartSource = "bookmark" | "first_use" | "unavailable" | "no_bookmark" | "since" | "away" | "recent";
+/** Everything that decides where a default catch_up window starts. Nothing here is read from the city except `head`, and the start TIME never depends on it. */
+export interface StartInput {
+  now: number;
+  /** The store is on and the caller has a scope: a bookmark can be used. */
+  usable: boolean;
+  /** A store exists but proved unreadable (its file was corrupt): "I couldn't read where you left off". */
+  storeOff: boolean;
+  /** The committed bookmark, null when none (or when not usable). */
+  committed: Mark | null;
+  /** The event log's head when known. Unknown (undefined) only changes whether a reset is noticed, which changes how the window is read (by seq or by time), never where it starts. */
+  head?: number;
+  /** The marks view (recap level 2+); undefined at lower levels, with marks off, or for a `since` window. */
+  marksView?: MarksView;
+  /** The caller's own `since`, in milliseconds (already parsed). */
+  sinceMs?: number;
+  /** The stored closed-work gap. */
+  gap?: Range | null;
+}
+export interface StartDecision {
+  from: Mark;
+  source: StartSource;
+  cappedAtWeek: boolean;
+  logReset: boolean;
+  bookmark: "committed" | "first_use" | "unavailable" | "none";
+  plan?: AwayPlan;
+  /** On the away/recent path: closed work before this time is not covered (the stored gap reaches back past the window's start). */
+  gapBeforeAt?: number;
+}
+
+/**
+ * The window of a catch_up call, by the one rule both catch_up and catch_up_status use: the caller's `since`, else the newest absence (level 2+), else the bookmark (cut at seven days,
+ * restarted from its time when the event log was reset), else the last 12 hours. Pure.
+ */
+export function decideWindow(i: StartInput): StartDecision {
+  const { now, usable, committed } = i;
+  const resetLog = !!committed && i.head !== undefined && i.head < committed.seq;
+  const plan = usable && i.marksView ? planAway(now, committed ? (resetLog ? { seq: 0, at: committed.at } : committed) : null, i.marksView) : undefined;
+  if (i.sinceMs !== undefined) return { from: { seq: 0, at: now - i.sinceMs }, source: "since", cappedAtWeek: false, logReset: false, bookmark: usable ? (committed ? "committed" : "first_use") : i.storeOff ? "unavailable" : "none" };
+  if (plan) {
+    const gapBeforeAt = i.gap && i.gap.from.at < plan.from.at ? plan.from.at : undefined;
+    return { from: plan.from, source: plan.source, cappedAtWeek: plan.cappedAtWeek, logReset: resetLog, bookmark: committed ? "committed" : "first_use", plan, ...(gapBeforeAt !== undefined ? { gapBeforeAt } : {}) };
+  }
+  if (committed) {
+    const base: Mark = resetLog ? { seq: 0, at: committed.at } : committed;
+    const capped = base.at < now - MAX_WINDOW_MS;
+    return { from: capped ? { seq: 0, at: now - MAX_WINDOW_MS } : base, source: "bookmark", cappedAtWeek: capped, logReset: resetLog, bookmark: "committed" };
+  }
+  const source: StartSource = usable ? "first_use" : i.storeOff ? "unavailable" : "no_bookmark";
+  return { from: { seq: 0, at: now - FIRST_WINDOW_MS }, source, cappedAtWeek: false, logReset: false, bookmark: usable ? "first_use" : source === "unavailable" ? "unavailable" : "none" };
 }

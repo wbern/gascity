@@ -34,6 +34,7 @@ export const TOOL_MANIFEST: Readonly<Record<string, ToolManifestEntry>> = {
   bead_sling: { cli: "gc sling {target} {bead} --rig {rig}", api: [p("sling")] },
   briefing: { cli: null, reason: "it combines gc status, gc session list, gc mail inbox and gc bd list, and no single command does that", api: [STATUS, SESSIONS, g("pending"), g("beads"), g("events"), g("mail"), BEAD] },
   catch_up: { cli: null, reason: "a recap with a per-owner bookmark kept by this server across the owner's apps, which no single gc command does", api: [g("events"), g("orders-history"), SESSIONS, g("pending"), g("beads"), g("mail"), TRANSCRIPT] },
+  catch_up_status: { cli: null, reason: "where this server's catch_up would start for this owner, from the bookmark and the marks it keeps; no gc command has either", api: [SESSIONS] },
   city_guide: { cli: null, reason: "static guidance text from this server, with a read of the named agent or session", api: [AGENTS, SESSION, g("session-by-id-turn")] },
   city_status: { cli: "gc status", api: [STATUS, g("usage")] },
   gc_api_list_operations: { cli: null, reason: "lists this server's checked-in catalog of API reads and calls no API", api: [] },
