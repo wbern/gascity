@@ -34,7 +34,7 @@ export function world(o: WorldOpts = {}) {
   }
   const h = harness({ ...o, deps: deps as never });
   ref.h = h;
-  const marks = new RecapMarks({ file: path.join(h.dir, "recap-marks.json"), ownerIds: [OWNER_CLIENT], now });
+  const marks = new RecapMarks({ file: path.join(h.dir, "recap-marks.json"), ownerIds: [OWNER_CLIENT, ...(o.alsoOwner ?? [])], now });
   if (!o.noMarks) deps.recapMarks = marks;
   // the same commit hook app.ts installs at level 3
   (h.store as unknown as { o: { onCommit?: (s: string, c: boolean) => void } }).o.onCommit = (scope, confirmed) => { settleReplies(h.store, scope, confirmed, store); };

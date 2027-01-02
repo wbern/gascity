@@ -21,6 +21,8 @@ export interface HarnessOpts extends CityOpts {
   bookmark?: "none" | "committed" | "unconfirmed";
   deps?: Partial<Deps>;
   file?: string;
+  /** More client ids that are the same owner (a second app): they share the bookmark scope. */
+  alsoOwner?: string[];
   /** Writes on, with a WriteGate over the fake city (and its send markers); the config is merged over { enabled: true }. */
   writes?: Partial<WriteConfig>;
 }
@@ -32,7 +34,7 @@ export function harness(o: HarnessOpts = {}) {
   const file = o.file ?? path.join(dir, "catch-up-state.json");
   const clock = { t: NOW.getTime() };
   const errors: string[] = [];
-  const store = new CatchUpStore({ file, ownerIds: [OWNER_CLIENT], now: () => clock.t, onError: (e) => errors.push(e) });
+  const store = new CatchUpStore({ file, ownerIds: [OWNER_CLIENT, ...(o.alsoOwner ?? [])], now: () => clock.t, onError: (e) => errors.push(e) });
   const seed = (bookmark: Mark, confirmed: boolean): void => {
     store.begin(SCOPE, { from: { seq: 0, at: bookmark.at - 3_600_000 }, through: bookmark, answered_at: clock.t });
     if (confirmed) store.touch(SCOPE, { tool: "city_status", page: false });

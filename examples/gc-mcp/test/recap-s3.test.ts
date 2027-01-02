@@ -168,3 +168,21 @@ describe("G6 in every form: not read is never nothing, a count or a field", () =
     expect(w.st(await w.h.bare({ format: "text" })).info.unread_mail).toBeUndefined();
   });
 });
+
+describe("slow reads (spec 4.8)", () => {
+  it("a transcript that hangs is agents_unchecked timed_out, the answer still comes within the 15 second budget, and the pending is set", async () => {
+    const { vi } = await import("vitest");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-27T14:02:00Z"));
+      const w = world({ hang: ["/session/s-w3/transcript"] });
+      const pr = w.h.bare({ format: "voice" });
+      await vi.advanceTimersByTimeAsync(6_000);
+      const r = await pr, s = w.st(r);
+      expect(s.agents_unchecked).toEqual([{ agent: "ops worker 3", reason: "timed_out" }]);
+      expect(r.text).toContain("1 agent not checked."); expect(s.agents.map((a: any) => a.session_id)).toEqual(expect.arrayContaining(["s-w1", "s-w2"]));
+      expect(w.h.state().pending).not.toBeNull();   // an agent not checked does not block the bookmark (the same rule as before); the answer says it
+      expect(s.window.complete).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+});

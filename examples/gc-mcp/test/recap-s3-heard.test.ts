@@ -109,3 +109,17 @@ describe("the pacing ledger after a level 3 answer", () => {
     expect(note?.note ?? "").not.toMatch(/worker 2/);
   });
 });
+
+describe("two apps of one owner", () => {
+  const SECOND = { client: "second-app", principal: "second-app", scopes: ["gc:read"] } as never;
+  it("a recap said on one app and confirmed by a result on the other marks the reply seen for both; the other app's recap does not repeat it", async () => {
+    const { w, notice } = await asked({ alsoOwner: ["second-app"] });
+    const first = await w.h.bare({ format: "text" });                       // app one says it whole
+    expect(first.text).toMatch(/reply you were told about/);
+    w.h.touch("city_status");                                              // a result reaches the owner on the other app
+    expect(unseen(w, notice.id)).toBe(false);
+    const second = await w.h.bare({ format: "text" }, SECOND);             // app two asks afterwards
+    expect(second.text).not.toMatch(/reply you were told about/);
+    expect(saidIds(second) ?? []).not.toContain(`notice:${notice.id}`);
+  });
+});
