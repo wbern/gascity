@@ -1,0 +1,61 @@
+// Recap S3 (level 3), "broke": each failing order is `new`, `ongoing` (it was already failing before the window) or `unknown`. The verdict comes from the order's failures in the
+// 48 hours before the window (the lookback) and its run history before the window. A read that failed, was cut or hit its cap is never "nothing": it makes the order `unknown`
+// ("failed N times; I couldn't check whether that is new"), never `new` (G6).
+import type { GcClient } from "./gc-client.js";
+import { scrubReason, REASON_STRUCTURED_MAX, type FailureGroup, type WindowEvent } from "./order-failures.js";
+
+export const LOOKBACK_MS = 48 * 3_600_000;
+export const LOOKBACK_MAX_EVENTS = 5_000;
+export const LOOKBACK_BUDGET_MS = 3_000;
+const EDGE_MS = 3_600_000;
+const HISTORY_CHECK_MAX = 12, HISTORY_PARALLEL = 4, HISTORY_ENTRIES = 5, HISTORY_MS = 2_000;
+const SUCCESS = ["exec", "wisp"], FAILURE = ["exec-failed", "exec-env-failed", "wisp-failed", "trigger-env-failed", "wisp-canceled"];
+
+/** The order.failed events in the 48 hours before the window, newest first. `complete` is false when the read was cut or capped. Undefined (at the call site) means it failed. */
+export interface Lookback { events: readonly WindowEvent[]; complete: boolean }
+/** What an order's history before the window says: the newest success, or that it could not be read. */
+export type HistoryFact = "unreadable" | { lastOk?: number };
+
+export interface BrokeNew { order: string; count: number; first: string; last: string; reason: string; last_ok_before?: string; history_checked: boolean }
+export interface BrokeOngoing { order: string; count_in_window: number; failing_since: string; since_at_least: boolean; reason: string; reason_changed: boolean; history_checked: boolean }
+export interface BrokeUnknown { order: string; count: number; why: "not_checked" | "history_unreadable" }
+export interface BrokeFacts { new: BrokeNew[]; ongoing: BrokeOngoing[]; unknown: BrokeUnknown[]; recovered: string[] }
+
+/** The newest success and whether each order's history could be read, for the orders in `groups` (at most 12, four at a time, 2 s each); the rest are not checked. */
+export async function readHistoryFacts(gc: GcClient, groups: readonly FailureGroup[], before: number, signal?: AbortSignal): Promise<Map<string, HistoryFact>> {
+  const out = new Map<string, HistoryFact>();
+  const list = groups.slice(0, HISTORY_CHECK_MAX);
+  for (let i = 0; i < list.length; i += HISTORY_PARALLEL) {
+    await Promise.all(list.slice(i, i + HISTORY_PARALLEL).map(async (g) => {
+      try {
+        const r = await gc.get<{ entries?: { created_at: string; labels?: string[] | null }[] | null }>("/orders/history", { scoped_name: g.subject, limit: HISTORY_ENTRIES, before: new Date(before).toISOString() }, HISTORY_MS, undefined, signal);
+        const ok = (r.entries ?? []).find((e) => (e.labels ?? []).some((l) => SUCCESS.includes(l)) && !(e.labels ?? []).some((l) => FAILURE.includes(l)));
+        const at = ok ? Date.parse(ok.created_at) : NaN;
+        out.set(g.subject, Number.isFinite(at) ? { lastOk: at } : {});
+      } catch { out.set(g.subject, "unreadable"); }
+    }));
+  }
+  return out;
+}
+
+/** Sorts the failing groups of the window into new, ongoing and unknown. `fromAt` is where the window starts. */
+export function classifyBroke(o: { failing: readonly FailureGroup[]; recovered: readonly FailureGroup[]; lookback: Lookback | undefined; history: ReadonlyMap<string, HistoryFact>; fromAt: number }): BrokeFacts {
+  const out: BrokeFacts = { new: [], ongoing: [], unknown: [], recovered: o.recovered.map((g) => g.subject) };
+  const edge = o.fromAt - LOOKBACK_MS;
+  for (const g of o.failing) {
+    const before = (o.lookback?.events ?? []).filter((e) => e.type === "order.failed" && e.subject === g.subject);   // newest first
+    const h = o.history.get(g.subject);
+    const checked = h !== undefined && h !== "unreadable";
+    const lastOk = checked ? h.lastOk : undefined;
+    const since = before.filter((e) => lastOk === undefined || Date.parse(e.ts) > lastOk);        // failures after the newest known success
+    if (!before.length && (!o.lookback || !o.lookback.complete)) { out.unknown.push({ order: g.subject, count: g.count, why: "not_checked" }); continue; }
+    if (since.length) {
+      const oldest = since[since.length - 1], at = Date.parse(oldest.ts);
+      const newestReason = scrubReason(before[0].message, g.subject, REASON_STRUCTURED_MAX);
+      out.ongoing.push({ order: g.subject, count_in_window: g.count, failing_since: oldest.ts, since_at_least: at - edge < EDGE_MS || !o.lookback!.complete, reason: g.reason, reason_changed: g.reason !== newestReason, history_checked: checked });
+      continue;
+    }
+    out.new.push({ order: g.subject, count: g.count, first: g.first, last: g.last, reason: g.reason, ...(lastOk !== undefined ? { last_ok_before: new Date(lastOk).toISOString() } : {}), history_checked: checked });
+  }
+  return out;
+}

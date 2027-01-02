@@ -1,0 +1,66 @@
+// Recap S3 "landed": per bead, attribution and what the bead records (acceptance 2 and G9).
+import { describe, expect, it } from "vitest";
+import { buildLandedS3, landedView, resolveActor } from "../src/catch-up-s3-landed.js";
+import type { WindowEvent } from "../src/order-failures.js";
+import type { Deps } from "../src/tools.js";
+
+const T = Date.parse("2026-12-27T12:00:00Z");
+const sessions = [{ id: "s-1", alias: "rig-a/worker-1" }, { id: "s-2", alias: "rig-a/worker-2" }, { id: "s-mayor", alias: "mayor" }];
+const ev = (id: string, actor: string, bead: Record<string, unknown> = {}, min = 0, seq = 1): WindowEvent => ({ seq, ts: new Date(T - min * 60_000).toISOString(), type: "bead.closed", actor, subject: id, payload: { bead: { id, title: `Title ${id}`, issue_type: "task", ...bead } } as never });
+const deps = (o: Partial<Deps> = {}) => ({ ...o }) as Deps;
+const read = (events: WindowEvent[], o: { d?: Deps; keys?: string[]; heard?: number } = {}, earlier: WindowEvent[] = []) => buildLandedS3(o.d ?? deps(), undefined, events, earlier, sessions, { keys: o.keys ?? [], heardAt: () => o.heard });
+
+describe("landed per bead", () => {
+  it("records what the bead records, from generic keys; pr from gc.pr_number, else pr_number", () => {
+    const a = read([ev("b1", "rig-a/worker-1", { close_reason: "Shipped the retry", metadata: { "gc.work_outcome": "shipped", "gc.work_commit": "abc123", "gc.work_branch": "polecat/b1", "gc.work_verification": "npm test", "gc.pr_number": "406", pr_number: "1", pr_repo: "o/r", pr_url: "https://x.test/pr/406" } })]).items[0];
+    expect(a.landed).toEqual({ outcome: "shipped", commit: "abc123", branch: "polecat/b1", verification: "npm test", pr: { number: "406", repo: "o/r", url: "https://x.test/pr/406" }, extra: {} });
+    expect(a.close_reason).toBe("Shipped the retry");
+    expect(read([ev("b2", "rig-a/worker-1", { metadata: { pr_number: "7" } })]).items[0].landed.pr).toEqual({ number: "7" });
+  });
+  it("a direct push is a commit with its branch and no pr", () => {
+    const l = read([ev("b1", "rig-a/worker-1", { metadata: { "gc.work_commit": "deadbee", "gc.work_branch": "main" } })]).items[0].landed;
+    expect(l.commit).toBe("deadbee"); expect(l.branch).toBe("main"); expect(l.pr).toBeUndefined();
+  });
+  it("close_reason is verbatim but redacted and clipped to 400, and no pull request is pulled out of it", () => {
+    const a = read([ev("b1", "rig-a/worker-1", { close_reason: `Merged PR 99 at abc1234 ${"x".repeat(600)} token=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA` })]).items[0];
+    expect(a.close_reason.length).toBeLessThanOrEqual(400); expect(a.close_reason).not.toMatch(/sk-ant/); expect(a.landed.pr).toBeUndefined(); expect(a.landed.commit).toBeUndefined();
+  });
+  it("worker only when the actor resolves to a session; the twin by cache-reconcile never wins (E10)", () => {
+    const r = read([ev("b1", "cache-reconcile", {}, 0, 1), ev("b1", "rig-a/worker-1", { assignee: "rig-a/worker-1" }, 0, 2)]).items;
+    expect(r).toHaveLength(1); expect(r[0].worker).toBe("rig-a/worker-1");
+    const none = read([ev("b2", "someone-unknown", { assignee: "rig-a/worker-2" }), ev("b2", "cache-reconcile", {})]).items[0];
+    expect(none.worker).toBeUndefined(); expect(none.assignee).toBe("rig-a/worker-2");
+    expect(JSON.stringify(landedView(none))).not.toMatch(/cache-reconcile/);
+  });
+  it("filed_by is labelled as such and never presented as the worker", () => {
+    const a = read([ev("b1", "unknown-actor", { created_by: "mayor" })]).items[0];
+    expect(a.worker).toBeUndefined(); expect(a.filed_by).toBe("mayor");
+  });
+  it("the payload's owner is never emitted", () => expect(JSON.stringify(read([ev("b1", "rig-a/worker-1", { owner: "someone@example.com" })]).items)).not.toMatch(/example\.com|owner/));
+  it("landed.extra only for the configured keys, redacted and clipped", () => {
+    const e = ev("b1", "rig-a/worker-1", { metadata: { "gascity.merged_pr_number": "412", "gascity.merged_at": "2026-12-27T11:00Z", other: "secret", "gascity.x": "y".repeat(500) } });
+    expect(read([e]).items[0].landed.extra).toEqual({});
+    expect(read([e], { keys: ["gascity.merged_pr_number", "gascity.merged_at", "gascity.x"] }).items[0].landed.extra).toMatchObject({ "gascity.merged_pr_number": "412", "gascity.merged_at": "2026-12-27T11:00Z" });
+    expect(read([e], { keys: ["gascity.x"] }).items[0].landed.extra["gascity.x"].length).toBeLessThanOrEqual(200);
+  });
+  it("heard_worker_since when the worker's heard mark is after the close", () => {
+    expect(read([ev("b1", "rig-a/worker-1")], { heard: T + 1 }).items[0].heard_worker_since).toBe(true);
+    expect(read([ev("b1", "rig-a/worker-1")], { heard: T - 1_000_000 }).items[0].heard_worker_since).toBe(false);
+  });
+  it("wisps and chores are counted as not work", () => { const r = read([ev("w", "rig-a/worker-1", { no_history: true }), ev("c", "rig-a/worker-1", { issue_type: "chore" }), ev("t", "rig-a/worker-1")]); expect(r.not_work).toBe(2); expect(r.items).toHaveLength(1); });
+  it("P4: a denied agent's bead is not listed, its words are never sent, and it is in no count", () => {
+    const d = deps({ readDeny: ["rig-a/worker-2"] });
+    const r = read([ev("t1", "rig-a/worker-1", { close_reason: "visible" }), ev("t2", "rig-a/worker-2", { close_reason: "SECRET WORDS", title: "SECRET TITLE" }), ev("w2", "rig-a/worker-2", { no_history: true }), ev("t3", "rig-a/worker-1", { assignee: "rig-a/worker-2", close_reason: "SECRET2" })], { d });
+    expect(r.items.map((i) => i.bead)).toEqual(["t1"]); expect(r.not_work).toBe(0);
+    expect(JSON.stringify(r)).not.toMatch(/SECRET/);
+  });
+  it("a denied creator is left out of filed_by, the bead stays", () => {
+    const r = read([ev("t1", "rig-a/worker-1", { created_by: "rig-a/worker-2" })], { d: deps({ readDeny: ["rig-a/worker-2"] }) }).items[0];
+    expect(r.filed_by).toBeUndefined(); expect(JSON.stringify(r)).not.toMatch(/worker-2/);
+  });
+  it("earlier closed work is flagged and a bead in both lists appears once", () => {
+    const r = read([ev("a", "rig-a/worker-1")], {}, [ev("a", "rig-a/worker-1", {}, 300), ev("b", "rig-a/worker-1", {}, 400)]).items;
+    expect(r.map((i) => [i.bead, i.earlier])).toEqual([["a", undefined], ["b", true]]);
+  });
+  it("resolveActor matches alias, template, agent name and id", () => expect(resolveActor("S-1", sessions)?.id).toBe("s-1"));
+});

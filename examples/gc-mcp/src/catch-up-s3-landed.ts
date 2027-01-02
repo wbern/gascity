@@ -1,0 +1,98 @@
+// Recap S3 (level 3), "landed": one entry per closed bead, with what the bead itself records (generic keys, and the optional GC_MCP_RECAP_LANDED_KEYS). Who did it is said only
+// when it is known: `worker` is the close event's actor, and only when that actor is a session of this city; `assignee` and `filed_by` are labelled as such. The bead's `owner`
+// (an e-mail address) is never read. The close reason and every metadata value are an agent's own words: redacted, clipped and untrusted. "Merged" and "live" are never claimed.
+import { readVerdict } from "./access.js";
+import { redactText } from "./redact.js";
+import { spokenName, type SessionRef } from "./sessions.js";
+import { clean, clip } from "./text.js";
+import type { WindowEvent } from "./order-failures.js";
+import type { Deps } from "./tools.js";
+
+const LANDED_TYPES = new Set(["task", "bug", "feature", "epic"]);
+export const CLOSE_REASON_MAX = 400;
+const VALUE_MAX = 200, TITLE_MAX = 300;
+/** The bead and metadata keys the level 3 read keeps from a close event, for the optional keys too. */
+export const landedKeep = (extra: readonly string[]) => ({ bead: ["created_by", "close_reason"], metadata: ["gc.work_outcome", "gc.work_commit", "gc.work_branch", "gc.work_verification", "gc.pr_number", ...extra] });
+
+export interface LandedItem {
+  bead: string; title: string; type: string; closed_at: string; worker?: string; assignee?: string; filed_by?: string;
+  landed: { outcome?: string; commit?: string; branch?: string; pr?: { number: string; repo?: string; url?: string }; verification?: string; extra: Record<string, string> };
+  close_reason: string; heard_worker_since: boolean; earlier?: boolean; untrusted: true;
+  /** Internal, not in the wire shape: the name the person hears, and the session of the worker. */
+  spoken: { worker?: string; assignee?: string; filedBy?: string }; workerSession?: string;
+}
+export interface LandedRead { items: LandedItem[]; not_work: number }
+
+interface Bead { id?: string; title?: string; issue_type?: string; assignee?: string; created_by?: string; close_reason?: string; labels?: unknown; no_history?: boolean; ephemeral?: boolean; metadata?: Record<string, unknown>; pr_number?: unknown; pr_repo?: unknown; pr_url?: unknown; branch?: unknown }
+const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+const beadOf = (e: WindowEvent): Bead => ((e.payload as { bead?: Bead } | null | undefined)?.bead ?? {}) as Bead;
+const value = (v: unknown, max = VALUE_MAX): string => clip(clean(str(v)), max);
+const asRef = (name: string): SessionRef => ({ id: name, alias: name, agent_name: name });
+const norm = (s: string): string => s.toLowerCase().trim();
+
+/** The session a close event's actor is, when it is one of the city's sessions: by alias, template, agent name or id. */
+export function resolveActor(actor: string, sessions: readonly SessionRef[]): SessionRef | undefined {
+  const a = norm(actor);
+  if (!a || a === "cache-reconcile") return undefined;
+  return sessions.find((s) => [s.alias, s.template, s.agent_name, s.id].some((x) => typeof x === "string" && norm(x) === a));
+}
+
+/**
+ * The closed beads of the window (and of the stored gap, flagged `earlier`), newest first, deduped by bead id. Where a close appears twice (the agent's and the cache's echo),
+ * the one whose actor resolves to a session wins, by resolution and not by name. A bead whose actor or assignee may not be read is not listed, is not counted anywhere, and its words are never sent.
+ */
+export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], events: readonly WindowEvent[], earlier: readonly WindowEvent[], sessions: readonly SessionRef[], o: { keys: readonly string[]; heardAt: (session: string) => number | undefined }): LandedRead {
+  const seen = new Set<string>(), items: LandedItem[] = [];
+  let dropped = 0;
+  for (const [list, isEarlier] of [[events, false], [earlier, true]] as const) {
+    const by = new Map<string, WindowEvent>();
+    for (const e of list) {
+      const id = str(beadOf(e).id) || str(e.subject);
+      if (!id) continue;
+      const hit = by.get(id);
+      if (!hit || (!resolveActor(str(hit.actor), sessions) && resolveActor(str(e.actor), sessions))) by.set(id, hit && resolveActor(str(hit.actor), sessions) ? hit : e);
+    }
+    for (const [id, e] of [...by].sort((a, b) => Date.parse(b[1].ts) - Date.parse(a[1].ts) || b[1].seq - a[1].seq)) {
+      if (seen.has(id)) continue;
+      const b = beadOf(e), actor = str(e.actor), assignee = str(b.assignee);
+      if ([actor, assignee].filter(Boolean).some((p) => !readVerdict(d, who, asRef(p)).ok)) continue;   // nothing of a denied agent, not even a count
+      const labels = Array.isArray(b.labels) ? b.labels.map(String) : [];
+      if (b.no_history === true || b.ephemeral === true || labels.includes("order-tracking") || !LANDED_TYPES.has(str(b.issue_type))) { dropped++; continue; }
+      seen.add(id);
+      const worker = resolveActor(actor, sessions);
+      const workerOk = worker && readVerdict(d, who, worker).ok ? worker : undefined;
+      const filedBy = str(b.created_by);
+      const filedOk = filedBy && readVerdict(d, who, asRef(filedBy)).ok ? filedBy : undefined;
+      const meta = (k: string): unknown => b.metadata?.[k];
+      const prNumber = str(meta("gc.pr_number")) || str(meta("pr_number")) || str(b.pr_number);
+      const repo = str(meta("pr_repo")) || str(b.pr_repo), url = str(meta("pr_url")) || str(b.pr_url);
+      const branch = str(meta("gc.work_branch")) || str(meta("branch")) || str(b.branch);
+      const extra = Object.fromEntries(o.keys.map((k) => [k, str(meta(k))]).filter(([, v]) => v).map(([k, v]) => [k, value(v)]));
+      const landed: LandedItem["landed"] = {
+        ...(str(meta("gc.work_outcome")) ? { outcome: value(meta("gc.work_outcome")) } : {}),
+        ...(str(meta("gc.work_commit")) ? { commit: value(meta("gc.work_commit")) } : {}),
+        ...(branch ? { branch: value(branch) } : {}),
+        ...(str(meta("gc.work_verification")) ? { verification: value(meta("gc.work_verification")) } : {}),
+        ...(prNumber ? { pr: { number: value(prNumber, 20), ...(repo ? { repo: value(repo, 100) } : {}), ...(url ? { url: clip(redactText(url), VALUE_MAX) } : {}) } } : {}),
+        extra,
+      };
+      const closedAt = Date.parse(e.ts), heard = workerOk ? o.heardAt(workerOk.id) : undefined;
+      items.push({
+        bead: id, title: value(b.title, TITLE_MAX), type: str(b.issue_type), closed_at: e.ts,
+        ...(workerOk ? { worker: clip(clean(workerOk.alias || workerOk.template || workerOk.agent_name || workerOk.id), 120) } : {}),
+        ...(assignee ? { assignee: clip(clean(assignee), 120) } : {}), ...(filedOk ? { filed_by: clip(clean(filedOk), 120) } : {}),
+        landed, close_reason: value(b.close_reason, CLOSE_REASON_MAX), heard_worker_since: heard !== undefined && heard > closedAt,
+        ...(isEarlier ? { earlier: true } : {}), untrusted: true,
+        spoken: { ...(workerOk ? { worker: spokenName(workerOk) } : {}), ...(assignee ? { assignee: spokenName(asRef(assignee)) } : {}), ...(filedOk ? { filedBy: spokenName(asRef(filedOk)) } : {}) },
+        ...(workerOk ? { workerSession: workerOk.id } : {}),
+      });
+    }
+  }
+  return { items, not_work: dropped };
+}
+
+/** The item as the wire carries it: without the internal fields. */
+export function landedView(i: LandedItem): Record<string, unknown> {
+  const { spoken: _s, workerSession: _w, ...view } = i;
+  return view;
+}

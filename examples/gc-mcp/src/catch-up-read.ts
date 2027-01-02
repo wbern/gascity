@@ -62,7 +62,7 @@ export interface EventRead {
  * A page too large for the client's response cap is halved and retried at the same cursor (events-page.ts); each page counts the limit it asked for.
  * A failure on the first page is thrown; on a later page it ends the walk early, which the result says.
  */
-export async function readEventsBetween(gc: GcClient, hard: Hard, o: { type: string; from: Mark; through: Mark; now: number; maxEvents: number; budgetMs: number }): Promise<EventRead> {
+export async function readEventsBetween(gc: GcClient, hard: Hard, o: { type: string; from: Mark; through: Mark; now: number; maxEvents: number; budgetMs: number; /** Events dated after this are above the stretch (the lookback ends where the window starts). */ notAfterAt?: number; /** Extra bead and metadata keys kept from each event (level 3 reads more of a closed bead). */ keep?: { bead: readonly string[]; metadata: readonly string[] } }): Promise<EventRead> {
   const since = `${Math.max(60, Math.ceil((o.now - o.from.at + SINCE_SLACK_MS) / 1000))}s`;
   const started = Date.now(), walk = newEventsWalk();
   const events: WindowEvent[] = [];
@@ -76,10 +76,10 @@ export async function readEventsBetween(gc: GcClient, hard: Hard, o: { type: str
     catch (e) { if (first) throw e; break; }
     let inside = false;
     for (const e of read.page.items ?? []) {
-      if (e.seq > o.through.seq) continue;   // it arrived after the watermark (or lies above the stretch being read)
+      if (e.seq > o.through.seq || (o.notAfterAt !== undefined && Date.parse(e.ts) > o.notAfterAt)) continue;   // it arrived after the watermark (or lies above the stretch being read)
       inside = true;
       if (o.from.seq > 0 ? e.seq <= o.from.seq : Date.parse(e.ts) <= o.from.at) { reached = true; break; }
-      events.push(projectEvent(e));
+      events.push(projectEvent(e, o.keep));
     }
     if (inside) { pages++; requested += read.limit; } else skipped += read.limit;
     cursor = read.page.next_cursor || undefined;
