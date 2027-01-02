@@ -5,6 +5,7 @@
 // when the notice store is off, so this cannot live there).
 import type { RecapMarks } from "./recap-marks.js";
 import { PREVIEW_CHARS } from "./anything-back.js";
+import { settleTold } from "./earlier-unheard.js";
 import { speakName } from "./text.js";
 import { UNTRUSTED_MARK } from "./voice.js";
 import type { Deps, ToolDef, ToolResult } from "./tools.js";
@@ -103,6 +104,7 @@ export function withRecapMarks(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolD
     ...t,
     handler: async (args: unknown): Promise<ToolResult> => {
       try { marks.present(scope, d.now().getTime()); } catch { /* marks never fail a call */ }
+      if (d.recapBeforeReply === true) settleTold(marks, scope);   // what the last results told counts from this call on
       let r: ToolResult;
       try { r = await t.handler(args); }
       finally { try { marks.present(scope, d.now().getTime(), true); } catch { /* ignored */ } }

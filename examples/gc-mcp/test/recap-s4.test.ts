@@ -236,8 +236,8 @@ describe("the mark and the wait's progress text", () => {
     await w.tool("wait_for_reply").handler({ handle: w.send(10 * MIN), max_seconds: 1 });
     expect(w.heardAt()).toBe(T0 - 5 * MIN);
   });
-  it("a send dated after the wait's first read (clock skew): turns_at_least, never a full count", async () => {
-    const turns = [a("Old news.", T0 - 7 * H), a("Unheard work.", T0 - 5 * H), u("status?", T0 + 5 * MIN), a("All green now.", T0 + 6 * MIN)];
+  it("a send dated after the wait's first read (clock skew), its message not in the log yet: the send is the boundary, turns_at_least, never a full count", async () => {
+    const turns = [a("Old news.", T0 - 7 * H), a("Unheard work.", T0 - 5 * H), a("All green now.", T0 + 6 * MIN)];
     const w = world(opts({ turns }));
     const h = w.markers.restore(OWNER, SESSION, T0 + 5 * MIN, "h00000000-0000-4000-8000-000000000009");
     const r = await w.tool("wait_for_reply").handler({ handle: h, max_seconds: 1 });

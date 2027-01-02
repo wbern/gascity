@@ -29,6 +29,8 @@ export interface WorldOpts {
   on?: boolean;                    // GC_MCP_RECAP_BEFORE_REPLY (the key is unknown to develop, and ignored there)
   bookmark?: boolean;              // catch-up on, with this bookmark (ms ago) committed and confirmed
   bookmarkAgo?: number;
+  bookmarkPending?: number;        // a newer recap, given this long ago (under the timer's 10 minutes) and not yet confirmed: the next call confirms it
+  laterUnconfirmed?: number;       // after the confirmed one, a newer recap given this long ago that only the timer committed
   bookmarkUnconfirmed?: boolean;   // the recap was given but no later result confirmed it
   markAgo?: number;                // the heard mark for the agent, ms ago
   absenceAgo?: number;             // an absence that began this long ago (the person was away from then until now)
@@ -58,8 +60,8 @@ export function world(o: WorldOpts = {}) {
     if (m) {
       if (state.failTranscript) return new Response("{}", { status: 500 });
       if (state.unavailable) return new Response(JSON.stringify({ format: "text", turns: [] }), { status: 200 });
-      const mine = turns.filter((t) => o.segmentStart === undefined || t.at > o.segmentStart).sort((x, y) => x.at - y.at)
-        .map((t, i) => ({ id: `t${i}-${t.at}`, role: t.role, text: t.text, timestamp: iso(t.at) }));
+      const mine = turns.filter((t) => o.segmentStart === undefined || !Number.isFinite(t.at) || t.at > o.segmentStart).sort((x, y) => (Number.isFinite(x.at) ? x.at : -Infinity) - (Number.isFinite(y.at) ? y.at : -Infinity) || 0)
+        .map((t, i) => ({ id: `t${i}-${i}`, role: t.role, text: t.text, timestamp: Number.isFinite(t.at) ? iso(t.at) : undefined }));
       const after = uo.searchParams.get("after");
       const from = after ? mine.findIndex((t) => t.id === after) : -1;
       return new Response(JSON.stringify({ id: m[1], format: "conversation", turns: after && from >= 0 ? mine.slice(from + 1) : mine, pagination: {} }), { status: 200 });
@@ -101,6 +103,16 @@ export function world(o: WorldOpts = {}) {
       if (!o.bookmarkUnconfirmed) store.touch(scope, { tool: "city_status", page: false });
       else clock.t += 11 * MIN, store.get(scope);   // unconfirmed: the timer committed it alone
       clock.t = T0;
+      if (o.laterUnconfirmed !== undefined) {
+        clock.t = T0 - o.laterUnconfirmed;
+        store.begin(scope, { from: { seq: 10, at: T0 - o.laterUnconfirmed - H }, through: { seq: 20, at: T0 - o.laterUnconfirmed }, answered_at: clock.t });
+        clock.t = T0;   // more than the timer's 10 minutes later: the next access commits it, unconfirmed
+      }
+      if (o.bookmarkPending !== undefined) {
+        clock.t = T0 - 2 * MIN;
+        store.begin(scope, { from: { seq: 30, at: T0 - o.bookmarkPending - H }, through: { seq: 40, at: T0 - o.bookmarkPending }, answered_at: clock.t });
+        clock.t = T0;
+      }
     }
   };
   setup();

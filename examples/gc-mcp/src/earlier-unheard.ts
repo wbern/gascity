@@ -5,6 +5,7 @@
 import { wordsOf } from "./catch-up-s3-agents.js";
 import { clean, clip } from "./text.js";
 import { replyId, type Turn } from "./voice.js";
+import type { RecapMarks } from "./recap-marks.js";
 import type { Deps, ToolResult } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 
@@ -18,12 +19,41 @@ export const STRUCTURED_BYTES = 24 * 1024;
 
 const ASSISTANT = /assistant|agent/i;
 const TOOL_RESULT = /^\s*\[(?:result|tool_result)\b/i;
+/** A user message this close after the send is the send itself reaching the log, not a later message of the person's. */
+export const LOG_LAG_MS = 30_000;
+/** A turn made only of bracket markers ("[Read]", "[Grep]", "[mcp__server__tool]") is a tool trace, not words. */
+const MARKERS_ONLY = /^(?:\s*\[[^\]\n]{1,120}\]\s*)+$/;
 const bytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
 const ms = (v: unknown): number => (typeof v === "string" ? Date.parse(v) : NaN);
 
 /** What a tool knows about the reply it is about to return. `all` are the turns of the segment it already read (any role), `sendAt` the person's send to this agent when known,
  *  `readAt` the server time of the read that produced `all` (a wait reads more than once). */
 export interface EarlierRead { all: readonly Turn[]; sendAt?: number; readAt?: number }
+
+// What these results have told, per scope and session (memory only; a restart costs one repeat). It counts from the caller's NEXT tool call, so a result that is lost loses nothing. The heard
+// mark moves only over a reply read in full, and a send_to_session with wait moves none: this is what keeps a long answer's night work, and the answer itself, from being told again.
+interface Told { at: number; pending: number }
+const told = new WeakMap<RecapMarks, Map<string, Map<string, Told>>>();
+const MAX_TOLD_SCOPES = 32, MAX_TOLD_SESSIONS = 100;
+const tell = (m: RecapMarks, scope: string): Map<string, Told> => {
+  const all = told.get(m) ?? told.set(m, new Map()).get(m)!;
+  const one = all.get(scope) ?? new Map<string, Told>();
+  all.delete(scope); all.set(scope, one);
+  while (all.size > MAX_TOLD_SCOPES) all.delete(all.keys().next().value!);
+  return one;
+};
+function remember(m: RecapMarks, scope: string, session: string, at: number): void {
+  const one = tell(m, scope), t = one.get(session) ?? { at: 0, pending: 0 };
+  one.delete(session); one.set(session, { ...t, pending: Math.max(t.pending, at) });
+  while (one.size > MAX_TOLD_SESSIONS) one.delete(one.keys().next().value!);
+}
+/** The caller's next tool call starts: what the last results told now counts. Never throws. */
+export function settleTold(m: RecapMarks, scope: string): void {
+  try { const one = told.get(m)?.get(scope); if (one) for (const [k, t] of one) if (t.pending > 0) one.set(k, { at: Math.max(t.at, t.pending), pending: 0 }); } catch { /* bookkeeping never fails a call */ }
+}
+const toldAt = (m: RecapMarks, scope: string, session: string): number => told.get(m)?.get(scope)?.get(session)?.at ?? 0;
+
+interface Inside { t: Turn; at: number; index: number }
 
 function field(d: Deps, who: WriteCtx | undefined, session: string, replyAt: number, read: EarlierRead): Record<string, unknown> | undefined {
   const marks = d.recapMarks;
@@ -32,22 +62,33 @@ function field(d: Deps, who: WriteCtx | undefined, session: string, replyAt: num
   const scope = marks.scopeOf(client);
   if (!scope) return undefined;
   const nowMs = d.now().getTime();
-  const anchor = marks.heardAt(scope, session) ?? marks.view(scope)?.absences[0]?.from;
+  const mark = marks.heardAt(scope, session);
+  const anchor = mark ?? marks.view(scope)?.absences[0]?.from;
   if (anchor === undefined || !(nowMs - anchor >= BEFORE_REPLY_GAP_MS)) return undefined;
+  // What a recap the person heard covered: the newest confirmed one, and a pending one this very call confirms (the rule `touch` applies right after it).
   let bookmark = 0;
-  // The bookmark counts only when the newest recap was confirmed heard (a timer commit alone proves nothing was heard).
-  try { const cs = d.catchUp?.scopeOf(client), last = cs ? d.catchUp?.get(cs).last_recap : undefined; bookmark = last?.confirmed === true ? last.through.at : 0; } catch { /* no bookmark: the mark alone */ }
-  const since = Math.max(anchor, bookmark);
-  const dated = read.all.map((t) => ({ t, at: ms(t.timestamp) })).filter((x) => Number.isFinite(x.at));
-  // Where the reply's own turn begins: the person's send, or the last message they wrote before the reply; the earlier of the two when both are known.
-  const lastUser = dated.filter((x) => /user/i.test(String(x.t.role ?? "")) && !TOOL_RESULT.test(String(x.t.text ?? "")) && x.at < replyAt).reduce((m, x) => Math.max(m, x.at), -Infinity);
-  const starts = [read.sendAt !== undefined && read.sendAt < replyAt ? read.sendAt : undefined, Number.isFinite(lastUser) ? lastUser : undefined].filter((x): x is number => x !== undefined);
-  if (!starts.length) return undefined;
-  const end = Math.min(...starts);
-  const inside = dated.filter((x) => ASSISTANT.test(String(x.t.role ?? "")) && x.at > since && x.at < end && wordsOf(x.t.text) !== "").sort((p, q) => q.at - p.at);
+  try { const cs = d.catchUp?.scopeOf(client); bookmark = (cs ? d.catchUp?.heardThrough(cs, { tool: "reply", page: false }) : undefined) ?? 0; } catch { /* no bookmark: the mark alone */ }
+  const since = Math.max(anchor, bookmark, toldAt(marks, scope, session));
+  const indexed = read.all.map((t, index) => ({ t, at: Date.parse(String(t.timestamp ?? "")), index }));
+  const dated = indexed.filter((x) => Number.isFinite(x.at));
+  const users = dated.filter((x) => /user/i.test(String(x.t.role ?? "")) && !TOOL_RESULT.test(String(x.t.text ?? "")) && x.at < replyAt);
+  // Where the reply's own turn begins. A send at or before the heard mark is over, and one after the reply belongs to a later answer: neither counts. With a valid send S, a message of the
+  // person's at or after S in the log is the boundary (the LAST one before the reply: what came between S and it is unheard too); with none in the log yet (or a read older than S) the boundary
+  // is S itself, and messages from before S never count. With no valid send it is the last message of the person's before the reply.
+  const S = read.sendAt !== undefined && read.sendAt < replyAt && (mark === undefined || read.sendAt > mark) ? read.sendAt : undefined;
+  let end: number, atLeast = false;
+  if (S !== undefined) {
+    const after = users.filter((x) => x.at >= S);
+    if (after.length) { end = Math.max(...after.map((x) => x.at)); atLeast = end - S > LOG_LAG_MS; }
+    else { end = S; atLeast = read.readAt !== undefined && read.readAt < S; }
+  } else {
+    if (!users.length) return undefined;
+    end = Math.max(...users.map((x) => x.at));
+  }
+  const inside: Inside[] = dated.filter((x) => ASSISTANT.test(String(x.t.role ?? "")) && x.at > since && x.at < end && !MARKERS_ONLY.test(String(x.t.text ?? "")) && wordsOf(x.t.text) !== "").sort((p, q) => q.at - p.at);
   if (!inside.length) return undefined;
-  // The read may not reach back to `since` (its segment began later), or may be older than the boundary of the reply's own turn (a wait's first read): then the count is a floor.
-  const atLeast = Math.min(...dated.map((x) => x.at)) > since || (read.readAt !== undefined && read.readAt < end);
+  // The count is a floor when the read may not reach back to `since` (its segment began later) or holds an assistant turn it cannot date.
+  atLeast = atLeast || Math.min(...dated.map((x) => x.at)) > since || indexed.some((x) => !Number.isFinite(x.at) && ASSISTANT.test(String(x.t.role ?? "")));
   const answered = new Set<string>();
   try { for (const i of d.noticeStore?.enabled ? d.noticeStore.unseen() : []) if (i.kind === "answered" && i.session === session) answered.add(i.ref); } catch { /* the flag is a courtesy */ }
   const words: { at: string; text: string; cut?: true; earlier_answer?: true }[] = [];
@@ -62,12 +103,15 @@ function field(d: Deps, who: WriteCtx | undefined, session: string, replyAt: num
     if (first) { left = true; break; }
   }
   const more = left || atLeast || words.length < inside.length;
+  // `more.last` reaches every message from the oldest unheard turn (the ones not given are the older ones) to the end of the segment; read_session takes at most 50 and pages on from there.
+  const oldest = inside[inside.length - 1]!;
+  const more_ = { tool: "read_session" as const, arguments: { session, last: Math.min(50, Math.max(1, read.all.length - oldest.index)) } };
   const base = { since: new Date(since).toISOString(), turns: inside.length, ...(atLeast ? { turns_at_least: true as const } : {}) };
-  const tail = { untrusted: true as const, ...(more ? { more: { tool: "read_session" as const, arguments: { session, last: Math.min(50, Math.max(3, inside.length)) } } } : {}) };
-  return { ...base, words, ...tail, _minimal: { ...base, words: [], untrusted: true as const, more: { tool: "read_session" as const, arguments: { session, last: Math.min(50, Math.max(3, inside.length)) } } } };
+  const tail = { untrusted: true as const, ...(more ? { more: more_ } : {}) };
+  return { ...base, words, ...tail, _minimal: { ...base, words: [], untrusted: true as const, more: more_ } };
 }
 
-/** The result with `earlier_unheard` added to its structured content when the rule says so, else the same result. Only a reply the tool shows whole from its first page counts. */
+/** The result with `earlier_unheard` added to its structured content when the rule says so, else the same result. Only a reply the tool shows from its first page counts. */
 export function withEarlierUnheard(d: Deps, who: WriteCtx | undefined, r: ToolResult, read: () => EarlierRead | undefined): ToolResult {
   try {
     if (d.recapBeforeReply !== true) return r;
@@ -75,8 +119,9 @@ export function withEarlierUnheard(d: Deps, who: WriteCtx | undefined, r: ToolRe
     const replyAt = ms(s.at);
     if (s.found !== true || typeof s.reply_id !== "string" || typeof s.id !== "string" || s.reply_available === false || ((s.offset as number | undefined) ?? 0) !== 0 || !Number.isFinite(replyAt)) return r;
     const got = read();
-    if (!got) return r;
-    const f = field(d, who, s.id, replyAt, got);
+    const f = got ? field(d, who, s.id, replyAt, got) : undefined;
+    // The reply is told now (its first page, at least): from the caller's next call it is not "unheard" any more, whatever the heard mark says.
+    try { const scope = d.recapMarks?.scopeOf(who?.principal ?? who?.client ?? ""); if (d.recapMarks?.enabled && scope) remember(d.recapMarks, scope, s.id, replyAt); } catch { /* bookkeeping */ }
     if (!f) return r;
     const { _minimal, ...full } = f as Record<string, any>;
     // Giving way, in order: older turns one at a time, then the minimal form. Never the reply, never silence.

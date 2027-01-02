@@ -91,6 +91,8 @@ export class CatchUpStore {
   private health: SaveHealth;
   private now: () => number;
   private onError: (message: string) => void;
+  /** Per scope, the `through` time of the newest recap known to have been heard. In memory only: a restart falls back to the stored newest recap (confirmed or not), which can cost one repeat. */
+  private heard = new Map<string, number>();
 
   constructor(private o: CatchUpStoreOptions) {
     this.now = o.now ?? Date.now;
@@ -134,6 +136,7 @@ export class CatchUpStore {
   private fresh(scope: string): z.infer<typeof scopeRecord> | undefined {
     const r = this.scopes.get(scope);
     if (!r?.pending || this.now() < r.pending.answered_at + PENDING_TTL_MS) return r;
+    if (r.last_recap?.confirmed) this.noteHeard(r.key, r.last_recap.through.at);   // the newer recap commits unconfirmed and would replace it: keep what was heard
     const done = commitPending(r, false, this.now());
     const saved = this.save(done);
     this.committed(r.key, false);
@@ -161,7 +164,26 @@ export class CatchUpStore {
     if (this.off) return false;
     const r = this.fresh(scope);
     if (this.off || !r?.last_recap || r.last_recap.confirmed) return false;
+    this.noteHeard(scope, r.last_recap.through.at);
     return this.save({ ...r, last_recap: { ...r.last_recap, confirmed: true }, updated_at: this.now() });
+  }
+
+  private noteHeard(scope: string, at: number): void {
+    this.heard.delete(scope); this.heard.set(scope, Math.max(at, this.heard.get(scope) ?? 0));
+    while (this.heard.size > MAX_SCOPES) this.heard.delete(this.heard.keys().next().value!);
+  }
+
+  /**
+   * The `through` time of the newest recap the person heard, or undefined: the newest confirmed one (a newer recap that only the timer committed does not cancel an older confirmed one), plus
+   * a pending one when THIS call confirms it (the same rule `touch` applies: any call but a catch_up without a page). Reads only; nothing is confirmed or reordered.
+   */
+  heardThrough(scope: string, call: { tool: string; page: boolean }): number | undefined {
+    if (this.off) return undefined;
+    const r = this.fresh(scope);
+    let t = this.heard.get(scope) ?? 0;
+    if (r?.last_recap?.confirmed) t = Math.max(t, r.last_recap.through.at);
+    if (r?.pending && !(call.tool === "catch_up" && !call.page)) t = Math.max(t, r.pending.through.at);
+    return t > 0 ? t : undefined;
   }
 
   /** A tool result reached the person. It confirms a pending answer unless it is a catch_up call without a page token. Writes only when a pending exists. */
@@ -169,6 +191,7 @@ export class CatchUpStore {
     if (this.off) return;
     const r = this.fresh(scope);
     if (!r?.pending || (call.tool === "catch_up" && !call.page)) return;
+    this.noteHeard(scope, r.pending.through.at);
     this.save(commitPending(r, true, this.now()));
     this.committed(scope, true);
   }
