@@ -27,7 +27,7 @@ export interface EarlierRead { all: readonly Turn[]; sendAt?: number; readAt?: n
 
 function field(d: Deps, who: WriteCtx | undefined, session: string, replyAt: number, read: EarlierRead): Record<string, unknown> | undefined {
   const marks = d.recapMarks;
-  if (d.recapBeforeReply !== true || !marks?.enabled) return undefined;
+  if (!marks?.enabled) return undefined;
   const client = who?.principal ?? who?.client ?? "";
   const scope = marks.scopeOf(client);
   if (!scope) return undefined;
@@ -73,7 +73,7 @@ export function withEarlierUnheard(d: Deps, who: WriteCtx | undefined, r: ToolRe
     if (d.recapBeforeReply !== true) return r;
     const s = r.structured as Record<string, unknown>;
     const replyAt = ms(s.at);
-    if (s.found !== true || typeof s.reply_id !== "string" || typeof s.id !== "string" || s.reply_available === false || s.interim === true || ((s.offset as number | undefined) ?? 0) !== 0 || !Number.isFinite(replyAt)) return r;
+    if (s.found !== true || typeof s.reply_id !== "string" || typeof s.id !== "string" || s.reply_available === false || ((s.offset as number | undefined) ?? 0) !== 0 || !Number.isFinite(replyAt)) return r;
     const got = read();
     if (!got) return r;
     const f = field(d, who, s.id, replyAt, got);
