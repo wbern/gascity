@@ -4,7 +4,9 @@ import { cleanWorlds, noticeWorld, DEVOPS, ARCH } from "./fixtures/notice-world.
 import { cleanup, harness, OWNER, OWNER_CLIENT } from "./fixtures/catch-up-harness.js";
 import { NOW } from "./fixtures/catch-up-city.js";
 import { answeredId, needsYouId, NoticeStore } from "../src/notice-state.js";
-import { MentionLedger, NOTE_GAP_MS } from "../src/notice-pacing.js";
+import { MentionLedger, NOTE_GAP_MS, entriesOf } from "../src/notice-pacing.js";
+import { NoticeRefresher } from "../src/notices.js";
+import { SharedTurnCache } from "../src/anything-back.js";
 import { attachPaced } from "../src/notice-paced-hook.js";
 import { SendMarkers } from "../src/reply-state.js";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path";
@@ -15,22 +17,47 @@ const mk = (o: { ambient?: string[] } = {}) => noticeWorld({ ...o, deps: { notic
 const uw = (att: any) => att?.structured.updates_waiting;
 const names = (att: any): string[] => (uw(att)?.agents ?? []).map((a: any) => a.agent);
 
-describe("C1 catch_up is the first call and the question has no item yet", () => {
-  const PENDING = { pending: [{ session_id: "s-w3", request_id: "req-2", kind: "question" }], detail: { "s-w3": { state: "active" } }, sessionPending: { "s-w3": { request_id: "req-2", kind: "question", prompt: "Which branch?", options: ["main", "dev"] } } };
-  for (const level of [0, 1, 2]) it(`level ${level}: worker-3 asks while the person is away and catch_up says so first; the item appears afterwards: no blocked note, and a NEW question from worker-3 is announced at once`, async () => {
-    const now = NOW.getTime(); const markers = new SendMarkers({ now: () => now });
-    const store = new NoticeStore({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "c1-")), "n.json"), now: () => now });
-    const ledger = new MentionLedger({ now: () => now });
-    const handle = markers.create(OWNER_CLIENT, "s-w3", now - 60_000);
-    const h = harness({ ...PENDING, deps: { recapLevel: level, noticeStore: store, markers, noticeLedger: ledger, noticePacing: "one", noticeRefresher: { refresh: async () => {}, invalidate: () => {} } as any, scopeOf: (c: string) => [c] } });
-    const r = await h.bare({ format: "voice" });
-    expect(r.text.toLowerCase()).toMatch(/worker.?3/);   // said, and the store had nothing yet
-    const hook = () => attachPaced(h.deps(), OWNER, { name: "city_status" }, {}, { text: "ok", structured: { ok: true } });
-    store.upsert({ id: needsYouId(1), kind: "needs_you", rank: 0, agent: "ops slash worker-3", session: "s-w3", handle, since: now - 5000, ref: "req-2", summary: "S", untrusted: true }, now + 86_400_000);   // the refresher's item for the question catch_up said
-    expect(await hook()).toBeUndefined();
-    store.upsert({ id: needsYouId(2), kind: "needs_you", rank: 0, agent: "ops slash worker-3", session: "s-w3", handle, since: now + 1_000, ref: "req-3", summary: "Again?", untrusted: true }, now + 86_400_000);
-    store.drop(needsYouId(1));
-    expect((await hook())!.note).toContain("worker-3 is blocked");   // a new question is news
+describe("C1/D2 catch_up is the first call and the question has no item yet (real refresher, real catch_up)", () => {
+  const MIN = 60_000;
+  function mkc(level: number) {
+    const c = { t: NOW.getTime() }; const now = () => c.t; const markers = new SendMarkers({ now });
+    const store = new NoticeStore({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "c1-")), "n.json"), now });
+    const ledger = new MentionLedger({ now }); const sharedTurns = new SharedTurnCache();
+    const noticeRefresher = new NoticeRefresher({ store, shared: sharedTurns, now, mentioned: (s) => ledger.mentioned(s) });
+    const pending: any[] = [], sessionPending: any = {};
+    const h = harness({ pending, sessionPending, detail: { "s-w3": { state: "active", running: true, turn: { state: "running" } } }, deps: { recapLevel: level, noticeStore: store, markers, noticeLedger: ledger, noticePacing: "one", noticeRefresher, sharedTurns, scopeOf: (x: string) => [x] } as any });
+    markers.create(OWNER_CLIENT, "s-w3", c.t - 10 * MIN);
+    const ask = (rid: string, at = c.t) => { const p = { request_id: rid, kind: "question", prompt: `Prompt ${rid}?`, options: ["main"] }; pending.splice(0, 9, { session_id: "s-w3", request_id: rid, kind: "question" }); sessionPending["s-w3"] = p; h.city.push("session.pending", { ts: new Date(at).toISOString(), payload: { session_id: "s-w3", ...p, alias: "ops/worker-3", template: "ops/worker-3" } } as any); };
+    const clear = (rid: string, at = c.t) => { pending.splice(0); delete sessionPending["s-w3"]; h.city.push("session.pending_cleared", { ts: new Date(at).toISOString(), payload: { session_id: "s-w3", request_id: rid, alias: "ops/worker-3" } } as any); };
+    const hook = async (s: any = { ok: true }) => await attachPaced({ ...h.deps(), now: () => new Date(c.t) } as any, OWNER, { name: "city_status" }, {}, { text: "ok", structured: s });
+    return { c, h, store, ask, clear, hook };
+  }
+  for (const level of [0, 1, 2]) for (const format of ["voice", "text"] as const) it(`level ${level}, ${format}: worker-3 asks while the person is away and catch_up says so first: no blocked note, then the 10-minute reminder, then no longer waiting once it is answered; a NEW question is announced at once`, async () => {
+    const x = mkc(level);
+    x.ask("a", x.c.t - 5 * MIN);
+    const r = await x.h.bare({ format });
+    expect(r.text.toLowerCase()).toMatch(/worker.?3/);
+    x.c.t += 11_000;
+    expect(await x.hook()).toBeUndefined();   // the refresh starts (it may land after this result)
+    x.c.t += 11_000;
+    expect(await x.hook()).toBeUndefined();   // the item appears now, and it is covered: told
+    expect(x.store.unseen().map((i) => i.kind)).toEqual(["needs_you"]);
+    let note: string | undefined;
+    for (let i = 0; i < 12 && !note; i++) { x.c.t += MIN; note = (await x.hook())?.note; }
+    expect(note).toMatch(/worker-3 still waiting from earlier/);   // the reminder exists because the item was adopted as told
+    expect(await x.hook()).toBeUndefined();
+    x.c.t += 20_000; x.clear("a"); x.c.t += 1_000; x.ask("b"); x.c.t += 11_000;
+    expect((await x.hook())?.note).toContain("worker-3 is blocked");   // a new question is news
+  });
+  it("a question that replaced the listed one while catch_up ran is not covered by it (a repeat is fine, a skip is not)", () => {
+    const l = new MentionLedger({ now: () => 1_000 });
+    const key = MentionLedger.key(["a"], "a");
+    l.recordPending(key, ["s1"], 500);   // catch_up started at 500
+    const e = (since: number) => entriesOf([{ id: `needs_you:${since}`, kind: "needs_you", agent: "iris", session: "s1", since }])[0];
+    l.adopt(key, [e(900)]);              // asked at 900, after catch_up started
+    expect(l.state(key).items.size).toBe(0);
+    l.adopt(key, [e(400)]);              // the listed one
+    expect(l.state(key).items.size).toBe(1);
   });
 });
 
@@ -79,24 +106,28 @@ describe("C4 a question asked during the gap replaces the kept one", () => {
   });
 });
 
-describe("C5 an open handle does not hide an ambient question", () => {
-  it("devops is blocked and a send to it is refused (its handle stays open): the question is still mentioned, delivered once, and never twice", async () => {
+describe("D1 the question is given whichever look lands first", () => {
+  const ask = (w: any, n = 1) => {
+    const h = w.markers.openFor(["claude-static"], 5)[0].handle;
+    w.store.upsert({ id: needsYouId(n), kind: "needs_you", rank: 0, agent: "devops", session: "sess-d", handle: h, since: w.now(), ref: "r1", summary: "Merge now or wait?", options: ["merge", "wait"], untrusted: true }, w.now() + 86_400_000);
+  };
+  it("devops (listed) asks, the ambient look answers first, the person then messages it and the needs_you item appears: who's next gives the question's text and options", async () => {
     const w = mk({ ambient: [DEVOPS, ARCH] });
     await w.call(); w.advance(1_000);
-    w.send("sess-d");   // the open handle of the refused send
-    const ev = w.pending(DEVOPS, "sess-d");
-    const first = await w.call();
-    expect(first.att!.note).toContain("devops is blocked");
-    expect(uw(first.att).agents_total).toBe(1);
-    w.advance(TTL);
+    const ev = w.pending(DEVOPS, "sess-d"); w.advance(TTL);
+    expect((await w.real("whos_next", {})).text).toBe("devops has a question.");
+    w.advance(TTL); w.send("sess-d"); ask(w, ev.seq);
     const next = await w.real("whos_next", {});
-    expect(next.text).toBe("devops has a question.");
+    expect(next.text).toContain("Merge now or wait?");
+    expect(next.text).toContain("merge, wait");
+  });
+  it("the send comes first and the needs_you item with it: who's next gives the question's text and options, and twice is nothing waiting", async () => {
+    const w = mk({ ambient: [DEVOPS, ARCH] });
+    await w.call(); w.advance(1_000);
+    w.send("sess-d"); const ev = w.pending(DEVOPS, "sess-d"); ask(w, ev.seq);
+    const next = await w.real("whos_next", {});
+    expect(next.text).toContain("Merge now or wait?");
     expect((await w.real("whos_next", {})).text).toBe("Nothing is waiting.");
-    // the same pending later arrives as its own needs_you item: not a second question
-    const h = w.markers.openFor(["claude-static"], 5)[0].handle;
-    w.store.upsert({ id: needsYouId(ev.seq), kind: "needs_you", rank: 0, agent: "devops", session: "sess-d", handle: h, since: w.now(), ref: "r1", summary: "Q?", untrusted: true }, w.now() + 86_400_000);
-    w.advance(NOTE_GAP_MS + TTL);
-    expect((await w.call()).att).toBeUndefined();
   });
   it("inline still hides it while the handle is open", async () => {
     const w = noticeWorld({ ambient: [DEVOPS, ARCH] });

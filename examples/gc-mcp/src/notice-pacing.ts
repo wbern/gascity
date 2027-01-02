@@ -163,10 +163,21 @@ export class MentionLedger {
     while (s.blocked.size > MAX_LEDGER_ITEMS) s.blocked.delete(s.blocked.keys().next().value!);
   }
   /** catch_up said this session has a question, before any item for it existed: the question that was open then is told (by session and time), and a NEW one, asked later, is not covered. */
-  recordPending(key: string, sessions: readonly string[]): void {
-    const s = this.state(key), now = this.now();
+  recordPending(key: string, sessions: readonly string[], at = this.now()): void {
+    const s = this.state(key), now = at;
     for (const x of sessions) { s.pendingTold.delete(x); s.pendingTold.set(x, now); }
     while (s.pendingTold.size > MAX_LEDGER_ITEMS) s.pendingTold.delete(s.pendingTold.keys().next().value!);
+  }
+  /** A question catch_up said before its item existed has an item now: it is told (as blocked) like any other, so it has a reminder, can go away and is protected. The stamp is when catch_up STARTED,
+   *  so a question that replaced it while catch_up ran is not covered and is announced. */
+  adopt(key: string, entries: readonly PacedEntry[]): void {
+    const s = this.state(key);
+    for (const e of entries) {
+      const at = e.session !== undefined && e.blocked ? s.pendingTold.get(e.session) : undefined;
+      if (at === undefined || at < e.blockedSince) continue;
+      this.record(key, [e], { blockedTold: [e] });
+      s.pendingTold.delete(e.session!);
+    }
   }
   /** These items are delivered (read out, answered or reported): nothing is left to tell about them, and a blocking one no longer holds its agent's blocked mark. */
   forget(key: string, ids: readonly string[]): void {
@@ -215,12 +226,10 @@ export interface PlanInput { entries: readonly PacedEntry[]; state: KeyState; no
 /** Decide whether a note rides this result and who it names. Pure: the caller records. When a note rides for any reason, every new agent is named (edit 6). */
 export function planNote(i: PlanInput): Plan {
   const { entries, state, now } = i;
-  // An open question catch_up already said (recorded by session before its item existed) is told; one asked after that is not.
-  const coveredByPending = (e: PacedEntry) => e.session !== undefined && e.blocked && (state.pendingTold.get(e.session) ?? -Infinity) >= e.blockedSince;
-  const wasTold = (e: PacedEntry) => e.ids.some((id) => told(state, id)) || coveredByPending(e);
+  const wasTold = (e: PacedEntry) => e.ids.some((id) => told(state, id));
   const newEntries = entries.filter((e) => !wasTold(e));
   // Blocked: the agent has a blocking item the person was not told about. One already told and still waiting holds the mark, so a prompt every 30 s does not ride every time.
-  const blockedNew = entries.filter((e) => e.blocked && !coveredByPending(e) && !e.blockingIds.some((id) => state.blocked.get(e.key)?.has(canon(id))));
+  const blockedNew = entries.filter((e) => e.blocked && !e.blockingIds.some((id) => state.blocked.get(e.key)?.has(canon(id))));
   const none: Plan = { rides: false, mention: [], blockedNew: [], earlierNow: [], reminders: [], newKeys: new Set(), stillWaiting: 0 };
   if (i.midWait) return blockedNew.length ? { ...none, rides: true, mention: blockedNew, blockedNew, newKeys: new Set(blockedNew.map((e) => e.key)) } : none;
   const earlierNow = entries.filter((e) => e.earlier && e.ids.some((id) => !told(state, id)));

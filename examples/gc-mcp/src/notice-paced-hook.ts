@@ -29,14 +29,6 @@ export function ambientWaiters(d: Deps, who: WriteCtx | undefined, scope: readon
   return a.waitingFor(d, scope, skipSession).map((i) => ({ id: i.id, kind: i.kind, agent: a.label(i), qual: speakName(i.agent), ...(i.session ? { session: i.session } : {}), since: i.at }));
 }
 
-/** A needs_you item for a pending the person already heard as an ambient question is the same question: it is marked seen, never listed again. */
-export function heardAsAmbient(d: Deps, i: StoredNotice): boolean {
-  const m = i.kind === "needs_you" ? /^needs_you:(\d+)$/.exec(i.id) : null;
-  if (!m || !d.ambient?.heardQuestion(Number(m[1]))) return false;
-  d.noticeStore?.markSeen(i.id);
-  return true;
-}
-
 /** How the store and the ambient news see one id the ledger holds. An id that is not in the waiting set is gone, delivered or retired; one only filtered out of this result (another agent's target, a handle
  *  that is no longer the newest send) is still waiting. */
 export function stateFn(d: Deps, inSet: ReadonlySet<string>): (id: string) => ItemState {
@@ -75,7 +67,7 @@ export async function attachPaced(d: Deps, who: WriteCtx | undefined, tool: Pick
     const state = ledger.state(key);
     const toldAnywhere = ledger.mentioned(scope);   // told on either app: still listed here, or it is never mentioned on the other
     const target = targetOf(d, scope, args, r);
-    const own = speakable(d, unseen.filter((i) => !heardAsAmbient(d, i) && (newest.get(i.session) === i.handle || kept.has(i.id) || toldAnywhere.has(i.id)) && visibleTo(d, who, i)
+    const own = speakable(d, unseen.filter((i) => (newest.get(i.session) === i.handle || kept.has(i.id) || toldAnywhere.has(i.id)) && visibleTo(d, who, i)
       && (i.session !== target || (kept.has(i.id) && !following))));
     // An external agent is read through peek_external_session, never read_more; when the route cannot say how (no held snapshot), the plain instruction is used.
     const how = (i: StoredNotice) => (i.source !== "external" ? undefined : (who && d.unified ? d.unified.howToRead(who, i.handle) : "") || `Look at it with peek_external_session, name ${i.agent}.`);
@@ -83,6 +75,7 @@ export async function attachPaced(d: Deps, who: WriteCtx | undefined, tool: Pick
     const all = entriesOf(waiters);
     const entries = midWait ? all.filter((e) => e.blocked) : all;
     const now = ledger.nowMs();
+    ledger.adopt(key, all);
     const plan = planNote({ entries, state, now, midWait });
     if (!plan.rides) return undefined;
     // The agent this result is about is waiting too, even though its own items are left out of the list: a replaced question is not a vanished one.
@@ -116,6 +109,7 @@ export function withLedgerFeed(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolD
   const store = d.noticeStore, ledger = d.noticeLedger;
   if (d.noticePacing !== "one" || !store || !ledger || !d.markers) return tools;
   return tools.map((t) => t.name !== "catch_up" ? t : { ...t, handler: async (args: unknown): Promise<ToolResult> => {
+    const startedAt = ledger.nowMs();   // a question that replaced a listed one while catch_up ran is newer than this, so it is announced
     const r = await t.handler(args);
     try {
       const scope = callerScope(d, who);
@@ -131,7 +125,7 @@ export function withLedgerFeed(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolD
         if (entries.length) ledger.record(key, entries, { blockedTold: entries.filter((e) => e.blocked) });
         // A session catch_up listed whose item does not exist yet (the refresh has not run): remember it by session, so the item that appears for THAT question is told and a later one is not.
         const have = new Set([...own.map((i) => i.session), ...asked.map((w) => w.session)]);
-        ledger.recordPending(key, [...sessions].filter((x) => !have.has(x)));
+        ledger.recordPending(key, [...sessions].filter((x) => !have.has(x)), startedAt);
       }
     } catch (e) { console.error(`gc-mcp: recording catch_up names for pacing failed: ${(e as Error).message}`); }
     return r;

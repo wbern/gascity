@@ -8,7 +8,7 @@ import { redactText } from "./redact.js";
 import { clean, clip, guard, type ToolResult } from "./text.js";
 import { SPOKEN_MAX } from "./target.js";
 import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
-import { ambientWaiters, heardAsAmbient, ledgerKeyOf, ownWaiter, stateFn } from "./notice-paced-hook.js";
+import { ambientWaiters, ledgerKeyOf, ownWaiter, stateFn } from "./notice-paced-hook.js";
 import { asTail, canon, entriesOf, told as toldTo, compareWaiters, noLongerSentence, noLongerWaiting, updatesWaiting, type Waiter } from "./notice-pacing.js";
 import { MAX_LISTED } from "./notice-waiting.js";
 import type { StoredNotice } from "./notice-state.js";
@@ -103,10 +103,11 @@ async function pacedNext(d: Deps, who: WriteCtx | undefined, scope: readonly str
   if (ambient) { ambient.touch(); await ambient.refresh(d); }   // the person asked for this answer: never raced against a budget
   ledger.touch(key);   // a call of its own: the next result must not start from an empty ledger
   // A read-denied agent is neither delivered nor named nor counted here: the deny list can match a name, and a name is as much a leak as a line of text.
-  const own = speakable(d, readOwn().filter((i) => !heardAsAmbient(d, i)));
+  const own = speakable(d, readOwn());
   const ownById = new Map(own.map((i) => [i.id, i]));
   const waiters: Waiter[] = [...own.map((i) => ownWaiter(i)), ...ambientWaiters(d, who, [...scope])].sort(compareWaiters);
   const state = ledger.state(key);
+  ledger.adopt(key, entriesOf(waiters));
   const pick = waiters[0];
   const rest = waiters.slice(1);
   const entries = entriesOf(rest, pick?.session);
