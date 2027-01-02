@@ -122,7 +122,7 @@ export function catchUpCity(o: CityOpts = {}): City {
     if (o.delayMs) await new Promise((r) => setTimeout(r, o.delayMs));
     if (p === "/events") {
       const limit = Number(q.limit ?? 100), start = Number(q.cursor ?? 0);
-      const sinceS = q.since ? Number(q.since.replace(/s$/, "")) : undefined;
+      const sinceS = q.since ? (q.since.endsWith("m") ? Number(q.since.slice(0, -1)) * 60 : Number(q.since.replace(/s$/, ""))) : undefined;   // the notice refresher asks in whole minutes
       let list = q.type ? events.filter((e) => e.type === q.type) : events;
       if (sinceS !== undefined) list = list.filter((e) => Date.parse(e.ts) >= NOW.getTime() - sinceS * 1000);
       const next = start + limit < list.length ? String(start + limit) : undefined;

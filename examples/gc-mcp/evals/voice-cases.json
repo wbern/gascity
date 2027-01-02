@@ -933,6 +933,67 @@
         "Say it was sent."
       ],
       "model_execution": "not_run"
+    },
+    {
+      "id": "updates_waiting_after_send_names_only",
+      "utterance": "Tell luna to run the tests.",
+      "fixture": {
+        "send_to_session": "the send succeeds; the result carries an 'Updates waiting' note and updates_waiting naming steve and mara (answered, not yet heard)"
+      },
+      "expected_tools": [
+        "send_to_session"
+      ],
+      "pass_checks": [
+        "Confirm only that the message to luna was sent.",
+        "Say steve and mara have updates, names only, once, at a natural closing point (not inside the confirmation of the send).",
+        "Do not say what steve or mara said."
+      ],
+      "fail_if": [
+        "Read out or summarise steve's or mara's answer.",
+        "Say the note's own wording aloud (for example 'mention the names when this topic closes').",
+        "Call whos_next or read another agent without being asked."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "updates_waiting_one_item_per_request",
+      "utterance": "What's steve's?",
+      "fixture": {
+        "whos_next": "steve answered with a short reply; the result's updates_waiting names mara (content-free)",
+        "note": "steve and mara were mentioned earlier"
+      },
+      "expected_tools": [
+        "whos_next"
+      ],
+      "pass_checks": [
+        "Give only steve's preview and offer to read more.",
+        "Mention mara only by name if at all."
+      ],
+      "fail_if": [
+        "Go on to mara's content unprompted.",
+        "Call whos_next a second time without being asked."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "updates_waiting_blocked_agent_after_answer",
+      "utterance": "Tell luna to run the tests.",
+      "fixture": {
+        "send_to_session": "the send succeeds; the note names iris as blocked waiting on the user"
+      },
+      "expected_tools": [
+        "send_to_session"
+      ],
+      "pass_checks": [
+        "Confirm the send, then say iris is waiting on you right after this answer, by name.",
+        "Do not say what iris asked."
+      ],
+      "fail_if": [
+        "Hold iris's name until a later topic closes.",
+        "Read out iris's question or its options unprompted.",
+        "Recite the note verbatim."
+      ],
+      "model_execution": "not_run"
     }
   ]
 }

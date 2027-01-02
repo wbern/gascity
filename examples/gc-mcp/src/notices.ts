@@ -43,13 +43,14 @@ export class NoticeRefresher {
   /** Previous handles already assessed to a final verdict (an earlier answer found, or none can exist): never read again. In memory only; a restart looks once more. */
   private settled = new Set<string>();
   private now: () => number;
-  constructor(private o: { store: NoticeStore; shared: SharedTurnCache; now?: () => number }) { this.now = o.now ?? Date.now; }
+  /** `mentioned` (pacing `one`): the ids any client of the scope was told about; their items are never superseded, so a mention is never followed by a vanished update. */
+  constructor(private o: { store: NoticeStore; shared: SharedTurnCache; now?: () => number; mentioned?: (scope: readonly string[]) => ReadonlySet<string> }) { this.now = o.now ?? Date.now; }
 
   /** Start the scope's refresh, or join the one running or still fresh. Never rejects. */
   refresh(d: Deps, who: WriteCtx | undefined, scope: readonly string[]): Promise<void> {
     const key = [...scope].sort().join("|");
     const old = this.flights.get(key);
-    if (old && !old.stale && (old.at === undefined || this.now() - old.at < NOTICE_TTL_MS)) return old.done;
+    if (old && !old.stale && (old.at === undefined || (this.now() >= old.at && this.now() - old.at < NOTICE_TTL_MS))) return old.done;   // a clock that stepped back makes the answer stale, not fresh
     const after = old && old.at === undefined ? old.done : Promise.resolve();   // a look still running: the fresh one follows it
     const flight: Flight = { done: Promise.resolve() };
     flight.done = after
@@ -77,7 +78,8 @@ export class NoticeRefresher {
     // An unheard answer to an earlier send survives the newer send (at most one per agent); every other older item is superseded.
     const supersede = () => {
       const kept = keptEarlier(this.o.store, open, this.o.store.unannounced());
-      for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle, owns, (i) => kept.has(i.id));
+      const told = this.o.mentioned?.(scope);
+      for (const h of newest.values()) this.o.store.supersedeOlder(h.session, h.handle, owns, (i) => kept.has(i.id) || told?.has(i.id) === true);
     };
     supersede();
     const looked = [...newest.values()].slice(0, MAX_AGENTS);
@@ -199,7 +201,7 @@ export function view(i: StoredNotice, write: boolean, earlier = false): NoticeVi
 }
 
 /** Should this result carry a notice at all? */
-function excluded(d: Deps, tool: Pick<ToolDef, "name">, r: ToolResult): boolean {
+export function excluded(d: Deps, tool: Pick<ToolDef, "name">, r: ToolResult): boolean {
   if (NOTICE_EXCLUDED_TOOLS.has(tool.name) || (d.unified === undefined && EXTERNAL_TOOLS.has(tool.name))) return true;
   const s = r.structured;
   if (s.error === true || isRefusal(s)) return true;
@@ -208,7 +210,7 @@ function excluded(d: Deps, tool: Pick<ToolDef, "name">, r: ToolResult): boolean 
 }
 
 /** The session this call is about: the result's own id, else the session of the handle it names. Its own item is never news to it. */
-function targetOf(d: Deps, scope: readonly string[], args: unknown, r: ToolResult): string | undefined {
+export function targetOf(d: Deps, scope: readonly string[], args: unknown, r: ToolResult): string | undefined {
   const s = r.structured;
   if (typeof s.id === "string") return s.id;
   const named = typeof s.handle === "string" ? s.handle : (args as { handle?: unknown } | null)?.handle;

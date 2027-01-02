@@ -4,6 +4,7 @@ import { buildTools, type Deps } from "./tools.js";
 import { WRITE_SCOPE, type WriteCtx } from "./writes.js";
 import { instructionsFor } from "./instructions.js";
 import { attachNotice } from "./notices.js";
+import { attachPaced, pacedBlocks } from "./notice-paced-hook.js";
 import { isExtKey } from "./external-route.js";
 import { contentBlocks, runMaybeAsTask, type TaskRuntime } from "./tasks.js";
 import { callShape, type CallShape } from "./call-shape.js";
@@ -48,7 +49,7 @@ export function neverATask(markers: { resolve: (client: string, handle: string) 
 /** `tasks` only for a 2026-07-28 request: a 2025-era client cannot declare the extension, and its answers stay exactly as they were. */
 export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, who?: WriteCtx, tasks?: TaskRuntime): McpServer {
   const deps = eraDeps(allDeps, tasks !== undefined);
-  const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor({ notices: deps.noticeStore?.enabled === true, catchUp: deps.catchUpOn === true, stepUp: stepUpListed(deps, who) }), ...(tasks ? { extensions: [tasks.extension] } : {}) });
+  const server = new McpServer({ name: "gas-city", version: "0.3.0" }, { instructions: instructionsFor({ notices: deps.noticeStore?.enabled === true, pacing: deps.noticePacing, catchUp: deps.catchUpOn === true, stepUp: stepUpListed(deps, who) }), ...(tasks ? { extensions: [tasks.extension] } : {}) });
   for (const t of buildTools(deps, who)) {
     server.registerTool(
       t.name,
@@ -63,6 +64,12 @@ export function createMcpServer(allDeps: Deps, onCall?: (c: CallInfo) => void, w
           touchCatchUp(deps, who, t.name, args);
           if ("task" in r) return r.task;
           // An attention notice rides as its own first text block AND in structuredContent.notices; the audit line above counted only the tool's own text.
+          if (deps.noticePacing === "one") {
+            // Pacing `one`: the tool's own text stays first and untouched; the note is its own later block; nothing is placed before the answer.
+            const paced = await attachPaced(deps, who, t, args, r);
+            if (paced) return { content: pacedBlocks(r, paced, toContent), structuredContent: paced.structured };
+            return { content: toContent(r), structuredContent: r.structured };
+          }
           const notice = await attachNotice(deps, who, t, args, r);
           if (notice) return { content: [{ type: "text" as const, text: notice.text }, ...toContent({ text: r.text, structured: notice.structured })], structuredContent: notice.structured };
           return { content: toContent(r), structuredContent: r.structured };

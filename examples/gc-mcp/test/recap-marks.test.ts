@@ -153,3 +153,16 @@ describe("file", () => {
     expect(a).toBeGreaterThan(0);
   });
 });
+
+describe("the save clocks stay bounded (memory only, between restarts)", () => {
+  it("a session id or client id seen once does not stay in memory: both clocks are capped", () => {
+    const { marks } = make();
+    const clocks = marks as unknown as { heardSavedAt: Map<string, number>; savedAt: Map<string, number>; write: () => void };
+    clocks.write = () => {};   // not about the disk: 8,000 real saves took over a minute
+    for (let i = 0; i < 4_000; i++) marks.heard("owner", `session-${i}`, T0 + i);
+    expect(clocks.heardSavedAt.size).toBeLessThanOrEqual(3_200);
+    for (let i = 0; i < 4_000; i++) marks.present(`client-${i}`, T0 + i);
+    expect(clocks.savedAt.size).toBeLessThanOrEqual(3_200);
+    expect(marks.view("client-3999")?.lastCallAt).toBe(T0 + 3_999);   // the marks themselves are unchanged
+  });
+});

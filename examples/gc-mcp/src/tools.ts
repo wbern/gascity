@@ -28,6 +28,8 @@ import { withSeenMarking } from "./notice-seen.js";
 import type { SharedTurnCache } from "./anything-back.js";
 import type { NoticeRefresher } from "./notices.js";
 import type { AmbientNotices } from "./notice-ambient.js";
+import type { MentionLedger } from "./notice-pacing.js";
+import { withLedgerFeed } from "./notice-paced-hook.js";
 import type { CatchUpStore } from "./catch-up-state.js";
 import { buildWhosNextTool } from "./whos-next.js";
 import { whatsNewFull } from "./whats-new-full.js";
@@ -88,6 +90,8 @@ export interface Deps {
   sharedTurns?: SharedTurnCache;   // the notice refresher's process-wide cache of successful turn reads (passed only by that refresher, never by anything-back)
   ambientNotices?: boolean;     // GC_MCP_AMBIENT_NOTICES (default off; needs attention notices): news about listed agents the person has not messaged rides a result (src/notice-ambient.ts)
   ambientAgents?: string[];     // GC_MCP_AMBIENT_AGENTS: the exact qualified agent names that count
+  noticePacing?: "one" | "inline";   // GC_MCP_NOTICE_PACING (needs attention notices): absent means inline. `one` mentions other agents by name at a closing point and delivers one at a time (src/notice-pacing.ts)
+  noticeLedger?: MentionLedger;   // pacing `one`: what each client was told (memory only); set by createApp
   ambient?: AmbientNotices;     // GC_MCP_AMBIENT_NOTICES (needs the main flag and a non-empty GC_MCP_AMBIENT_AGENTS): set by createApp only then (src/notice-ambient.ts)
   scopeOf?: (clientId: string) => string[];   // whose open sends count as the caller's (app.ts: the owner's static clients share one scope); unset = each client alone
 }
@@ -274,7 +278,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   ];
   // Write tools: listed only for a token that holds gc:write, only while writes are enabled and not switched off (WRITES_DISABLED).
   // The handlers re-check everything, so a stale listing cannot send anything.
-  if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return withCliEquivalent(withRecapMarks(withSeenMarking(reads, d.noticeStore, d, who), d, who));
+  if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return withCliEquivalent(withRecapMarks(withLedgerFeed(withSeenMarking(reads, d.noticeStore, d, who), d, who), d, who));
   const gate = d.writes;
   const DOMAIN_ANN: Record<DomainOp, ToolDef["annotations"]> = {
     mail_send: WRITE_ANN, mail_reply: WRITE_ANN, bead_sling: WRITE_ANN,
@@ -349,5 +353,5 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     });
   }
   const writes = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who, d.unified) : [])];
-  return withCliEquivalent(withRecapMarks(withSeenMarking([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])], d.noticeStore, d, who), d, who));
+  return withCliEquivalent(withRecapMarks(withLedgerFeed(withSeenMarking([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])], d.noticeStore, d, who), d, who), d, who));
 }

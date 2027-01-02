@@ -8,6 +8,7 @@ import { GcClient } from "./gc-client.js";
 import { createApp, listen } from "./app.js";
 import { validateChatgptRedirects, type ChatgptClientSpec } from "./oauth.js";
 import { parseAmbientAgents } from "./notice-ambient.js";
+import { parseNoticePacing, type NoticePacing } from "./notice-pacing.js";
 import { DEFAULT_WRITE_DENY, globMatch, validatePatterns, type WriteConfig } from "./writes.js";
 import { validateExtraRedirects } from "./dcr.js";
 import { resolveCity } from "./city.js";
@@ -172,6 +173,12 @@ let noticesMidWait: boolean;
 try { noticesMidWait = flag("GC_MCP_NOTICES_MID_WAIT", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
 if (noticesMidWait && !attentionNotices) console.error("gc-mcp: GC_MCP_NOTICES_MID_WAIT=1 has no effect while attention notices are off");
 console.error(`gc-mcp: notices mid-wait ${noticesMidWait && attentionNotices ? "ON" : "off"}`);
+// GC_MCP_NOTICE_PACING: how other agents' updates reach a voice client. `one` (the default once notices are on) mentions them by name at a closing point and gives one at a time on request;
+// `inline` is the behaviour before pacing (an Attention block first). `all` is designed and not built: it refuses to start, like any other value.
+let noticePacing: NoticePacing;
+try { noticePacing = parseNoticePacing(process.env.GC_MCP_NOTICE_PACING); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+if (process.env.GC_MCP_NOTICE_PACING && !attentionNotices) console.error("gc-mcp: GC_MCP_NOTICE_PACING has no effect while attention notices are off");
+console.error(`gc-mcp: notice pacing ${attentionNotices ? noticePacing : "off"}`);
 // Ambient notices, OFF unless set to 1 (needs GC_MCP_ATTENTION_NOTICES): one short "Also: <agent> ..." line about a listed agent the person has not messaged, at most one per 3 minutes.
 // GC_MCP_AMBIENT_AGENTS lists the exact qualified names (at most 8); with none listed nothing is announced.
 let ambientNotices: boolean, ambientAgents: string[];
@@ -240,6 +247,7 @@ const { app } = createApp({
     defaultSession,
     attentionNotices,
     noticesMidWait,
+    noticePacing: attentionNotices ? noticePacing : undefined,
     ambientNotices,
     ambientAgents,
     voiceReplyBudget,

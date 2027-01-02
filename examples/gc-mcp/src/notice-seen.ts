@@ -29,12 +29,12 @@ export function sendWindows(open: readonly OpenHandle[]): { newest: Map<string, 
 
 /** The ids of unannounced answered items that are an unheard EARLIER answer worth keeping: under an older handle, its reply at or before the next newer send, its cursor still on that
  *  reply (a read has not moved it), and at most one per agent (the newest older one). Everything else under an older handle is superseded. */
-export function keptEarlier(store: NoticeStore, open: readonly OpenHandle[], items: readonly StoredNotice[]): Set<string> {
+export function keptEarlier(store: NoticeStore, open: readonly OpenHandle[], items: readonly StoredNotice[], announcedToo = false): Set<string> {
   const { newest, end } = sendWindows(open);
   const best = new Map<string, StoredNotice>();
   for (const i of items) {
     const until = end.get(i.handle);
-    if (i.kind !== "answered" || i.announced || until === undefined || until === Infinity || newest.get(i.session) === i.handle) continue;
+    if (i.kind !== "answered" || (i.announced && !announcedToo) || until === undefined || until === Infinity || newest.get(i.session) === i.handle) continue;
     if (i.since > until || store.cursor(i.handle)?.replyId !== i.ref) continue;
     const old = best.get(i.session);
     if (!old || i.since > old.since || (i.since === old.since && i.id > old.id)) best.set(i.session, i);

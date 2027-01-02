@@ -21,6 +21,8 @@ import {
   TRANSCRIPT_PARALLEL, TRANSCRIPT_TIMEOUT_MS, buildBroken, buildLanded, buildMoving, buildNeedsYou, itemsOf, movingCandidates, sectionViews,
   type MovingRead, type PendingDetail, type Section,
 } from "./catch-up-sections.js";
+import { withSaid } from "./catch-up-said.js";
+import { SECTION_LIST_MAX } from "./catch-up-sections.js";
 import {
   NO_EARLIER_RECAP, TOP_ITEMS, UNCONFIRMED_SENTENCE, andList, decodePage, encodePage, fitVoice, headlineParts, pageVoice, ranked, relative, textBody, EXPAND_HINT, type Missing,
 } from "./catch-up-shape.js";
@@ -355,7 +357,7 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const more = Math.max(0, list.length - end);
         const next = more ? encodePage({ ...tok, offset: end }) : undefined;
         const text = voice ? pageVoice(items, more) : [...items.map((i) => `- ${i.line}`), more ? `${plural(more, "more item")} after these.` : "That's everything.", EXPAND_HINT].join("\n");
-        return { text, structured: { window: { from: markView(tok.from), through: markView(tok.through) }, page_items: items.map((i) => ({ id: i.id, ...i.view })), more, ...(next ? { page: next } : {}), unavailable: g.unavailable, untrusted: true } };
+        return withSaid({ text, structured: { window: { from: markView(tok.from), through: markView(tok.through) }, page_items: items.map((i) => ({ id: i.id, ...i.view })), more, ...(next ? { page: next } : {}), unavailable: g.unavailable, untrusted: true } }, items.map((i) => i.id));
       }
 
       // ---- the window of a default answer, or of since
@@ -445,10 +447,11 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
   const moving = g.sections.find((s) => s.id === "moving")?.extra.unchecked ?? [];
   const cut = o.away ? (win.cappedAtWeek ? { at: iso(win.from.at), reason: "week_cap", unread_to: iso(win.from.at) } : g.closed.truncated && g.closed.unreadTo ? { at: iso(o.nowMs), reason: "read_budget", unread_to: iso(g.closed.unreadTo.at) } : undefined) : undefined;
   const windowLine = `Window: ${iso(win.from.at)} to ${iso(win.through.at)} (events after ${win.from.seq} up to ${win.through.seq}).`;
-  const text = voice
-    ? fitVoice({ prefix: o.prefix, headline, notes, items: list, rest }).text
+  const fit = voice ? fitVoice({ prefix: o.prefix, headline, notes, items: list, rest }) : undefined;
+  const said = fit ? fit.spoken.map((i) => i.id) : g.sections.flatMap((s) => s.items.slice(0, SECTION_LIST_MAX).map((i) => i.id));   // what was really spoken or listed, not the top five
+  const text = fit ? fit.text
     : textBody({ prefix: o.prefix, headline, window: windowLine, notes, sections: g.sections, expand: true, ...(g.missing.needs && g.missing.needsText ? { needsUnread: g.missing.needsText } : {}) });
-  return {
+  return withSaid({
     text: clip(text, 60_000),
     structured: {
       headline,
@@ -465,5 +468,5 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
       untrusted: true,
       derived: g.missing.needsText !== undefined ? { ...DERIVED, needs_you: DERIVED_NEEDS_YOU_L1 } : DERIVED,   // needsText is set at level 1 only
     },
-  };
+  }, said);
 }
