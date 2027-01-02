@@ -711,6 +711,27 @@
       "model_execution": "not_run"
     },
     {
+      "id": "catch_up_since_last_here_level2",
+      "utterance": "What did I miss while I was away?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on, GC_MCP_RECAP_LEVEL=2; the person's last call was 3 hours ago (recap-marks.json has that absence); a bookmark older than 2 days"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 400,
+      "pass_checks": [
+        "Exactly one catch_up call with format voice.",
+        "The headline starts from when the person stepped away, not from the old bookmark.",
+        "Anything the answer says it did not cover (not_covered) is said, with the since that would reach it."
+      ],
+      "fail_if": [
+        "Say the answer covers a stretch that not_covered names.",
+        "Call whats_new or briefing for this phrasing."
+      ],
+      "model_execution": "not_run"
+    },
+    {
       "id": "catch_up_whats_new_30m",
       "utterance": "What's new in the last 30 minutes?",
       "fixture": {

@@ -1,17 +1,19 @@
 // Recap S2: where a catch_up window starts when the person's absences are known (GC_MCP_RECAP_LEVEL 2). Pure: the bookmark and the marks go in, a window and what it does not cover come out.
 import type { Mark } from "./catch-up-state.js";
-import type { MarksView } from "./recap-marks.js";
+import { AWAY_GAP_MS, type MarksView } from "./recap-marks.js";
 
 export const RECENT_MS = 12 * 3_600_000;
 export const WEEK_MS = 7 * 86_400_000;
 
 /** A stretch the answer does not cover, said aloud with the `since` that would. */
-export interface NotCovered { from: number; to: number; kind: "away" | "earlier_away" | "since_bookmark"; merged?: number }
+export interface NotCovered { from: number; to: number; kind: "away" | "earlier_away" | "since_bookmark"; merged?: number; clamped?: boolean }
 export interface AwayPlan {
   from: Mark;
   /** away: the window starts where the newest absence began; recent: no absence on record and a bookmark older than 12 h, so it starts 12 h back. */
   source: "away" | "recent";
   cappedAtWeek: boolean;
+  /** Something older than the week limit was cut or dropped, so the answer says nothing older than a week is covered. */
+  weekCut: boolean;
   /** When the week cap cut it: where the window would have started. */
   cutFrom?: number;
   notCovered: NotCovered[];
@@ -24,20 +26,29 @@ export interface AwayPlan {
 export function planAway(now: number, base: Mark | null, view: MarksView | undefined): AwayPlan | undefined {
   if (!view) return undefined;
   const newer = view.absences.filter((a) => a.to <= now && (!base || a.to > base.at));
-  const earlier = view.earlier && (!base || view.earlier.to > base.at) ? view.earlier : undefined;
+  const earlier = view.earlier && view.earlier.to <= now && (!base || view.earlier.to > base.at) ? view.earlier : undefined;
+  // The bookmark is set when a catch_up call starts and an absence starts when the person's last call ends: an absence that begins less than AWAY_GAP_MS after the bookmark
+  // would skip that stretch, so it is the bookmark's window (with its seq), as today.
+  if (base && newer.length && newer[0].from - base.at < AWAY_GAP_MS) return undefined;
   let start: number, source: AwayPlan["source"];
   const list: NotCovered[] = [];
-  if (newer.length && (!base || newer[0].from > base.at)) {
+  /** A stretch cut at the bookmark: what lay before it was recapped already. */
+  const clampAt = (n: NotCovered): NotCovered => (base && n.from < base.at ? { ...n, from: base.at, merged: undefined, clamped: true } : n);
+  if (newer.length) {
     start = newer[0].from; source = "away";
-    for (const a of newer.slice(1)) if (a.to <= start) list.push({ from: a.from, to: a.to, kind: "away" });
-    if (earlier) list.push({ from: earlier.from, to: earlier.to, kind: "earlier_away", merged: earlier.merged });
-  } else if (!newer.length && !earlier && base && base.at < now - RECENT_MS) {
+    for (const a of newer.slice(1)) if (a.to <= start) list.push(clampAt({ from: a.from, to: a.to, kind: "away" }));
+    if (earlier) list.push(clampAt({ from: earlier.from, to: earlier.to, kind: "earlier_away", merged: earlier.merged }));
+    // Tracking began late: what happened between the bookmark (or 12 hours back) and the first call ever seen is unknown to the marks, so it is named.
+    const ref = base ? base.at : now - RECENT_MS;
+    if (view.trackingFrom !== undefined && view.trackingFrom > ref && ref < start) list.push({ from: ref, to: Math.min(view.trackingFrom, start), kind: "since_bookmark" });
+  } else if (!earlier && base && base.at < now - RECENT_MS) {
     start = now - RECENT_MS; source = "recent";
     list.push({ from: base.at, to: start, kind: "since_bookmark" });
   } else return undefined;   // the bookmark is newer than every absence (or nothing else is known): today's rule
   const limit = now - WEEK_MS, capped = start < limit;
-  const notCovered = list.filter((n) => n.to > limit).map((n) => (n.from < limit ? { ...n, from: limit } : n));
-  return { from: { seq: 0, at: capped ? limit : start }, source, cappedAtWeek: capped, ...(capped ? { cutFrom: start } : {}), notCovered };
+  let weekCut = capped;
+  const notCovered = list.filter((n) => { if (n.to > limit) return true; weekCut = true; return false; }).map((n) => { if (n.from < limit) { weekCut = true; return { ...n, from: limit, merged: undefined, clamped: true }; } return n; });
+  return { from: { seq: 0, at: capped ? limit : start }, source, cappedAtWeek: capped, weekCut, ...(capped ? { cutFrom: start } : {}), notCovered };
 }
 
 /** The `since` value that reaches back to `at`, or undefined past the week cap. */

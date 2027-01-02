@@ -35,10 +35,10 @@ export function heardFrom(tool: string, args: unknown, result: ToolResult, c: He
   const out: Heard[] = [];
   const one = (x: Record<string, unknown>, depth: number): void => {
     if (Array.isArray(x.agents)) {
-      // An anything-back entry is a preview of 160 characters: only one that is not clipped was shown in full.
+      // An anything-back entry is a preview of 160 characters, and the result's text is itself cut at 280: only an entry whose whole preview is in the text, unclipped, was shown in full.
       for (const e of x.agents) {
         const r = rec(e), at = ms(r?.at);
-        if (r && typeof r.session === "string" && typeof r.reply_id === "string" && typeof r.preview === "string" && r.preview.length <= PREVIEW_CHARS && !r.preview.endsWith("…") && at !== undefined) out.push({ session: r.session, at });
+        if (r && typeof r.session === "string" && typeof r.reply_id === "string" && typeof r.preview === "string" && r.preview.length <= PREVIEW_CHARS && !r.preview.endsWith("…") && result.text.includes(r.preview) && at !== undefined) out.push({ session: r.session, at });
       }
     } else if (x.found === true && x.changed !== true && typeof x.id === "string" && typeof x.reply_id === "string") {
       const at = ms(x.at);

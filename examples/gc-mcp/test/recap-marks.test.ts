@@ -56,6 +56,16 @@ describe("absences", () => {
     expect(marks.view("client:other")!.absences).toHaveLength(1);
     expect(marks.scopeOf("owner-client")).toBe("owner"); expect(marks.scopeOf("chatgpt-client")).toBe("owner"); expect(marks.scopeOf("x")).toBe("client:x"); expect(marks.scopeOf("?")).toBeUndefined();
   });
+  it("T14: a backward clock step drops what now ends in the future and the next save is not throttled", () => {
+    const { marks, file } = make();
+    marks.present("owner", T0); marks.present("owner", T0 + 2 * H); marks.present("owner", T0 + 4 * H);   // two absences, the newest ends at T0 + 4 h
+    expect(marks.view("owner")!.absences).toHaveLength(2);
+    marks.present("owner", T0 + H);                                                                     // the clock stepped back to T0 + 1 h
+    expect(marks.view("owner")!.absences).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).scopes[0]).toMatchObject({ last_call_at: T0 + H, absences: [] });
+    marks.present("owner", T0 + H + 45 * MIN);                                                           // an absence after the step is recorded and saved at once
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).scopes[0].absences).toEqual([{ from: T0 + H, to: T0 + H + 45 * MIN }]);
+  });
   it("prunes what is older than seven days", () => {
     const { marks, clock } = make();
     marks.present("owner", T0); marks.present("owner", T0 + H); marks.heard("owner", "s1", T0);
@@ -80,11 +90,17 @@ describe("heard", () => {
 describe("file", () => {
   it("is 0600, survives a restart, stays bounded (32 scopes x 100 marks under 300 KB)", () => {
     const m = make();
-    for (let s = 0; s < 40; s++) { m.marks.present(`client:c${s}`, T0 + s); for (let i = 0; i < MAX_HEARD; i++) m.marks.heard(`client:c${s}`, `session-${"x".repeat(30)}${i}`, T0 + i); }
-    m.marks.present("owner", T0); m.marks.present("owner", T0 + H);
+    // A prepared worst-case file, loaded, then one real save: 32 x 100 synced writes would time the test out.
+    const heard = (s: number) => Object.fromEntries(Array.from({ length: MAX_HEARD }, (_, i) => [`session-${"x".repeat(30)}${i}`, T0 + s + i]));
+    const scopes = Array.from({ length: 32 }, (_, s) => ({ key: `client:c${s}`, last_call_at: T0 + s, tracking_from: T0, absences: [], heard: heard(s), updated_at: T0 + s }));
+    fs.writeFileSync(m.file, JSON.stringify({ version: 1, scopes }), { mode: 0o600 });
+    const marks = m.open();
+    expect(marks.enabled).toBe(true);
+    marks.present("owner", T0); marks.present("owner", T0 + H);
     expect(fs.statSync(m.file).mode & 0o777).toBe(0o600);
     expect(fs.statSync(m.file).size).toBeLessThan(300_000);
-    expect(JSON.parse(fs.readFileSync(m.file, "utf8")).scopes.length).toBeLessThanOrEqual(32);
+    const saved = JSON.parse(fs.readFileSync(m.file, "utf8")).scopes;
+    expect(saved.length).toBe(32);
     expect(m.open().view("owner")!.absences).toHaveLength(1);
   });
   it("a corrupt file turns the marks off: untouched, one line, no writes", () => {

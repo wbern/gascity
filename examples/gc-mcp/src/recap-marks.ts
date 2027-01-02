@@ -31,6 +31,8 @@ export type Earlier = z.infer<typeof earlier>;
 const record = z.object({
   key: z.string().min(1).max(MAX_KEY_CHARS),
   last_call_at: time,
+  /** When this scope was first seen: what happened before it, the marks know nothing about. */
+  tracking_from: time.optional(),
   absences: z.array(absence).max(MAX_ABSENCES),
   earlier: earlier.optional(),
   heard: z.record(z.string().min(1).max(MAX_SESSION_CHARS), time).refine((h) => Object.keys(h).length <= MAX_HEARD),
@@ -40,7 +42,7 @@ type Record_ = z.infer<typeof record>;
 const snapshot = z.object({ version: z.literal(1), scopes: z.array(record).max(MAX_SCOPES) }).strict();
 
 /** What a catch_up window needs to know about one scope. */
-export interface MarksView { lastCallAt: number; absences: readonly Absence[]; earlier?: Earlier }
+export interface MarksView { lastCallAt: number; trackingFrom?: number; absences: readonly Absence[]; earlier?: Earlier }
 
 export interface RecapMarksOptions { file: string; ownerIds?: readonly (string | undefined)[]; now?: () => number; onError?: (message: string) => void }
 
@@ -72,7 +74,7 @@ export class RecapMarks {
   scopeOf(clientId: string | undefined): string | undefined { return scopeKey(this.o.ownerIds ?? [], clientId); }
 
   private fresh(scope: string, at: number): Record_ {
-    return this.scopes.get(scope) ?? { key: scope, last_call_at: at, absences: [], heard: {}, updated_at: at };
+    return this.scopes.get(scope) ?? { key: scope, last_call_at: at, tracking_from: at, absences: [], heard: {}, updated_at: at };
   }
 
   /** Cuts what is older than seven days; the window cannot reach it anyway. */
@@ -110,7 +112,12 @@ export class RecapMarks {
       let r: Record_ = this.prune(base, at);
       let pushed = false;
       if (end) r = { ...r, last_call_at: Math.max(r.last_call_at, at) };
-      else if (at < r.last_call_at) r = { ...r, last_call_at: at };      // the clock stepped back: resync, no absence
+      else if (at < r.last_call_at) {
+        // The clock stepped back: resync with no absence, drop what now ends in the future (it would sit there for days) and let the next save through at once.
+        const { earlier: e, ...rest } = r;
+        r = { ...rest, last_call_at: at, absences: r.absences.filter((a) => a.to <= at), ...(e && e.to <= at ? { earlier: e } : {}) };
+        this.savedAt.delete(scope); pushed = true;
+      }
       else {
         if (this.scopes.has(scope) && at - r.last_call_at >= AWAY_GAP_MS) {
           let absences = [{ from: r.last_call_at, to: at }, ...r.absences];
@@ -136,7 +143,7 @@ export class RecapMarks {
     const r = this.scopes.get(scope);
     if (!r) return undefined;
     const p = this.prune(r, this.now());
-    return { lastCallAt: p.last_call_at, absences: p.absences, ...(p.earlier ? { earlier: p.earlier } : {}) };
+    return { lastCallAt: p.last_call_at, ...(p.tracking_from !== undefined ? { trackingFrom: p.tracking_from } : {}), absences: p.absences, ...(p.earlier ? { earlier: p.earlier } : {}) };
   }
 
   /** When the person last heard this agent (the time of the newest words they were shown in full), or undefined. */

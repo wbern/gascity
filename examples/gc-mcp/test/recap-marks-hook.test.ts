@@ -20,7 +20,7 @@ function ctx(now = T0 + 5 * 60 * MIN) {
   const marks = new RecapMarks({ file: path.join(tmp(), "recap-marks.json"), ownerIds: ["owner-client"], now: () => now, onError: () => {} });
   return { marks, scope: "owner", now };
 }
-const res = (structured: Record<string, unknown>) => ({ text: "", structured });
+const res = (structured: Record<string, unknown>, text = "") => ({ text, structured });
 const reply = (o: Record<string, unknown> = {}) => ({ found: true, id: "s1", reply_id: "abc", at: iso(T0), page: "hi", offset: 0, next_offset: 2, done: true, ...o });
 
 describe("which results count as heard", () => {
@@ -41,7 +41,13 @@ describe("which results count as heard", () => {
   });
   it("an anything-back entry marks only when its preview was not clipped or held", () => {
     const e = (o: Record<string, unknown>) => ({ session: "s1", reply_id: "a", at: iso(T0), preview: "short", status: "answered", ...o });
-    expect(heardFrom("wait_for_reply", {}, res({ agents: [e({}), e({ session: "s2", preview: "x".repeat(159) + "…" }), e({ session: "s3", reply_id: undefined, status: "working" })] }), ctx())).toEqual([{ session: "s1", at: T0 }]);
+    const text = "s1 said: short. s2 said: " + "x".repeat(159) + "…";
+    expect(heardFrom("wait_for_reply", {}, res({ agents: [e({}), e({ session: "s2", preview: "x".repeat(159) + "…" }), e({ session: "s3", reply_id: undefined, status: "working" })] }, text), ctx())).toEqual([{ session: "s1", at: T0 }]);
+  });
+  it("an anything-back entry whose preview the result's own text cut off (the text is clipped at 280) does not mark (T6)", () => {
+    const e = (session: string, preview: string) => ({ session, reply_id: "a", at: iso(T0), preview, status: "answered" });
+    const text = "s1 said: first one. s2 said: sec";   // the second preview was cut mid-way
+    expect(heardFrom("wait_for_reply", {}, res({ agents: [e("s1", "first one."), e("s2", "second one is longer")] }, text), ctx())).toEqual([{ session: "s1", at: T0 }]);
   });
   it("nothing from sends, responses, stop, state, briefing, catch_up, failures or external tools", () => {
     for (const tool of ["send_to_session", "respond_to_session", "stop_turn", "session_state", "briefing", "catch_up", "whos_next", "what_is_working_on", "peek_external_session"]) {
