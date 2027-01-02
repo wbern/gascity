@@ -20,6 +20,8 @@ export const MAX_AGE_MS = 7 * 86_400_000;
 export const SAVE_EVERY_MS = 60_000;
 const MAX_KEY_CHARS = 100;
 const MAX_SESSION_CHARS = 128;
+/** The in-memory save clocks are bounded like the file is: at most one per kept scope and per kept mark, with room to spare (they only coalesce writes, and losing one costs one write). */
+const MAX_CLOCKS = MAX_SCOPES * MAX_HEARD;
 
 const time = z.number().int().nonnegative();
 const absence = z.object({ from: time, to: time }).strict();
@@ -95,8 +97,14 @@ export class RecapMarks {
     }
   }
 
+  /** Sets a clock and forgets the oldest ones past the bound: a client id or session id seen once must not stay in memory for the life of the process. */
+  private clock(m: Map<string, number>, key: string, at: number): void {
+    m.delete(key); m.set(key, at);
+    while (m.size > MAX_CLOCKS) m.delete(m.keys().next().value!);
+  }
+
   private save(at: number, scope: string): void {
-    this.savedAt.set(scope, at);
+    this.clock(this.savedAt, scope, at);
     try { ensurePrivateDir(path.dirname(this.o.file)); savePrivateJson(this.o.file, { version: 1, scopes: [...this.scopes.values()] }); this.health.ok(); }
     catch (e) { this.health.failed(e); }   // memory stays current; the next change writes again
   }
@@ -168,7 +176,7 @@ export class RecapMarks {
       if (names.length > MAX_HEARD) { const oldest = names.reduce((a, b) => (heard[b] < heard[a] ? b : a)); delete heard[oldest]; }
       this.store({ ...r, heard }, now);
       const key = `${scope}\u0000${session}`;
-      if (old === undefined || now - (this.heardSavedAt.get(key) ?? 0) >= SAVE_EVERY_MS) { this.heardSavedAt.set(key, now); this.save(now, scope); }
+      if (old === undefined || now - (this.heardSavedAt.get(key) ?? 0) >= SAVE_EVERY_MS) { this.clock(this.heardSavedAt, key, now); this.save(now, scope); }
     } catch (e) { this.health.failed(e); }
   }
 }

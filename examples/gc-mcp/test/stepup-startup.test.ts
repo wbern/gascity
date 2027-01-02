@@ -212,3 +212,27 @@ describe("totp-enroll", () => {
     expect(enroll(["--show", f, "--issuer", "<script>"]).stderr).toMatch(/--issuer and --account/);
   });
 });
+
+describe("gc-mcp startup with GC_MCP_NOTICE_PACING", () => {
+  it("with notices on, unset is one, inline is inline, and the startup line says which", () => {
+    expect(startMain({ GC_MCP_ATTENTION_NOTICES: "1" }).err).toContain("gc-mcp: notice pacing one");
+    expect(startMain({ GC_MCP_ATTENTION_NOTICES: "1", GC_MCP_NOTICE_PACING: "one" }).err).toContain("gc-mcp: notice pacing one");
+    expect(startMain({ GC_MCP_ATTENTION_NOTICES: "1", GC_MCP_NOTICE_PACING: "inline" }).err).toContain("gc-mcp: notice pacing inline");
+  });
+  it("without notices the flag has no effect and the line says off", () => {
+    const r = startMain({ GC_MCP_NOTICE_PACING: "inline" });
+    expect(r.err).toContain("GC_MCP_NOTICE_PACING has no effect while attention notices are off");
+    expect(r.err).toContain("gc-mcp: notice pacing off");
+    expect(startMain({}).err).not.toContain("GC_MCP_NOTICE_PACING has no effect");
+  });
+  it("all is not built yet and any other value refuses to start", () => {
+    const all = startMain({ GC_MCP_ATTENTION_NOTICES: "1", GC_MCP_NOTICE_PACING: "all" });
+    expect(all.code).toBe(2);
+    expect(all.err).toContain("GC_MCP_NOTICE_PACING=all is not built yet");
+    for (const bad of ["ONE", "two", "1"]) {
+      const r = startMain({ GC_MCP_ATTENTION_NOTICES: "1", GC_MCP_NOTICE_PACING: bad });
+      expect(r.code, bad).toBe(2);
+      expect(r.err, bad).toContain("GC_MCP_NOTICE_PACING must be one or inline");
+    }
+  });
+});

@@ -27,8 +27,10 @@ export const FOLLOW_BUDGET_S = 300;
 export const FOLLOW_INSTRUCTION = `Not final. Call continue_wait again at once and speak nothing meanwhile: no status line, never "timed out". Stop only at turn_complete, a blocker or an error, or after ${FOLLOW_BUDGET_S} seconds in all since the send; only then tell the person the agent has not finished.`;
 /** With the mid-wait sub-flag (GC_MCP_NOTICES_MID_WAIT) on, a notice on a keep_following result is spoken without ending the wait. */
 export const FOLLOW_EXCEPTION = "Exception: if a result carries an Attention notice, say it in one short sentence, then keep waiting without asking anything.";
+/** Pacing `one`: a wait that keeps following carries only a note naming an agent blocked on the person; plain answers wait for the final result. */
+export const FOLLOW_EXCEPTION_ONE = "Exception: if a result carries an updates note naming an agent blocked waiting on the user, mention that name in one short sentence, then keep waiting.";
 /** The instruction a keep_following result carries; with the mid-wait sub-flag off it is FOLLOW_INSTRUCTION itself. */
-export const followInstruction = (midWait: boolean): string => midWait ? FOLLOW_INSTRUCTION.replace(`never "timed out".`, `never "timed out". ${FOLLOW_EXCEPTION}`) : FOLLOW_INSTRUCTION;
+export const followInstruction = (midWait: boolean, paced = false): string => midWait ? FOLLOW_INSTRUCTION.replace(`never "timed out".`, `never "timed out". ${paced ? FOLLOW_EXCEPTION_ONE : FOLLOW_EXCEPTION}`) : FOLLOW_INSTRUCTION;
 // send_to_session's own wait is only a quick look: a send must confirm within seconds, and the chain carries on from its continue_wait.
 export const SEND_WAIT_MAX_S = 5;
 /** The bounds of GC_MCP_VOICE_HOLD_S: a legacy-era wait may be held this long in one call (above MAX_WAIT_S, below the edge's proxy timeout). */
@@ -322,7 +324,7 @@ export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitAr
   const withElapsed = elapsedS === undefined ? s : { ...s, elapsed_s: elapsedS };
   if (elapsedS !== undefined && elapsedS >= FOLLOW_BUDGET_S) return { ...r, structured: withElapsed };
   // Not final: say how to keep following, and that the person hears nothing until the answer, a blocker or the budget's end.
-  const following = { ...withElapsed, keep_following: { silent: true, until: "turn_complete", budget_s: FOLLOW_BUDGET_S, instruction: followInstruction(d.noticeStore?.enabled === true && d.noticesMidWait === true) } };
+  const following = { ...withElapsed, keep_following: { silent: true, until: "turn_complete", budget_s: FOLLOW_BUDGET_S, instruction: followInstruction(d.noticeStore?.enabled === true && d.noticesMidWait === true, d.noticePacing === "one") } };
   return { ...r, text: d.voiceQuietFollow === true ? QUIET_FOLLOW_TEXT : r.text, structured: holdContinuation(d, following) };
 }
 

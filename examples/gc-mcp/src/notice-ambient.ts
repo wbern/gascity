@@ -219,6 +219,20 @@ export class AmbientNotices {
     return { text: `${this.phrase(first, "read")}.`, view: this.view(first, false), more: rest.length };
   }
 
+  /** Pacing `one`: the fresh unseen news for the caller, never marked by being mentioned (an item is announced or seen only when it is delivered). Best first. */
+  waitingFor(d: Deps, scope: readonly string[], skipSession?: string): AmbientItem[] { return this.waiting(d, scope, { skipSession, announcedToo: true }); }
+  /** Pacing `one`: how the item stands now: unseen (still waiting), seen (delivered), or gone (the call ended or its question cleared). */
+  stateOf(id: string): "unseen" | "seen" | undefined { const i = this.items.get(id); return i ? (i.seen ? "seen" : "unseen") : undefined; }
+  /** Pacing `one`: deliver this item (whos_next chose it): marked seen. */
+  take(id: string): { text: string; view: AmbientView } | undefined {
+    const i = this.items.get(id);
+    if (!i || i.seen) return undefined;
+    i.announced = true; i.seen = true;
+    return { text: `${this.phrase(i, "read")}.`, view: this.view(i, false) };
+  }
+  /** The spoken name of the item's agent. */
+  label(i: AmbientItem): string { return this.name(i); }
+
   private name(i: AmbientItem): string { return this.labels.get(i.agent) ?? i.agent; }
 
   private phrase(i: AmbientItem, tool: "read" | "write"): string {

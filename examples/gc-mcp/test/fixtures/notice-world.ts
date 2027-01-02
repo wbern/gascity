@@ -9,7 +9,9 @@ import { buildTools, type ToolResult, type ToolDef } from "../../src/tools.js";
 import { ownerScope, SharedTurnCache } from "../../src/anything-back.js";
 import { NoticeStore } from "../../src/notice-state.js";
 import { attachNotice, NoticeRefresher } from "../../src/notices.js";
+import { attachPaced } from "../../src/notice-paced-hook.js";
 import { AmbientNotices } from "../../src/notice-ambient.js";
+import { MentionLedger } from "../../src/notice-pacing.js";
 
 export const T0 = 1_800_000_000_000;
 export const DAY = 86_400_000;
@@ -24,7 +26,7 @@ interface Ev { type: string; seq: number; ts: string; actor: string; payload: Re
 const dirs: string[] = [];
 export const cleanWorlds = () => dirs.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true }));
 
-export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unknown>; file?: string; start?: number } = {}) {
+export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unknown>; file?: string; start?: number; markers?: SendMarkers } = {}) {
   let t = o.start ?? T0;
   let seq = 100;
   const replies: Record<string, Reply[]> = {};
@@ -48,15 +50,17 @@ export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unkno
     return Response.json({ id, alias: NAMES[id] ?? id, state: "active", running: true, turn: { state: running.has(id) ? "running" : "ended" }, activity: running.has(id) ? "working" : "idle", last_active: iso(last ? last.at : T0) });
   }) as unknown as typeof fetch });
   const clock = { now: () => t, sleep: (_ms: number) => new Promise<void>(() => {}) };
-  const markers = new SendMarkers({ now: () => t });
+  const markers = o.markers ?? new SendMarkers({ now: () => t });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "notice-world-")); dirs.push(dir);
   const file = o.file ?? path.join(dir, "notice-state.json");
   const store = new NoticeStore({ file, now: () => t });
   const shared = new SharedTurnCache();
-  const refresher = new NoticeRefresher({ store, shared, now: () => t });
+  const paced = o.deps?.noticePacing === "one";
+  const ledger = paced ? new MentionLedger({ now: () => t }) : undefined;
+  const refresher = new NoticeRefresher({ store, shared, now: () => t, ...(ledger ? { mentioned: (scope: readonly string[]) => ledger.mentioned(scope) } : {}) });
   const ambient = o.ambient ? new AmbientNotices({ ownerIds: [CLAUDE, GPT], agents: o.ambient, now: () => t }) : undefined;
   const d: any = { gc, markers, mailAgent: "human", now: () => new Date(t), clock, defaultSession: "s1", scopeOf: ownerScope([CLAUDE, GPT]), attentionNotices: true, noticeStore: store, noticeRefresher: refresher, sharedTurns: shared,
-    ...(ambient ? { ambient } : {}), ...o.deps };
+    ...(ambient ? { ambient } : {}), ...(ledger ? { noticeLedger: ledger } : {}), ...o.deps };
   const send = (session: string, client = CLAUDE) => markers.create(client, session, t);
   const reply = (session: string, text: string, at = t + 1_000) => { (replies[session] ??= []).push({ text, at }); t = Math.max(t, at); };
   const add = (type: string, actor: string, payload: Record<string, unknown>, at = t): Ev => { const e = { type, seq: ++seq, ts: iso(at), actor, payload }; events.push(e); return e; };
@@ -69,10 +73,11 @@ export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unkno
     const r: ToolResult = { text: over.text ?? "ok", structured: over.structured ?? { ok: true } };
     const tool = { name: over.name ?? "list_sessions", isWrite: over.isWrite } as Pick<ToolDef, "name" | "isWrite">;
     const dd = { ...d, ...over.deps };
+    const hook = dd.noticePacing === "one" ? attachPaced : attachNotice;
     if (dd.ambient) { (dd.ambient as any).finishedAt = undefined; dd.ambient.touch(); await dd.ambient.refresh(dd); }
-    return { r, att: await attachNotice(dd, who(over.principal), tool, over.args ?? {}, r) };
+    return { r, att: await hook(dd, who(over.principal), tool, over.args ?? {}, r) as any };
   };
   const real = async (name: string, args: Record<string, unknown>, principal = CLAUDE, deps: Record<string, unknown> = {}) => buildTools({ ...d, ...deps }, who(principal)).find((x) => x.name === name)!.handler(args);
   const advance = (ms: number) => { t += ms; };
-  return { d, store, markers, reply, send, call, real, advance, running, events, add, closeBead, mail, pending, cleared, now: () => t, refresher, ambient, reads, dir, file };
+  return { d, ledger, store, markers, reply, send, call, real, advance, running, events, add, closeBead, mail, pending, cleared, now: () => t, refresher, ambient, reads, dir, file };
 }

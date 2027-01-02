@@ -31,6 +31,7 @@ import { CatchUpStore } from "./catch-up-state.js";
 import { RecapMarks } from "./recap-marks.js";
 import { NoticeRefresher } from "./notices.js";
 import { AmbientNotices, deniedAgents } from "./notice-ambient.js";
+import { MentionLedger } from "./notice-pacing.js";
 
 // requireBearerAuth sets req.auth; SDK v1 declared that on Express's Request, server-legacy does not.
 declare module "express-serve-static-core" {
@@ -90,7 +91,10 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
   const noticesOn = o.deps.attentionNotices === true && !!o.noticeStateFile;
   const notices = noticesOn ? (() => {
     const noticeStore = new NoticeStore({ file: o.noticeStateFile!, now }), sharedTurns = new SharedTurnCache();
-    return { noticeStore, sharedTurns, noticeRefresher: new NoticeRefresher({ store: noticeStore, shared: sharedTurns, now }), noticesMidWait: o.deps.noticesMidWait === true };
+    // Pacing `one` keeps what each client was told in memory; its items are never superseded while any client of the scope was told about them. Absent means `inline`: nothing is built.
+    const noticeLedger = o.deps.noticePacing === "one" ? new MentionLedger({ now }) : undefined;
+    return { noticeStore, sharedTurns, noticeRefresher: new NoticeRefresher({ store: noticeStore, shared: sharedTurns, now, ...(noticeLedger ? { mentioned: (scope: readonly string[]) => noticeLedger.mentioned(scope) } : {}) }), noticesMidWait: o.deps.noticesMidWait === true,
+      noticePacing: o.deps.noticePacing === "one" ? "one" as const : "inline" as const, ...(noticeLedger ? { noticeLedger } : {}) };
   })() : {};
   // Ambient notices ride the attention notices, only for the owner's static clients, and only for agents the read deny list allows; with no agent listed nothing is built.
   const ambientAgents = o.deps.ambientAgents ?? [];

@@ -8,6 +8,10 @@ import { redactText } from "./redact.js";
 import { clean, clip, guard, type ToolResult } from "./text.js";
 import { SPOKEN_MAX } from "./target.js";
 import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
+import { ambientWaiters, ledgerKeyOf, stateFn } from "./notice-paced-hook.js";
+import { asTail, entriesOf, compareWaiters, NO_LONGER_SENTENCE, noLongerWaiting, updatesWaiting, type Waiter } from "./notice-pacing.js";
+import { MAX_LISTED } from "./notice-waiting.js";
+import type { StoredNotice } from "./notice-state.js";
 import type { WriteCtx } from "./writes.js";
 
 /** A clipped answer's spoken preview is never shortened below this to make room for names. */
@@ -42,6 +46,7 @@ export function buildWhosNextTool(d: Deps, who?: WriteCtx): ToolDef[] {
       const earlier = (i: { session: string; handle: string }) => newest.has(i.session) && newest.get(i.session) !== i.handle;   // an answer to an older send, still unheard
       const waiting = store.enabled ? store.unseen().filter((i) => owns(i.handle) && visibleTo(d, who, i)) : [];
       if (unreadable) return { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
+      if (d.noticePacing === "one" && d.noticeLedger && store.enabled) return pacedNext(d, who, scope, waiting, earlier);
       const pick = waiting[0];
       if (!pick && store.enabled && d.ambient?.eligible(who?.principal ?? who?.client)) {
         d.ambient.touch();
@@ -83,4 +88,55 @@ export function whosNextFit(pick: Parameters<typeof body>[0], entries: Parameter
     if (out.text.length <= SPOKEN_MAX) return out;
   }
   return join(MIN_PREVIEW_CHARS, 1);
+}
+
+/**
+ * Pacing `one`: the ONE best item of everything waiting (the person's own blockers, including an ambient question, first; then answers oldest first; then mail and closed work), delivered and marked
+ * seen. The rest is `updates_waiting`: names, kinds and counts, no text. What the ledger was told is updated here too, so an ordinary result never repeats names the person just heard, and an
+ * agent that was mentioned and is gone is said to be no longer waiting.
+ */
+async function pacedNext(d: Deps, who: WriteCtx | undefined, scope: readonly string[], own: StoredNotice[], earlier: (i: { session: string; handle: string }) => boolean): Promise<ToolResult> {
+  const store = d.noticeStore!, ledger = d.noticeLedger!;
+  const key = ledgerKeyOf(d, who, [...scope]);
+  const ambient = d.ambient?.eligible(who?.principal ?? who?.client) ? d.ambient : undefined;
+  if (ambient) { ambient.touch(); await ambient.refresh(d); }   // the person asked for this answer: never raced against a budget
+  // A read-denied agent is neither delivered nor named nor counted here: the deny list can match a name, and a name is as much a leak as a line of text.
+  own = speakable(d, own);
+  const ownByHandle = new Map(own.map((i) => [i.id, i]));
+  const waiters: Waiter[] = [...own.map((i): Waiter => ({ id: i.id, kind: i.kind, agent: i.agent, session: i.session, since: i.since, ref: i.ref, ...(i.words !== undefined ? { words: i.words } : {}), ...(i.options?.length ? { options: i.options.length } : {}) })),
+    ...ambientWaiters(d, who, [...scope])].sort(compareWaiters);
+  const state = ledger.state(key);
+  const present = new Set(waiters.map((w) => w.id));
+  const pick = waiters[0];
+  const rest = waiters.slice(1);
+  const entries = entriesOf(rest, pick?.session);
+  const gone = noLongerWaiting(state, stateFn(d, present), new Set(entries.map((e) => e.key)));
+  const sayGone = gone.agents.length ? NO_LONGER_SENTENCE(gone.agents) : "";
+  const updates = (told: (e: { ids: string[] }) => boolean) => (entries.length || gone.agents.length
+    ? { updates_waiting: updatesWaiting(entries, { isNew: (e) => !told(e), noLonger: gone.agents }) } : {});
+  const bookkeeping = (delivered: string[]) => {
+    ledger.forget(key, [...delivered, ...gone.drop]);
+    ledger.record(key, entries.slice(0, MAX_LISTED));
+  };
+  const told = (e: { ids: string[] }) => e.ids.some((id) => state.items.has(id));
+  if (!pick) {
+    const out = { text: sayGone ? `${EMPTY_QUEUE_TEXT} ${sayGone}` : EMPTY_QUEUE_TEXT, structured: { notices: [], ...updates(told) } };
+    bookkeeping([]);
+    return out;
+  }
+  const item = ownByHandle.get(pick.id);
+  if (item) {
+    if (!store.markSeen(item.id)) return { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
+    const { text } = whosNextFit(item, asTail(entries), earlier(item));
+    const out = { text: redactText(sayGone && text.length + 1 + sayGone.length <= SPOKEN_MAX ? `${text} ${sayGone}` : text), structured: { notices: [view(item, false, earlier(item))], ...updates(told) } };
+    bookkeeping([item.id]);
+    return out;
+  }
+  const news = d.ambient?.take(pick.id);
+  if (!news) return { text: UNAVAILABLE_TEXT, structured: { notices: [], unavailable: true } };
+  const tail = waitingTail(asTail(entries));
+  const text = `${news.text}${tail.text ? ` ${tail.text}` : ""}`;
+  const out = { text: redactText(sayGone && text.length + 1 + sayGone.length <= SPOKEN_MAX ? `${text} ${sayGone}` : text), structured: { notices: [news.view], ...updates(told) } };
+  bookkeeping([pick.id]);
+  return out;
 }
