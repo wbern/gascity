@@ -86,15 +86,19 @@ export function world(o: WorldOpts = {}) {
   const setup = (): void => {
     if (marks) {
       // present before the absence, so a record of the scope exists
-      const start = o.absenceAgo ?? (o.markAgo ?? 4 * H);
-      marks.present(scope, T0 - start - 10 * MIN);
-      if (o.absenceAgo !== undefined || o.markAgo !== undefined) marks.present(scope, T0 - 5 * MIN);
+      if (o.absenceAgo !== undefined || o.markAgo !== undefined) {
+        marks.present(scope, T0 - (o.absenceAgo ?? o.markAgo!) - 10 * MIN);
+        marks.present(scope, T0 - 5 * MIN);
+      }
       if (o.markAgo !== undefined) marks.heard(scope, SESSION, T0 - o.markAgo);
     }
     if (store) {
       const at = T0 - (o.bookmarkAgo ?? 6 * H);
-      store.begin(scope, { from: { seq: 0, at: at - H }, through: { seq: 10, at }, answered_at: at });
+      clock.t = at + MIN;   // answered a minute ago, as the store sees it: the timer has not committed it yet
+      store.begin(scope, { from: { seq: 0, at: at - H }, through: { seq: 10, at }, answered_at: clock.t });
       if (!o.bookmarkUnconfirmed) store.touch(scope, { tool: "city_status", page: false });
+      else clock.t += 11 * MIN, store.get(scope);   // unconfirmed: the timer committed it alone
+      clock.t = T0;
     }
   };
   setup();

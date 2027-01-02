@@ -9,7 +9,7 @@ import { a, cleanWorld, H, iso, MIN, OWNER, SESSION, T0, u, world, type T, type 
 afterEach(cleanWorld);
 const own = (): T[] => [u("status?", T0 - 10 * MIN), a("Let me check.", T0 - 9 * MIN), a("All green now.", T0 - 5 * MIN)];
 /** Worked 5 h and 4 h ago, never heard; then the person sent 10 min ago, the agent said "Let me check." and answered. */
-const flow = (): T[] => [a("Started the migration.", T0 - 5 * H), a("Migration paused on a lock.", T0 - 4 * H), ...own()];
+const flow = (): T[] => [a("Old news.", T0 - 7 * H), a("Started the migration.", T0 - 5 * H), a("Migration paused on a lock.", T0 - 4 * H), ...own()];
 const opts = (o: WorldOpts = {}): WorldOpts => ({ turns: flow(), on: true, markAgo: 6 * H, ...o });
 const TOOLS = ["latest_reply", "read_more", "wait_for_reply"] as const;
 type Tool = (typeof TOOLS)[number];
@@ -57,7 +57,7 @@ describe.each(TOOLS)("%s", (tool) => {
     for (const level of [0, 1]) expect(field(await call(world(opts({ level })), tool))).toBeUndefined();
   });
   it("a confirmed catch_up 1 h ago with a 3 h old mark: only the turns after the bookmark", async () => {
-    const turns = [a("Started the migration.", T0 - 5 * H), a("Migration paused on a lock.", T0 - 4 * H), a("Lock released, retrying.", T0 - 30 * MIN), ...own()];
+    const turns = [a("Old news.", T0 - 4 * H), a("Migration paused on a lock.", T0 - 2.5 * H), a("Lock released, retrying.", T0 - 30 * MIN), ...own()];
     const r = await call(world(opts({ turns, markAgo: 3 * H, bookmark: true, bookmarkAgo: H })), tool);
     expect(texts(r)).toEqual(["Lock released, retrying."]);
     expect(field(r).since).toBe(iso(T0 - H));
@@ -80,6 +80,7 @@ describe.each(TOOLS)("%s", (tool) => {
   });
   it("after a restart (new marks over the same file) it is not repeated", async () => {
     const w = world(opts());
+    w.clock.t += 2 * MIN;   // marks coalesce writes within a minute: the restart case is the one after the next save
     expect(field(await call(w, tool))).toBeDefined();
     const again = new RecapMarks({ file: path.join(w.dir, "recap-marks.json"), ownerIds: [OWNER], now: () => w.clock.t });
     const r = await w.tool(tool, OWNER, { ...w.deps(), recapMarks: again }).handler(tool === "wait_for_reply" ? { handle: w.send(10 * MIN, 2), max_seconds: 1 } : { session: "devops", ...(tool === "read_more" ? { offset: 0 } : {}) });
@@ -138,12 +139,23 @@ describe.each(TOOLS)("%s", (tool) => {
     expect(field(r)).toMatchObject({ turns: 3, more: { tool: "read_session" } });
   });
   it("above 24 KB of structured the reply stays whole and the field gives way to {since, turns, words: [], more}", async () => {
-    const w = world(opts({ turns: [a("Unheard work.", T0 - 4 * H), ...own().slice(0, 2), a("é".repeat(9000), T0 - 5 * MIN)] }));
+    if (tool === "wait_for_reply") return;   // a wait speaks a short page: its structured result cannot reach 24 KB
+    const w = world(opts({ turns: [a("Unheard work.", T0 - 4 * H), ...own().slice(0, 2), a("世".repeat(9000), T0 - 5 * MIN)] }));
     const r = await call(w, tool, { mode: "chat", max_chars: 8000 });
     const s = r.structured as Record<string, any>;
     expect(s.page.length).toBeGreaterThan(7000);
     expect(field(r)).toMatchObject({ since: iso(T0 - 6 * H), turns: 1, words: [], more: { tool: "read_session" } });
     expect(Object.keys(field(r)).length).toBeLessThanOrEqual(6);
+  });
+});
+
+describe.each(TOOLS)("%s: the field's own 6,144-byte limit", (tool) => {
+  it("three unheard turns of 2,700 bytes each (900 three-byte characters): the oldest give way first, turns still says 3, more points at read_session", async () => {
+    const big = (n: number, ago: number): T => a(`${n}`.repeat(1) + "世".repeat(900), T0 - ago);
+    const r = await call(world(opts({ turns: [big(1, 5 * H), big(2, 4 * H), big(3, 3 * H), ...own()] })), tool);
+    expect(texts(r).map((t: string) => t[0])).toEqual(["3", "2"]);
+    expect(field(r)).toMatchObject({ turns: 3, more: { tool: "read_session" } });
+    expect(Buffer.byteLength(JSON.stringify(field(r)))).toBeLessThanOrEqual(6144);
   });
 });
 

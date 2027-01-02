@@ -25,7 +25,8 @@ const rec = (v: unknown): Record<string, unknown> | undefined => (v && typeof v 
 const pages = new WeakMap<RecapMarks, Map<string, number>>();
 const MAX_PAGES = 50;
 
-export interface HeardCtx { marks: RecapMarks; scope: string; now: number }
+/** `holdInterim`: progress text of a wait still running (recap before the reply is on) does not move the mark, or it would hide the unheard work before the send from the final answer. */
+export interface HeardCtx { marks: RecapMarks; scope: string; now: number; holdInterim?: boolean }
 
 /** What the person was shown in full by one result. `args` are the call's arguments. Pure apart from the page position memory. */
 export function heardFrom(tool: string, args: unknown, result: ToolResult, c: HeardCtx): Heard[] {
@@ -42,7 +43,7 @@ export function heardFrom(tool: string, args: unknown, result: ToolResult, c: He
         const r = rec(e), at = ms(r?.at);
         if (r && typeof r.session === "string" && typeof r.reply_id === "string" && typeof r.preview === "string" && r.preview.length <= PREVIEW_CHARS && !r.preview.endsWith("…") && typeof r.name === "string" && result.text.includes(` ${speakName(r.name)} said ${UNTRUSTED_MARK}: ${r.preview}`) && at !== undefined) out.push({ session: r.session, at });
       }
-    } else if (x.found === true && x.changed !== true && typeof x.id === "string" && typeof x.reply_id === "string") {
+    } else if (x.found === true && x.changed !== true && typeof x.id === "string" && typeof x.reply_id === "string" && !(c.holdInterim === true && (x.interim === true || x.reply_available === false))) {
       const at = ms(x.at);
       const offset = typeof x.offset === "number" ? x.offset : 0, next = typeof x.next_offset === "number" ? x.next_offset : undefined;
       if (at !== undefined && x.done === true && offset === 0) out.push({ session: x.id, at });
@@ -106,7 +107,7 @@ export function withRecapMarks(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolD
       try { r = await t.handler(args); }
       finally { try { marks.present(scope, d.now().getTime(), true); } catch { /* ignored */ } }
       if (HEARD_TOOLS.has(t.name)) {
-        try { for (const h of heardFrom(t.name, args, r, { marks, scope, now: d.now().getTime() })) marks.heard(scope, h.session, h.at); }
+        try { for (const h of heardFrom(t.name, args, r, { marks, scope, now: d.now().getTime(), ...(d.recapBeforeReply === true ? { holdInterim: true } : {}) })) marks.heard(scope, h.session, h.at); }
         catch (e) { console.error(`gc-mcp: recording what was heard failed: ${(e as Error).message}`); }
       }
       return r;
