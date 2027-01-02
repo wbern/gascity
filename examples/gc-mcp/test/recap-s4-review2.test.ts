@@ -121,8 +121,8 @@ describe("M6: guards", () => {
     const w = world(base({ sessions, turns: [a("Old.", T0 - 30 * H), a("Night work.", T0 - 5 * H), ...own()] }));
     for (let i = 0; i < 105; i++) await w.tool("latest_reply").handler({ session: `agent-${i}` });
     expect(toldSizes(w.marks!).sessions).toBeLessThanOrEqual(100);
-    for (let i = 0; i < 40; i++) await w.tool("latest_reply", `other-client-${i}`).handler({ session: "devops" });
-    expect(toldSizes(w.marks!).scopes).toBeLessThanOrEqual(32);
+    for (let i = 0; i < 40; i++) await w.tool("latest_reply", `other-client-${i}`).handler({ session: "agent-0" });
+    expect(toldSizes(w.marks!).scopes).toBe(32);   // 41 scopes were told; the oldest were forgotten
   });
   it("a reply's second page never carries the field", async () => {
     const long = a("word ".repeat(1500), T0 - 5 * MIN);
