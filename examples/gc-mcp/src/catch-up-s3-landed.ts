@@ -30,11 +30,19 @@ const value = (v: unknown, max = VALUE_MAX): string => clip(clean(str(v)), max);
 const asRef = (name: string): SessionRef => ({ id: name, alias: name, agent_name: name });
 const norm = (s: string): string => s.toLowerCase().trim();
 
-/** The session a close event's actor is, when it is one of the city's sessions: by alias, template, agent name or id. */
-export function resolveActor(actor: string, sessions: readonly SessionRef[]): SessionRef | undefined {
+/** Every session an actor name could be: by alias, template, agent name or id. */
+export function sessionsNamed(actor: string, sessions: readonly SessionRef[]): SessionRef[] {
   const a = norm(actor);
-  if (!a || a === "cache-reconcile") return undefined;
-  return sessions.find((s) => [s.alias, s.template, s.agent_name, s.id].some((x) => typeof x === "string" && norm(x) === a));
+  if (!a || a === "cache-reconcile") return [];
+  return sessions.filter((s) => [s.alias, s.template, s.agent_name, s.id].some((x) => typeof x === "string" && norm(x) === a));
+}
+
+/** The one session an actor is: an alias or id names one session; a template or agent name counts only when exactly one session has it. Otherwise undefined (see `known`). */
+export function resolveActor(actor: string, sessions: readonly SessionRef[]): SessionRef | undefined {
+  const all = sessionsNamed(actor, sessions);
+  if (all.length === 1) return all[0];
+  const a = norm(actor), exact = all.filter((s) => [s.alias, s.id].some((x) => typeof x === "string" && norm(x) === a));
+  return exact.length === 1 ? exact[0] : undefined;
 }
 
 /**
@@ -44,6 +52,13 @@ export function resolveActor(actor: string, sessions: readonly SessionRef[]): Se
 export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], events: readonly WindowEvent[], earlier: readonly WindowEvent[], sessions: readonly SessionRef[], o: { keys: readonly string[]; heardAt: (session: string) => number | undefined }): LandedRead {
   const seen = new Set<string>(), items: LandedItem[] = [];
   let dropped = 0;
+  // A bead is gone, with its words and every count, when ANY copy of it (either list) was closed by or assigned to an agent that may not be read: the name as written, or any session it could be.
+  const mayRead = (name: string): boolean => !name || (readVerdict(d, who, asRef(name)).ok && sessionsNamed(name, sessions).every((x) => readVerdict(d, who, x).ok));
+  const denied = new Set<string>();
+  for (const e of [...events, ...earlier]) {
+    const id = str(beadOf(e).id) || str(e.subject);
+    if (id && (!mayRead(str(e.actor)) || !mayRead(str(beadOf(e).assignee)))) denied.add(id);
+  }
   for (const [list, isEarlier] of [[events, false], [earlier, true]] as const) {
     const by = new Map<string, WindowEvent>();
     for (const e of list) {
@@ -53,13 +68,13 @@ export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], e
       if (!hit || (!resolveActor(str(hit.actor), sessions) && resolveActor(str(e.actor), sessions))) by.set(id, hit && resolveActor(str(hit.actor), sessions) ? hit : e);
     }
     for (const [id, e] of [...by].sort((a, b) => Date.parse(b[1].ts) - Date.parse(a[1].ts) || b[1].seq - a[1].seq)) {
-      if (seen.has(id)) continue;
+      if (seen.has(id) || denied.has(id)) continue;   // nothing of a denied agent, not even a count
       const b = beadOf(e), actor = str(e.actor), assignee = str(b.assignee);
-      if ([actor, assignee].filter(Boolean).some((p) => !readVerdict(d, who, asRef(p)).ok)) continue;   // nothing of a denied agent, not even a count
       const labels = Array.isArray(b.labels) ? b.labels.map(String) : [];
       if (b.no_history === true || b.ephemeral === true || labels.includes("order-tracking") || !LANDED_TYPES.has(str(b.issue_type))) { dropped++; continue; }
       seen.add(id);
       const worker = resolveActor(actor, sessions);
+      const shared = !worker && sessionsNamed(actor, sessions).length > 1;   // a template several sessions share: a known agent, but not one session
       const workerOk = worker && readVerdict(d, who, worker).ok ? worker : undefined;
       const filedBy = str(b.created_by);
       const filedOk = filedBy && readVerdict(d, who, asRef(filedBy)).ok ? filedBy : undefined;
@@ -79,11 +94,11 @@ export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], e
       const closedAt = Date.parse(e.ts), heard = workerOk ? o.heardAt(workerOk.id) : undefined;
       items.push({
         bead: id, title: value(b.title, TITLE_MAX), type: str(b.issue_type), closed_at: e.ts,
-        ...(workerOk ? { worker: clip(clean(workerOk.alias || workerOk.template || workerOk.agent_name || workerOk.id), 120) } : {}),
+        ...(workerOk ? { worker: clip(clean(workerOk.alias || workerOk.template || workerOk.agent_name || workerOk.id), 120) } : shared ? { worker: clip(clean(actor), 120) } : {}),
         ...(assignee ? { assignee: clip(clean(assignee), 120) } : {}), ...(filedOk ? { filed_by: clip(clean(filedOk), 120) } : {}),
         landed, close_reason: value(b.close_reason, CLOSE_REASON_MAX), heard_worker_since: heard !== undefined && heard > closedAt,
         ...(isEarlier ? { earlier: true } : {}), untrusted: true,
-        spoken: { ...(workerOk ? { worker: spokenName(workerOk) } : {}), ...(assignee ? { assignee: spokenName(asRef(assignee)) } : {}), ...(filedOk ? { filedBy: spokenName(asRef(filedOk)) } : {}) },
+        spoken: { ...(workerOk ? { worker: spokenName(workerOk) } : shared ? { worker: spokenName(asRef(actor)) } : {}), ...(assignee ? { assignee: spokenName(asRef(assignee)) } : {}), ...(filedOk ? { filedBy: spokenName(asRef(filedOk)) } : {}) },
         ...(workerOk ? { workerSession: workerOk.id } : {}),
       });
     }

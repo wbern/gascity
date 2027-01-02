@@ -93,3 +93,13 @@ describe("replied_to_you (P3)", () => {
   it("a reply outside the agent's window is not listed", () => expect(run([read(sess("a", 5), [reply])], { answered: [notice({ since: FROM - 1 })] }).agents[0].replied_to_you).toBeUndefined());
   it("another agent's reply never attaches", () => expect(run([read(sess("a", 5), [reply])], { answered: [notice({ session: "other" })] }).agents[0].replied_to_you).toBeUndefined());
 });
+
+describe("review H13: created_in_window", () => {
+  it("is true for a session created after the city window began, false for an older one, and absent when the created time is unknown", () => {
+    const H = 60 * MIN;
+    const createdAt = (s: { id: string }) => (s.id === "new" ? FROM + MIN : s.id === "old" ? FROM - H : undefined);
+    const r = buildAgentsS3(d(), undefined, ["new", "old", "unknown"].map((id) => read(sess(id, 5), [turn(5, "words here")])), [], { through: T, cityFrom: FROM, answered: [], heardAt: () => undefined, sessionsComplete: true, createdAt });
+    const by = Object.fromEntries(r.agents.map((a) => [a.session_id, a.created_in_window]));
+    expect(by).toEqual({ new: true, old: false, unknown: undefined }); expect("created_in_window" in r.agents[2]).toBe(false);
+  });
+});

@@ -37,7 +37,7 @@ export function agentCandidates(d: Deps, who: Parameters<typeof readVerdict>[1],
 
 export interface AgentWords { at: string; text: string; cut?: true }
 export interface AgentEntry {
-  agent: string; session_id: string; window_from: string; window_source: "heard" | "city"; created_in_window: boolean;
+  agent: string; session_id: string; window_from: string; window_source: "heard" | "city"; created_in_window?: boolean;
   words: AgentWords[]; turns: number; turns_at_least: boolean;
   more?: { tool: "read_session"; arguments: { session: string; last: number } };
   replied_to_you?: { at: string; summary: string }; holding?: { bead: string; title: string; updated_at: string }; untrusted: true;
@@ -92,7 +92,7 @@ export function buildAgentsS3(d: Deps, who: Parameters<typeof readVerdict>[1], r
     const more = omitted || atLeast || words.length < inside.length;
     out.agents.push({
       agent: clip(clean(s.alias || s.template || s.agent_name || s.id), 120), session_id: s.id, window_from: new Date(r.window.from).toISOString(), window_source: r.window.source,
-      created_in_window: (o.createdAt?.(s) ?? 0) > o.cityFrom, words, turns: inside.length, turns_at_least: atLeast,
+      ...(o.createdAt?.(s) !== undefined ? { created_in_window: o.createdAt(s)! > o.cityFrom } : {}), words, turns: inside.length, turns_at_least: atLeast,
       ...(more ? { more: { tool: "read_session" as const, arguments: { session: s.id, last: Math.min(50, Math.max(3, inside.length)) } } } : {}),
       ...(replied && shownReply ? { replied_to_you: { at: new Date(replied.turn!.at).toISOString(), summary: clip(clean(replied.n.summary), REPLIED_SUMMARY_MAX) }, repliedNotice: { id: replied.n.id, turnAt: shownReply.at, whole: !shownReply.cut } } : {}),
       ...(r.holding ? { holding: r.holding } : {}), untrusted: true, spoken: name,

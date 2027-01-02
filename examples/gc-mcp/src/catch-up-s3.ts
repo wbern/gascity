@@ -41,9 +41,9 @@ export interface S3Input {
   notCovered?: { from: string; to: string; kind: string; merged?: number; clamped?: boolean }[]; cut?: Record<string, unknown>; complete: boolean;
   expired?: number; derived: Record<string, string>;
   /** A page of older landed work: only the landed part is built. */
-  page?: { beforeAt: number };
-  /** Page tokens need the window. */
-  token: (beforeAt: number) => string;
+  page?: { beforeAt: number; skip: number };
+  /** Page tokens need the window. `skip` is how many of the items closed at exactly `beforeAt` were already listed. */
+  token: (beforeAt: number, skip: number) => string;
 }
 export interface S3Answer { text: string; structured: Record<string, unknown>; said: string[]; repliedNotices: string[] }
 
@@ -52,6 +52,13 @@ const shortReason = (s: string, max: number): string => { if (s.length <= max) r
 const iso = (ms: number): string => new Date(ms).toISOString();
 const last = (s: string): string => s.slice(s.lastIndexOf("/") + 1);
 const bytes = (v: unknown): number => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v), "utf8");
+/** Names as many as fit in `max` characters and counts the rest: "a, b and 12 more". */
+export function listNames(names: readonly string[], max: number): string {
+  let shown = names.length;
+  const text = (n: number): string => (n >= names.length ? andList(names) : `${names.slice(0, n).join(", ")}${n ? " " : ""}and ${names.length - n} more`);
+  while (shown > 1 && text(shown).length > max) shown--;
+  return text(shown);
+}
 const sentence = (s: string): string => (/[.!?]$/.test(s) ? s : `${s}.`);
 
 /** Cut at the end of a sentence at or before `max` characters; else at a word; else hard. */
@@ -116,26 +123,31 @@ function needSentence(n: Need, prompt: number): string {
   return sentence(`${who} ${lead}${opts}${text}`);
 }
 
-function needsLines(items: Need[], t: VoiceTier, older: number): string[] {
+function needsLines(items: Need[], t: VoiceTier, older: number, read: boolean): string[] {
+  const olderLine = older ? [`${plural(older, "older decision")} still open.`] : [];
+  // Nothing new needs the person (said only for a read that finished); something older may still be open.
+  if (!items.length) return [...(read ? [older ? "Nothing new needs you." : "Nothing needs you."] : []), ...olderLine];
   if (t.compactNeeds) {
     const by = (k: Need["kind"][]) => items.filter((n) => k.includes(n.kind)).map((n) => n.agent || "an agent");
     const out: string[] = [];
     const q = by(["question"]), p = by(["permission"]), w = by(["waiting_for_input"]), g = items.filter((n) => n.kind === "decision").length;
-    if (q.length) out.push(`Questions from ${andList(q)}.`);
-    if (p.length) out.push(`Permission wanted by ${andList(p)}.`);
-    if (w.length) out.push(`Waiting for you: ${andList(w)}.`);
+    if (q.length) out.push(`Questions from ${listNames(q, 260)}.`);
+    if (p.length) out.push(`Permission wanted by ${listNames(p, 200)}.`);
+    if (w.length) out.push(`Waiting for you: ${listNames(w, 200)}.`);
     if (g) out.push(`${plural(g, "decision")} waiting.`);
-    return [...out, ...(older ? [`${plural(older, "older decision")} still open.`] : [])];
+    return [...out, ...olderLine];
   }
-  return [...items.map((n) => needSentence(n, t.prompt)), ...(older ? [`${plural(older, "older decision")} still open.`] : [])];
+  return [...items.map((n) => needSentence(n, t.prompt)), ...olderLine];
 }
 
 function landedSpoken(i: LandedItem, reason: number): string {
-  const who = i.spoken.worker ?? i.spoken.assignee ?? (i.spoken.filedBy ? `filed by ${i.spoken.filedBy}` : "");
-  const pr = i.landed.pr ? `shipped as PR ${i.landed.pr.number}` : i.landed.commit && i.landed.branch ? `pushed to ${i.landed.branch}` : i.landed.outcome ?? "";
-  const by = i.spoken.worker ?? i.spoken.assignee;
-  const said = reason > 0 && i.close_reason ? ` — ${by ?? "they"} said: ${clip(i.close_reason, reason)}` : "";
-  return sentence(`"${clip(i.title || "(no title)", 70)}"${[who, pr].filter(Boolean).length ? ", " + [who, pr].filter(Boolean).join(", ") : ""}${said}`);
+  // Credit: the worker by name; an assignee or the filer only as such. "Shipped" only when the bead's own outcome says shipped; otherwise the recorded outcome and the fact.
+  const who = i.spoken.worker ?? (i.spoken.assignee ? `assigned to ${i.spoken.assignee}` : i.spoken.filedBy ? `filed by ${i.spoken.filedBy}` : "");
+  const outcome = i.landed.outcome ?? "", fact = i.landed.pr ? `PR ${i.landed.pr.number}` : i.landed.commit && i.landed.branch ? `commit on ${i.landed.branch}` : i.landed.commit ? "a commit" : "";
+  const record = /^shipped$/i.test(outcome) && i.landed.pr ? `shipped as ${fact}` : [outcome, fact].filter(Boolean).join(", ");
+  const said = reason > 0 && i.close_reason ? ` — ${i.spoken.worker ? `${i.spoken.worker} said` : "close reason"}: ${clip(i.close_reason, reason)}` : "";
+  const parts = [who, record].filter(Boolean);
+  return sentence(`"${clip(i.title || "(no title)", 70)}"${parts.length ? ", " + parts.join(", ") : ""}${said}`);
 }
 
 const dayName = (t: number): string => utcLabel(t).slice(0, 10);
@@ -166,8 +178,14 @@ function brokeLines(f: S3Facts, now: number, compact: boolean): string[] {
   const out: string[] = [];
   const newOnes = f.broke.new;
   if (compact) {
-    if (newOnes.length) out.push(`Broke, new: ${andList(newOnes.map((n) => last(n.order)))}.`);
-  } else for (const n of newOnes) out.push(sentence(`Broke, new: ${last(n.order)} failed ${plural(n.count, "time")}, ${relative(now - Date.parse(n.last))} ago${n.reason ? `: ${shortReason(n.reason, 90)}` : ""}`));
+    if (newOnes.length) out.push(`Broke, new: ${listNames(newOnes.map((n) => last(n.order)), 260)}.`);
+    if (f.broke.unknown.length) out.push(`${plural(f.broke.unknown.length, "order")} failed; I couldn't check whether that is new: ${listNames(f.broke.unknown.map((u) => last(u.order)), 260)}.`);
+    const stuck = f.stuck.filter((x) => x.state === "stuck"), erring = f.stuck.filter((x) => x.state !== "stuck");
+    if (stuck.length) out.push(`${plural(stuck.length, "agent")} look${stuck.length === 1 ? "s" : ""} stuck: ${listNames(stuck.map((x) => x.agent), 200)}.`);
+    if (erring.length) out.push(`${plural(erring.length, "agent")} reporting an error: ${listNames(erring.map((x) => x.agent), 200)}.`);
+    return out;
+  }
+  for (const n of newOnes) out.push(sentence(`Broke, new: ${last(n.order)} failed ${plural(n.count, "time")}, ${relative(now - Date.parse(n.last))} ago${n.reason ? `: ${shortReason(n.reason, 90)}` : ""}`));
   for (const u of f.broke.unknown) out.push(`${last(u.order)} failed ${plural(u.count, "time")}; I couldn't check whether that is new.`);
   for (const s of f.stuck) out.push(`${s.agent} ${s.state === "stuck" ? "looks stuck" : "is reporting an error"}.`);
   return out;
@@ -195,8 +213,8 @@ function agentLines(agents: readonly AgentEntry[], quiet: readonly { agent: stri
     }
   }
   const names = agents.slice(k > 0 ? k : 0).map(agentName);
-  if (names.length && k < use.length + (agents.length - use.length)) lines.push(`${k > 0 ? "Also" : "Agents who"} wrote: ${andList(names)}; say read and the name for their words.`);
-  if (withQuiet && quiet.length) lines.push(`Quiet since you heard them: ${andList(quiet.map((q) => q.agent))}.`);
+  if (names.length && k < use.length + (agents.length - use.length)) lines.push(`${k > 0 ? "Also" : "Agents who"} wrote: ${listNames(names, 200)}; say read and the name for their words.`);
+  if (withQuiet && quiet.length) lines.push(`Quiet since you heard them: ${listNames(quiet.map((q) => q.agent), 160)}.`);
   return { lines, said, whole };
 }
 
@@ -211,15 +229,15 @@ function voiceAnswer(i: S3Input, needs: ReturnType<typeof needsOf>): { text: str
   const mail = needs.unreadMail ? [`${needs.mailAtLeast ? "At least " : ""}${needs.unreadMail} unread mail.`] : [];
   let best: ReturnType<typeof voiceAnswer> | undefined;
   for (const t of TIERS) {
-    const nothingNeeds = i.read.needs && !needs.items.length ? ["Nothing needs you."] : [];
     const nothingBroke = [...(i.read.broke && !f.broke.new.length && !f.broke.unknown.length && !f.stuck.length ? ["Nothing new broke."] : []), ...(i.read.landed && !f.landed.items.length ? ["No work closed."] : [])];
-    const head = [...(i.prefix ? [i.prefix] : []), cover, ...needsLines(needs.items, t, needs.older), ...nothingNeeds, ...mail, ...brokeLines(f, i.now, t.compactBroke === true), ...nothingBroke];
+    const head = [...(i.prefix ? [i.prefix] : []), cover, ...needsLines(needs.items, t, needs.older, i.read.needs), ...mail, ...brokeLines(f, i.now, t.compactBroke === true), ...nothingBroke];
     const landed = landedLines(f.landed.items, i.now, t.landed);
     const tail = [...stillLine(f.broke.ongoing, t.still), ...i.notes];
     const markLen = head.concat(landed.lines, tail).some((l) => l.includes(SENT)) ? UNTRUSTED_MARK.length + 1 : 0;
     const fixed = [...head, ...landed.lines, ...tail].join(" ").replace(new RegExp(` ?${SENT}`, "g"), "").length + markLen;
     const avail = RECAP_VOICE_MAX - fixed - 1;
-    const ag = t.agents > 0 ? agentLines(f.agents.agents, f.agents.quiet, t.agents, avail + 0, i.now, t.quiet) : { lines: [] as string[], said: [] as AgentEntry[], whole: [] as AgentEntry[] };
+    const none = f.agents.agents.length ? [`${plural(f.agents.agents.length, "agent")} wrote; ask for them.`] : [];
+    const ag = t.agents > 0 ? agentLines(f.agents.agents, f.agents.quiet, t.agents, avail + 0, i.now, t.quiet) : { lines: none, said: [] as AgentEntry[], whole: [] as AgentEntry[] };
     const all = [...head, ...landed.lines, ...ag.lines, ...tail];
     const text = finishMark(all);
     const said = [...needs.items.filter((n) => n.session).map((n) => `pending:${n.session}`), ...ag.whole.map((a) => `notice:${a.repliedNotice!.id}`)];
@@ -229,12 +247,39 @@ function voiceAnswer(i: S3Input, needs: ReturnType<typeof needsOf>): { text: str
   return best!;
 }
 
+// ---------------------------------------------------------------- the give-way for text and structured
+
+/** What each step of the give-way shortens. Items stay; their long parts shrink first, and only past that a count says what was left out. */
+interface Shrink { landedCap: number; landedReason: number; promptMax: number; optMax: number; optCount: number; agentsTail1: boolean; agentsAll1: boolean; wordsClip?: number; reasonMax: number; orderCap: number }
+export const MAX_SHRINK_STEP = 13;
+export function shrinkFor(step: number): Shrink {
+  return {
+    landedCap: step >= 8 ? 0 : step >= 5 ? 10 : step >= 3 ? STRUCT_LANDED_CAP : Infinity,
+    landedReason: step >= 10 ? 0 : step >= 2 ? 200 : 400,
+    promptMax: step >= 12 ? 40 : step >= 10 ? 80 : step >= 6 ? 120 : 400,
+    optMax: step >= 10 ? 40 : step >= 6 ? 60 : 200,
+    optCount: step >= 13 ? 0 : step >= 10 ? 3 : Infinity,
+    agentsTail1: step >= 1, agentsAll1: step >= 4,
+    ...(step >= 13 ? { wordsClip: 0 } : step >= 11 ? { wordsClip: 100 } : step >= 9 ? { wordsClip: 300 } : step >= 7 ? { wordsClip: 800 } : {}),
+    reasonMax: step >= 12 ? 30 : step >= 10 ? 60 : step >= 9 ? 120 : 300,
+    orderCap: step >= 13 ? 3 : step >= 12 ? 10 : Infinity,
+  };
+}
+const capped = <T,>(xs: readonly T[], n: number): T[] => (n >= xs.length ? [...xs] : xs.slice(0, n));
+/** The options of a need as shown at this step, and how many were left out. */
+function optionsShown(n: Need, k: Shrink): { options: string[]; left: number } {
+  const all = n.options.map((o) => clip(o, k.optMax)), shown = capped(all, k.optCount);
+  return { options: shown, left: all.length - shown.length };
+}
+
 // ---------------------------------------------------------------- text
 
 function textAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number): { text: string; said: string[]; replied: string[]; listed: number } {
-  const f = i.facts, out: string[] = [];
-  const cap = step >= 7 ? 0 : step >= 3 ? 10 : step >= 2 ? STRUCT_LANDED_CAP : f.landed.items.length;
-  const promptMax = step >= 5 ? 160 : 400, wordsMax = step >= 6 ? 300 : AGENT_WORDS_CHARS;
+  const f = i.facts, out: string[] = [], k = shrinkFor(step);
+  const cap = Math.min(k.landedCap, f.landed.items.length);
+  let marked = false;
+  /** The untrusted mark stands once, before the first agent-written text. */
+  const mark = (): void => { if (!marked) { marked = true; out.push(UNTRUSTED_MARK); } };
   if (i.prefix) out.push(i.prefix);
   out.push(coverageLine(i.win.source, i.win.from, i.win.through, i.now), `Window: ${iso(i.win.from)} to ${iso(i.win.through)}.`);
   const atLeast = (ok: boolean): string => (ok ? "" : "at least ");
@@ -242,23 +287,29 @@ function textAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number)
   if (!needs.items.length) out.push(i.read.needs ? "- nothing new." : "- not read (see below).");
   for (const n of needs.items) {
     const id = n.session ? ` (session ${n.session}, request ${(n.view.request_id as string) ?? "?"})` : n.bead ? ` (${n.bead})` : "";
-    out.push(`- ${n.kind === "decision" ? "Decision" : n.kind === "question" ? "Question" : n.kind === "permission" ? "Permission" : "Waiting for input"}${n.agent ? ` from ${n.agent}` : ""}${id}${n.sure ? "" : " (not confirmed)"}${n.prompt ? `: ${clip(n.prompt, promptMax)}` : ""}${n.options.length ? ` Options: ${n.options.map((o) => clip(o, step >= 5 ? 40 : 200)).join(", ")}.` : ""}`);
+    const o = optionsShown(n, k);
+    if (n.prompt) mark();
+    out.push(`- ${n.kind === "decision" ? "Decision" : n.kind === "question" ? "Question" : n.kind === "permission" ? "Permission" : "Waiting for input"}${n.agent ? ` from ${n.agent}` : ""}${id}${n.sure ? "" : " (not confirmed)"}${n.prompt ? `: ${clip(n.prompt, k.promptMax)}` : ""}${o.options.length ? ` Options: ${o.options.join(", ")}${o.left ? ` and ${o.left} more` : ""}.` : o.left ? ` ${plural(o.left, "option")}.` : ""}`);
   }
   if (needs.older) out.push(`${plural(needs.older, "older decision")} still open.`);
   if (needs.unreadMail !== undefined) out.push(`${needs.mailAtLeast ? "At least " : ""}${needs.unreadMail} unread mail.`);
   out.push("Broke:");
-  const b = f.broke;
+  const b = f.broke, orders = <T,>(xs: readonly T[]): T[] => capped(xs, k.orderCap);
   if (!b.new.length && !b.unknown.length && !f.stuck.length) out.push(i.read.broke ? "- nothing new." : "- not read (see below).");
-  for (const n of b.new) out.push(`- New: ${n.order} failed ${plural(n.count, "time")}, ${n.first} to ${n.last}${n.reason ? `: ${n.reason}` : ""}${n.last_ok_before ? ` (last ok before ${n.last_ok_before})` : ""}${n.history_checked ? "" : " (history not checked)"}`);
-  for (const u of b.unknown) out.push(`- ${u.order} failed ${plural(u.count, "time")}; I couldn't check whether that is new.`);
-  for (const s of f.stuck) out.push(`- ${s.state === "stuck" ? "Stuck" : "Reporting an error"}: ${s.agent} (${s.session_id})`);
+  for (const n of orders(b.new)) out.push(`- New: ${n.order} failed ${plural(n.count, "time")}, ${n.first} to ${n.last}${n.reason ? `: ${clip(n.reason, k.reasonMax)}` : ""}${n.last_ok_before ? ` (last ok before ${n.last_ok_before})` : ""}${n.history_checked ? "" : " (whether a later success was recorded was not checked)"}`);
+  if (b.new.length > orders(b.new).length) out.push(`- ${b.new.length - orders(b.new).length} more new failures are not listed here; they are in structured.`);
+  for (const u of orders(b.unknown)) out.push(`- ${u.order} failed ${plural(u.count, "time")}; I couldn't check whether that is new.`);
+  if (b.unknown.length > orders(b.unknown).length) out.push(`- ${b.unknown.length - orders(b.unknown).length} more orders could not be checked; they are in structured.`);
+  for (const s of orders(f.stuck)) out.push(`- ${s.state === "stuck" ? "Stuck" : "Reporting an error"}: ${s.agent} (${s.session_id})`);
+  if (f.stuck.length > orders(f.stuck).length) out.push(`- ${f.stuck.length - orders(f.stuck).length} more agents are stuck or in error; they are in structured.`);
   out.push(`Landed (${atLeast(i.read.landed)}${f.landed.items.length}):`);
   if (!f.landed.items.length) out.push(i.read.landed ? "- no work closed." : "- not read (see below).");
   const listed = f.landed.items.slice(0, cap);
   for (const l of listed) {
-    const who = [l.worker ? `worker ${l.worker}` : "", l.assignee ? `assignee ${l.assignee}` : "", l.filed_by ? `filed by ${l.filed_by}` : ""].filter(Boolean).join(", ");
-    const rec = [l.landed.pr ? `PR ${l.landed.pr.number}${l.landed.pr.repo ? ` (${l.landed.pr.repo})` : ""}` : "", l.landed.commit ? `commit ${l.landed.commit}` : "", l.landed.branch ? `branch ${l.landed.branch}` : "", l.landed.outcome ? `outcome ${l.landed.outcome}` : "", l.landed.verification ? `verified: ${l.landed.verification}` : "", ...Object.entries(l.landed.extra).map(([k, v]) => `${k}: ${v}`)].filter(Boolean).join("; ");
-    out.push(`- ${l.bead} (${l.closed_at}) "${l.title}"${who ? `, ${who}` : ""}${rec ? `; ${rec}` : ""}${l.close_reason ? `; close reason: ${step >= 1 ? clip(l.close_reason, 200) : l.close_reason}` : ""}${l.earlier ? " [earlier closed work]" : ""}`);
+    const who = [l.worker ? `worker ${l.worker}` : "", l.assignee ? `assigned to ${l.assignee}` : "", l.filed_by ? `filed by ${l.filed_by}` : ""].filter(Boolean).join(", ");
+    const rec = [l.landed.pr ? `PR ${l.landed.pr.number}${l.landed.pr.repo ? ` (${l.landed.pr.repo})` : ""}` : "", l.landed.commit ? `commit ${l.landed.commit}` : "", l.landed.branch ? `branch ${l.landed.branch}` : "", l.landed.outcome ? `outcome ${l.landed.outcome}` : "", l.landed.verification ? `verified: ${l.landed.verification}` : "", ...Object.entries(l.landed.extra).map(([key, v]) => `${key}: ${v}`)].filter(Boolean).join("; ");
+    mark();
+    out.push(`- ${l.bead} (${l.closed_at}) "${l.title}"${who ? `, ${who}` : ""}${rec ? `; ${rec}` : ""}${l.close_reason && k.landedReason ? `; close reason: ${clip(l.close_reason, k.landedReason)}` : ""}${l.earlier ? " [earlier closed work]" : ""}`);
   }
   if (listed.length < f.landed.items.length) out.push(`- ${f.landed.items.length - listed.length} more landed items are not listed here; say older.`);
   if (f.landed.not_work) out.push(`${i.read.landed ? "" : "At least "}${f.landed.not_work} closed items were not work.`);
@@ -266,52 +317,65 @@ function textAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number)
   const said: string[] = needs.items.filter((n) => n.session).map((n) => `pending:${n.session}`), replied: string[] = [];
   if (!f.agents.agents.length) out.push(i.read.agents ? "- none." : "- not read (see below).");
   f.agents.agents.forEach((a, idx) => {
-    const turns = step >= 4 || (step >= 1 && idx >= 4) ? a.words.slice(0, 1) : a.words;
+    const turns = k.agentsAll1 || (k.agentsTail1 && idx >= 4) ? a.words.slice(0, 1) : a.words;
     out.push(`- ${a.agent} (session ${a.session_id}), ${a.turns_at_least ? "at least " : ""}${plural(a.turns, "turn")} since ${a.window_from}${a.created_in_window ? ", new in this window" : ""}:`);
-    for (const w of turns) out.push(`  ${w.at}: ${clip(w.text, wordsMax)}${w.cut || w.text.length > wordsMax ? " […cut]" : ""}`);
-    if (a.words.length > turns.length || a.more) out.push(`  more: read_session ${a.session_id}, last ${a.more?.arguments.last ?? a.turns}.`);
+    const shown: { at: string; whole: boolean }[] = [];
+    for (const w of turns) {
+      if (k.wordsClip === 0) break;
+      const max = k.wordsClip ?? AGENT_WORDS_CHARS, whole = !w.cut && w.text.length <= max;   // whole in THIS form: not cut by the agents budget and not cut here
+      mark();
+      out.push(`  ${w.at}: ${clip(w.text, max)}${whole ? "" : " […cut]"}`);
+      shown.push({ at: w.at, whole });
+    }
+    if (a.words.length > shown.length || a.more) out.push(`  more: read_session ${a.session_id}, last ${a.more?.arguments.last ?? a.turns}.`);
     if (a.holding) out.push(`  working on ${a.holding.bead}: ${a.holding.title}`);
-    const whole = a.repliedNotice && a.replied_to_you && a.repliedNotice.whole && turns.some((w) => w.at === a.repliedNotice!.turnAt && !w.cut);
-    if (whole) { out.push("  (this is the reply you were told about)"); replied.push(a.repliedNotice!.id); said.push(`notice:${a.repliedNotice!.id}`); }
+    const reply = a.repliedNotice && a.replied_to_you && shown.some((x) => x.at === a.repliedNotice!.turnAt && x.whole);
+    if (reply) { out.push("  (this is the reply you were told about)"); replied.push(a.repliedNotice!.id); said.push(`notice:${a.repliedNotice!.id}`); }
   });
   if (f.agents.quiet.length) out.push(`Quiet since you heard them: ${f.agents.quiet.map((q) => `${q.agent} (heard ${q.heard_at})`).join(", ")}.`);
   for (const u of f.agents.unchecked) out.push(`Not checked: ${u.agent}, ${u.reason}.`);
-  const ongoing = f.broke.ongoing;
-  if (ongoing.length) { out.push("Still failing from before:"); for (const o of ongoing) out.push(`- ${o.order}: since ${o.since_at_least ? "at least " : ""}${o.failing_since}, ${plural(o.count_in_window, "failure")} in this window${o.reason ? `: ${o.reason}` : ""}${o.reason_changed ? " (the reason changed)" : ""}${o.history_checked ? "" : " (history not checked)"}`); }
+  const ongoing = orders(f.broke.ongoing);
+  if (ongoing.length) { out.push("Still failing from before:"); for (const o of ongoing) out.push(`- ${o.order}: since ${o.since_at_least ? "at least " : ""}${o.failing_since}, ${plural(o.count_in_window, "failure")} in this window${o.reason ? `: ${clip(o.reason, k.reasonMax)}` : ""}${o.reason_changed ? " (the reason changed)" : ""}${o.history_checked ? "" : " (whether a later success was recorded was not checked)"}`); }
+  if (f.broke.ongoing.length > ongoing.length) out.push(`- ${f.broke.ongoing.length - ongoing.length} more orders are still failing; they are in structured.`);
   out.push(...i.notes);
   return { text: out.join("\n"), said, replied, listed: listed.length };
 }
 
 // ---------------------------------------------------------------- structured
 
-function structuredAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number, voiceSpoken: number): { s: Record<string, unknown>; listed: number } {
-  const f = i.facts;
-  const cap = step >= 8 ? 0 : step >= 5 ? 10 : step >= 3 ? STRUCT_LANDED_CAP : f.landed.items.length;
-  const wordsClip = step >= 9 ? 300 : step >= 7 ? 800 : undefined;
-  const landed = f.landed.items.slice(0, cap).map((l) => landedView(step >= 2 ? { ...l, close_reason: clip(l.close_reason, 200) } : l));
-  const shrink = (n: Need): Record<string, unknown> => (step >= 6 ? { ...n.view, ...(n.view.prompt ? { prompt: clip(String(n.view.prompt), 120) } : {}), ...(Array.isArray(n.view.options) ? { options: (n.view.options as string[]).map((o) => clip(o, 60)) } : {}) } : n.view);
+function structuredAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number): { s: Record<string, unknown>; listed: number } {
+  const f = i.facts, k = shrinkFor(step);
+  const landed = f.landed.items.slice(0, Math.min(k.landedCap, f.landed.items.length)).map((l) => landedView({ ...l, close_reason: k.landedReason ? clip(l.close_reason, k.landedReason) : "" }));
+  const shrink = (n: Need): Record<string, unknown> => {
+    const v = { ...n.view } as Record<string, unknown>;
+    if (typeof v.prompt === "string") v.prompt = clip(v.prompt, k.promptMax);
+    if (typeof v.question === "string") v.question = clip(v.question, k.promptMax);
+    if (Array.isArray(v.options)) { const o = optionsShown(n, k); v.options = o.options; if (o.left) v.options_not_listed = o.left; }
+    return v;
+  };
   const agents = f.agents.agents.map((a, idx) => {
-    const v = agentView(a) as Record<string, unknown>;
-    const one = step >= 4 || (step >= 1 && idx >= 4);
+    const v = agentView(a) as Record<string, unknown>, one = k.agentsAll1 || (k.agentsTail1 && idx >= 4);
     const more = a.more ?? { tool: "read_session", arguments: { session: a.session_id, last: Math.min(50, Math.max(3, a.turns)) } };
-    const clipped = (ws: AgentEntry["words"]) => (wordsClip ? ws.map((w) => (w.text.length > wordsClip ? { at: w.at, text: clip(w.text, wordsClip), cut: true } : w)) : ws);
-    return one && a.words.length > 1 ? { ...v, words: clipped(a.words.slice(0, 1)), more } : wordsClip ? { ...v, words: clipped(a.words), more } : v;
+    const clipped = (ws: AgentEntry["words"]) => (k.wordsClip === undefined ? ws : k.wordsClip === 0 ? [] : ws.map((w) => (w.text.length > k.wordsClip! ? { at: w.at, text: clip(w.text, k.wordsClip!), cut: true } : w)));
+    return one && a.words.length > 1 ? { ...v, words: clipped(a.words.slice(0, 1)), more } : k.wordsClip !== undefined ? { ...v, words: clipped(a.words), more } : v;
   });
-  const b = f.broke;
+  const b = f.broke, left: Record<string, number> = {};
+  const order = <T extends object>(name: string, xs: readonly T[]): T[] => { const shown = capped(xs, k.orderCap).map((x) => ("reason" in x && typeof x.reason === "string" ? { ...x, reason: clip(x.reason, k.reasonMax) } : x)); if (shown.length < xs.length) left[name] = xs.length - shown.length; return shown; };
+  const newOnes = order("new_not_listed", b.new), ongoing = order("ongoing_not_listed", b.ongoing), unknown = order("unknown_not_listed", b.unknown);
+  const stuck = capped(f.stuck, k.orderCap); if (stuck.length < f.stuck.length) left.sessions_not_listed = f.stuck.length - stuck.length;
   const s: Record<string, unknown> = {
     shape: 2, read: i.read,
     window: { covers: { from: iso(i.win.from), to: iso(i.win.through) }, source: i.win.source, ...(i.cut ? { cut: i.cut } : {}), not_covered: i.notCovered ?? [], complete: i.complete, ...(i.win.cappedAtWeek ? { capped_at_week: true } : {}) },
     needs_you: { items: needs.items.map(shrink), older_gates: needs.older },
-    broke: { new: b.new, ongoing: b.ongoing, recovered: b.recovered, unknown: b.unknown, sessions: f.stuck },
+    broke: { new: newOnes, ongoing, recovered: b.recovered, unknown, sessions: stuck, ...left },
     landed: { items: landed, not_work: f.landed.not_work, ...(landed.length < f.landed.items.length ? { not_listed: f.landed.items.length - landed.length } : {}) },
     agents,
     ...(f.agents.quiet.length ? { agents_quiet: f.agents.quiet } : {}), agents_unchecked: f.agents.unchecked,
     info: { ...(needs.unreadMail !== undefined ? { unread_mail: needs.unreadMail, ...(needs.mailAtLeast ? { unread_mail_at_least: true } : {}) } : {}), ...(i.expired ? { notices_expired: i.expired } : {}) },
     unavailable: i.unavailable, bookmark: i.bookmark,
-    ...(step > 0 ? { size_cut: { step, landed_not_listed: f.landed.items.length - landed.length, agents_shortened: agents.filter((a, k) => (a as { words: unknown[] }).words.length < f.agents.agents[k].words.length).length } } : {}),
+    ...(step > 0 ? { size_cut: { step, landed_not_listed: f.landed.items.length - landed.length, ...left, agents_shortened: agents.filter((a, idx) => (a as { words: unknown[] }).words.length < f.agents.agents[idx].words.length).length } } : {}),
     untrusted: true, derived: i.derived,
   };
-  void voiceSpoken;
   return { s, listed: landed.length };
 }
 
@@ -323,7 +387,7 @@ export function composeS3(i: S3Input): S3Answer {
   if (i.page) return pageAnswer(i);
   let voiceR: ReturnType<typeof voiceAnswer> | undefined;
   let step = 0, s: Record<string, unknown>, listed = 0;
-  for (; ; step++) { ({ s, listed } = structuredAnswer(i, needs, step, 0)); if (bytes(s) <= RECAP_BYTES_MAX || step >= 9) break; }
+  for (; ; step++) { ({ s, listed } = structuredAnswer(i, needs, step)); if (bytes(s) <= RECAP_BYTES_MAX || step >= MAX_SHRINK_STEP) break; }
   let said: string[], replied: string[], text: string, textListed = listed;
   if (i.voice) {
     voiceR = voiceAnswer(i, needs);
@@ -331,7 +395,7 @@ export function composeS3(i: S3Input): S3Answer {
     textListed = voiceR.landedSpoken.length;
   } else {
     let tstep = 0, t;
-    for (; ; tstep++) { t = textAnswer(i, needs, tstep); if (bytes(t.text) <= RECAP_BYTES_MAX || tstep >= 8) break; }
+    for (; ; tstep++) { t = textAnswer(i, needs, tstep); if (bytes(t.text) <= RECAP_BYTES_MAX || tstep >= MAX_SHRINK_STEP) break; }
     ({ text, said, replied } = t); textListed = t.listed;
   }
   // A later page reaches what this answer did not say: the landed work older than the last item it spoke or listed.
@@ -339,29 +403,38 @@ export function composeS3(i: S3Input): S3Answer {
   const reachedTo = i.voice ? voiceR!.landedSpoken.at(-1) : all[textListed - 1];
   const remaining = i.voice ? all.length - voiceR!.landedSpoken.length : all.length - textListed;
   const beforeAt = reachedTo ? Date.parse(reachedTo.closed_at) : i.now + 1;
-  if (remaining > 0) s = { ...s, page: i.token(beforeAt) };
+  const reached = i.voice ? voiceR!.landedSpoken : all.slice(0, textListed);
+  if (remaining > 0) s = { ...s, page: i.token(beforeAt, reached.filter((l) => Date.parse(l.closed_at) === beforeAt).length) };
   return { text, structured: s, said, repliedNotices: replied };
 }
 
-/** A page of older landed work (the `page` token of a level 3 answer): the items closed before the token's time, as voice lines or as text. */
-function pageAnswer(i: S3Input): S3Answer {
-  const before = i.page!.beforeAt, older = i.facts.landed.items.filter((l) => Date.parse(l.closed_at) < before);
-  const n = i.voice ? VOICE_LANDED : STRUCT_LANDED_CAP, shown = older.slice(0, n), rest = older.length - shown.length;
-  const text = i.voice
-    ? finishMark([shown.length ? `Landed:${SENT} ${shown.map((l) => landedSpoken(l, 90)).join(" ")}` : "That's everything.", ...(rest ? [`${plural(rest, "more item")}; say older.`] : [])])
-    : [...shown.map((l) => `- ${l.bead} (${l.closed_at}) "${l.title}"${l.worker ? `, worker ${l.worker}` : l.assignee ? `, assignee ${l.assignee}` : ""}${l.close_reason ? `; close reason: ${clip(l.close_reason, 200)}` : ""}`), rest ? `${plural(rest, "more item")} after these; say older.` : "That's everything."].join("\n");
-  const last = shown.at(-1);
-  return { text, said: [], repliedNotices: [], structured: { shape: 2, window: { covers: { from: iso(i.win.from), to: iso(i.win.through) } }, landed: { items: shown.map((l) => landedView(l)), ...(rest ? { not_listed: rest } : {}) }, ...(rest && last ? { page: i.token(Date.parse(last.closed_at)) } : {}), unavailable: i.unavailable, untrusted: true } };
+/** Items after the ones a token says were listed: closed earlier than `beforeAt`, or at exactly that time and not among the first `skip` of that tie. The list is in a fixed order, newest first. */
+export function itemsAfter(items: readonly LandedItem[], beforeAt: number, skip: number): LandedItem[] {
+  let ties = 0;
+  return items.filter((l) => { const t = Date.parse(l.closed_at); if (t < beforeAt) return true; return t === beforeAt && ties++ >= skip; });
 }
 
+/** A page of older landed work (the `page` token of a level 3 answer): the items after the token's position, as voice lines or as text. It carries what could not be read, and says "everything" only for a read that was complete. */
+function pageAnswer(i: S3Input): S3Answer {
+  const { beforeAt, skip } = i.page!, older = itemsAfter(i.facts.landed.items, beforeAt, skip);
+  const n = i.voice ? VOICE_LANDED : STRUCT_LANDED_CAP, shown = older.slice(0, n), rest = older.length - shown.length;
+  const end = i.complete ? "That's everything." : "That's all I could read.";
+  const text = i.voice
+    ? finishMark([shown.length ? `Landed:${SENT} ${shown.map((l) => landedSpoken(l, 90)).join(" ")}` : end, ...(rest ? [`${plural(rest, "more item")}; say older.`] : shown.length ? [end] : []), ...i.notes])
+    : [...(shown.length ? [UNTRUSTED_MARK] : []), ...shown.map((l) => `- ${l.bead} (${l.closed_at}) "${l.title}"${l.worker ? `, worker ${l.worker}` : l.assignee ? `, assigned to ${l.assignee}` : ""}${l.close_reason ? `; close reason: ${clip(l.close_reason, 200)}` : ""}`), rest ? `${plural(rest, "more item")} after these; say older.` : end, ...i.notes].join("\n");
+  const lastShown = shown.at(-1);
+  const lastAt = lastShown ? Date.parse(lastShown.closed_at) : 0;
+  const next = rest && lastShown ? i.token(lastAt, shown.filter((l) => Date.parse(l.closed_at) === lastAt).length + (lastAt === beforeAt ? skip : 0)) : undefined;
+  return { text, said: [], repliedNotices: [], structured: { shape: 2, window: { covers: { from: iso(i.win.from), to: iso(i.win.through) }, complete: i.complete }, landed: { items: shown.map((l) => landedView(l)), ...(rest ? { not_listed: rest } : {}) }, ...(next ? { page: next } : {}), unavailable: i.unavailable, untrusted: true } };
+}
 
 // ---------------------------------------------------------------- page tokens
 
 /** "c2.<from seq>.<from at>.<through seq>.<through at>.<before at>": digits and dots only (anything longer and mixed would be redacted on its way out). Level 3 only; a c1 token is refused there. */
-export const encodePageS3 = (w: { from: { seq: number; at: number }; through: { seq: number; at: number } }, beforeAt: number): string => ["c2", w.from.seq, w.from.at, w.through.seq, w.through.at, beforeAt].join(".");
-export function decodePageS3(raw: string): { from: { seq: number; at: number }; through: { seq: number; at: number }; beforeAt: number } | undefined {
+export const encodePageS3 = (w: { from: { seq: number; at: number }; through: { seq: number; at: number } }, beforeAt: number, skip: number): string => ["c2", w.from.seq, w.from.at, w.through.seq, w.through.at, beforeAt, skip].join(".");
+export function decodePageS3(raw: string): { from: { seq: number; at: number }; through: { seq: number; at: number }; beforeAt: number; skip: number } | undefined {
   const parts = raw.split(".");
-  if (parts.length !== 6 || parts[0] !== "c2" || !parts.slice(1).every((p) => /^\d{1,16}$/.test(p))) return undefined;
-  const [fs, fa, ts, ta, beforeAt] = parts.slice(1).map(Number);
-  return fs <= ts && fa <= ta ? { from: { seq: fs, at: fa }, through: { seq: ts, at: ta }, beforeAt } : undefined;
+  if (parts.length !== 7 || parts[0] !== "c2" || !parts.slice(1).every((p) => /^\d{1,16}$/.test(p))) return undefined;
+  const [fs, fa, ts, ta, beforeAt, skip] = parts.slice(1).map(Number);
+  return fs <= ts && fa <= ta && skip <= 100_000 ? { from: { seq: fs, at: fa }, through: { seq: ts, at: ta }, beforeAt, skip } : undefined;
 }

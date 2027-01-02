@@ -238,7 +238,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (l3) {
       const sessionsComplete = sess.ok && !(sess.value as { partial?: unknown; truncated?: unknown }).partial && !(sess.value as { truncated?: unknown }).truncated;
       const answered = notices.filter((n) => n.kind === "answered");
-      const agents = agentsRead ? buildAgentsS3(d, who, agentsRead.reads, agentsRead.c.overLimit, { through: through.at, cityFrom: from.at, answered, heardAt, sessionsComplete }) : { agents: [], quiet: [], unchecked: [] };
+      const agents = agentsRead ? buildAgentsS3(d, who, agentsRead.reads, agentsRead.c.overLimit, { through: through.at, cityFrom: from.at, answered, heardAt, sessionsComplete, createdAt: (x) => { const t = Date.parse(String(x.created_at ?? "")); return Number.isFinite(t) ? t : undefined; } }) : { agents: [], quiet: [], unchecked: [] };
       const stuck = broken.items.filter((i) => i.id.startsWith("stuck:")).map((i) => ({ agent: String(i.view.name), session_id: String(i.view.session_id), state: (i.view.kind === "session_stuck" ? "stuck" : "reporting_error") as "stuck" | "reporting_error" }));
       s3 = {
         broke: classifyBroke({ failing: history?.failing ?? [], recovered: history?.recovered ?? [], lookback: lookback?.ok ? { events: lookback.value.events, complete: lookback.value.reachedFrom } : undefined, history: facts?.ok ? facts.value : new Map(), fromAt: from.at }),
@@ -412,7 +412,7 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
         if (!tok || tok.through.seq > head || tok.from.seq > tok.through.seq || tok.through.at - tok.from.at > MAX_WINDOW_MS) return error("That page is no longer valid. Ask for the recap again.", "invalid_page");
         const win: Window = { from: tok.from, through: tok.through, source: "repeat", cappedAtWeek: false, logReset: false };
         const g = await gatherCached(win, undefined);
-        return answerS3(voice, win, g, { nowMs, bookmark: { state: "repeat" }, pendingSet: false, page: { beforeAt: tok.beforeAt } });
+        return answerS3(voice, win, g, { nowMs, bookmark: { state: "repeat" }, pendingSet: false, page: { beforeAt: tok.beforeAt, skip: tok.skip } });
       }
       if (a?.page) {
         const tok = decodePage(a.page);
@@ -542,7 +542,7 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
 }
 
 /** The level 3 answer for a window that has been read: facts by category (shape: 2). Its notes are the lines that are never cut: what could not be read, what is not covered. */
-function answerS3(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; expired?: number; nowMs: number; ms?: number; bookmark: { state: string; reason?: string }; away?: AwayInfo; page?: { beforeAt: number } }): ToolResult {
+function answerS3(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; expired?: number; nowMs: number; ms?: number; bookmark: { state: string; reason?: string }; away?: AwayInfo; page?: { beforeAt: number; skip: number } }): ToolResult {
   const notes = notesOf(g, { now: o.nowMs, cappedAtWeek: win.cappedAtWeek, expired: o.expired });
   if (o.away) {
     if (o.away.gapBeforeAt !== undefined) notes.push(`Earlier closed work before ${relative(o.nowMs - o.away.gapBeforeAt)} ago isn't covered.`);
@@ -562,7 +562,7 @@ function answerS3(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boo
     bookmark: { ...o.bookmark, pending_set: o.pendingSet, unconfirmed_recap: o.prefix !== undefined },
     ...(o.away ? { notCovered: o.away.notCovered.map((n) => ({ from: iso(n.from), to: iso(n.to), kind: n.kind, ...(n.merged ? { merged: n.merged } : {}), ...(n.clamped ? { clamped: true } : {}) })) } : {}),
     ...(cut ? { cut } : {}), complete, ...(o.expired ? { expired: o.expired } : {}), derived: DERIVED_S3, ...(o.page ? { page: o.page } : {}),
-    token: (beforeAt) => encodePageS3(win, beforeAt),
+    token: (beforeAt, skip) => encodePageS3(win, beforeAt, skip),
   });
   return withSaid({ text: clip(a.text, 60_000), structured: a.structured }, a.said);
 }

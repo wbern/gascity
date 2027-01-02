@@ -64,3 +64,25 @@ describe("landed per bead", () => {
   });
   it("resolveActor matches alias, template, agent name and id", () => expect(resolveActor("S-1", sessions)?.id).toBe("s-1"));
 });
+
+describe("review H1 and H3", () => {
+  it("H1: a denied agent's close is gone whatever copy is newer, spy not in the session list, with its words and counts", () => {
+    const d = deps({ readDeny: ["secret/spy"] });
+    const spyClose = ev("t1", "secret/spy", { assignee: "rig-a/worker-2", close_reason: "SPY WORDS", title: "SPY TITLE" }, 10, 1);
+    const echo = ev("t1", "cache-reconcile", { assignee: "rig-a/worker-2", close_reason: "SPY WORDS", title: "SPY TITLE" }, 0, 2);   // the newer copy
+    const r = read([echo, spyClose, ev("w1", "secret/spy", { no_history: true }), ev("ok", "rig-a/worker-1")], { d });
+    expect(r.items.map((i) => i.bead)).toEqual(["ok"]); expect(r.not_work).toBe(0); expect(JSON.stringify(r)).not.toMatch(/SPY/);
+  });
+  it("H1: the same when the denied name is a template or alias of a listed session, in either list", () => {
+    const list = [{ id: "s-9", alias: "sec/agent-9", template: "secret/spy" }];
+    const d = deps({ readDeny: ["secret/spy"] });
+    const r = buildLandedS3(d, undefined, [ev("t1", "cache-reconcile", { close_reason: "SPY WORDS" })], [ev("t1", "s-9", { close_reason: "SPY WORDS" }, 300)], list, { keys: [], heardAt: () => undefined });
+    expect(r.items).toEqual([]); expect(JSON.stringify(r)).not.toMatch(/SPY/);
+  });
+  it("H3c: a template that several sessions share resolves to none; the actor's own name is used, with no session", () => {
+    const shared = [{ id: "s-1", alias: "a/one", template: "crew/worker" }, { id: "s-2", alias: "a/two", template: "crew/worker" }];
+    const r = buildLandedS3(deps(), undefined, [ev("t1", "crew/worker")], [], shared, { keys: [], heardAt: () => T + 1e9 });
+    expect(r.items[0].worker).toBe("crew/worker"); expect(r.items[0].workerSession).toBeUndefined(); expect(r.items[0].heard_worker_since).toBe(false);
+    expect(resolveActor("crew/worker", shared)).toBeUndefined(); expect(resolveActor("a/one", shared)?.id).toBe("s-1");
+  });
+});
