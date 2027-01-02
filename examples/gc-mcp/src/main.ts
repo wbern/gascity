@@ -234,7 +234,11 @@ let recapLandedKeys: string[] = [];
   if ("error" in parsed) { console.error(`gc-mcp: ${parsed.error}`); process.exit(2); }
   recapLandedKeys = parsed.keys;
 }
-for (const line of recapLevelNotes(recapLevel, { catchUp: catchUpOn, notices: attentionNotices, landedKeys: recapLandedKeys.length })) console.error(`gc-mcp: ${line}`);
+// GC_MCP_RECAP_BEFORE_REPLY (recap S4), OFF unless set to 1: a reply after 2 hours or more carries `earlier_unheard`, the agent's own words the person never heard. Needs recap level 2 or more.
+let recapBeforeReply: boolean;
+try { recapBeforeReply = flag("GC_MCP_RECAP_BEFORE_REPLY", false); } catch (e) { console.error(`gc-mcp: ${(e as Error).message}`); process.exit(2); }
+console.error(`gc-mcp: recap before the reply ${recapBeforeReply ? "ON" : "off"}`);
+for (const line of recapLevelNotes(recapLevel, { catchUp: catchUpOn, notices: attentionNotices, landedKeys: recapLandedKeys.length, beforeReply: recapBeforeReply })) console.error(`gc-mcp: ${line}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -265,6 +269,7 @@ const { app } = createApp({
     whatsNewFull: whatsNewFullOn,
     catchUpOn,
     recapLevel,
+    recapBeforeReply,
     recapLandedKeys,
   },
   publicUrl: new URL(publicUrlRaw),
