@@ -42,6 +42,8 @@ export interface AmbientItem {
   title?: string;
   announced: boolean;
   seen: boolean;
+  /** A question kept across a call gap: neither mentioned nor delivered until a read of pending events since it was asked has shown it still open. */
+  unconfirmed?: boolean;
 }
 
 /** An ambient item as the client sees it in structuredContent.notices. */
@@ -70,7 +72,12 @@ export interface AmbientOptions {
   /** Exact qualified agent names; already checked, at most MAX_AMBIENT_AGENTS. */
   agents: readonly string[];
   now: () => number;
+  /** Pacing `one`: an unseen item survives a call gap (at most KEEP_MS), so an update that was mentioned and not asked for is still there. `inline` clears them as it always did. */
+  keepAcrossGaps?: boolean;
 }
+
+/** How long an unseen ambient item survives a call gap in pacing `one`. */
+export const KEEP_MS = 86_400_000;
 
 export class AmbientNotices {
   private items = new Map<string, AmbientItem>();
@@ -99,7 +106,9 @@ export class AmbientNotices {
     const now = this.o.now();
     if (this.lastCallAt === undefined || now < this.lastCallAt || now - this.lastCallAt >= CALL_GAP_MS) {   // a clock that stepped back starts a new call
       this.callStart = now;
+      const kept = this.o.keepAcrossGaps ? [...this.items.values()].filter((i) => !i.seen && now >= i.at && now - i.at < KEEP_MS).map((i) => (i.kind === "question" ? { ...i, unconfirmed: true } : i)) : [];
       this.items.clear();
+      for (const i of kept) this.items.set(i.id, i);
       this.known.clear();
       this.lastAmbientAt = undefined;
       this.finishedAt = undefined;
@@ -148,10 +157,16 @@ export class AmbientNotices {
         }
       })(),
       (async () => {
-        const [pending, cleared] = await Promise.all([readEvents(d.gc, PENDING_EVENT, since), readEvents(d.gc, PENDING_CLEARED_EVENT, since)]);
+        // A kept question is judged by what happened to it since it was asked, so the read goes back to the oldest one (never more than a day): a question answered during the gap is not still blocked.
+        const oldestKept = Math.min(Infinity, ...[...this.items.values()].filter((i) => i.unconfirmed).map((i) => i.at));
+        const back = Number.isFinite(oldestKept) ? sinceFor(this.o.now(), Math.min(callStart, oldestKept)) : since;
+        const [pending, cleared] = await Promise.all([readEvents(d.gc, PENDING_EVENT, back), readEvents(d.gc, PENDING_CLEARED_EVENT, back)]);
         const listed = new Set<string>(this.o.agents);
         const sessions = new Set(pending.map((e) => ({ s: str(e.payload?.session_id), n: str(e.payload?.alias) || str(e.payload?.template) })).filter((x) => x.s && listed.has(x.n)).map((x) => x.s));
-        for (const [session, dec] of decide(pending, cleared, sessions)) {
+        const decisions = decide(pending, cleared, sessions);
+        // Evidence that a kept question is still open: its session's newest event is a pending at or after the question.
+        for (const i of this.items.values()) if (i.unconfirmed && i.session && (() => { const dec = decisions.get(i.session!); return dec?.pending === true && dec.seq >= i.seq; })()) i.unconfirmed = false;
+        for (const [session, dec] of decisions) {
           seqs.push(dec.seq);
           // A later event over an older pending ends it: dropped while unannounced, otherwise seen.
           for (const i of [...this.items.values()]) if (i.kind === "question" && i.session === session && i.seq < dec.seq) { if (i.announced) i.seen = true; else this.items.delete(i.id); }
@@ -195,7 +210,7 @@ export class AmbientNotices {
   private waiting(d: Deps, scope: readonly string[], o: { skipSession?: string; announcedToo?: boolean } = {}): AmbientItem[] {
     const open = new Set((d.markers?.openFor(scope, MAX_OPEN_SENDS) ?? []).map((h) => h.session));
     return [...this.items.values()]
-      .filter((i) => !i.seen && (o.announcedToo || !i.announced) && (i.kind !== "question" || (i.session !== o.skipSession && !open.has(i.session!) && d.noticeStore?.get(needsYouId(i.seq)) === undefined)))
+      .filter((i) => !i.seen && !i.unconfirmed && (o.announcedToo || !i.announced) && (i.kind !== "question" || (i.session !== o.skipSession && !open.has(i.session!) && d.noticeStore?.get(needsYouId(i.seq)) === undefined)))
       .sort((a, b) => AMBIENT_RANK[a.kind] - AMBIENT_RANK[b.kind] || a.at - b.at || a.seq - b.seq);
   }
 
@@ -229,6 +244,11 @@ export class AmbientNotices {
     if (!i || i.seen) return undefined;
     i.announced = true; i.seen = true;
     return { text: `${this.phrase(i, "read")}.`, view: this.view(i, false) };
+  }
+  /** Pacing `one`: the questions kept across a call gap that no read has confirmed yet, by spoken name. whos_next says it cannot confirm them; nothing else mentions them. */
+  unconfirmed(d: Deps, scope: readonly string[]): string[] {
+    const open = new Set((d.markers?.openFor(scope, MAX_OPEN_SENDS) ?? []).map((h) => h.session));
+    return [...this.items.values()].filter((i) => !i.seen && i.unconfirmed && !open.has(i.session ?? "") && readVerdict(d, undefined, asRef(i.agent, i.session)).ok).map((i) => this.name(i));
   }
   /** The spoken name of the item's agent. */
   label(i: AmbientItem): string { return this.name(i); }

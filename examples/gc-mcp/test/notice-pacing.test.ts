@@ -7,6 +7,7 @@ import { contentBlocks } from "../src/tasks.js";
 import { pacedBlocks } from "../src/notice-paced-hook.js";
 import { NOTE_GAP_MS, NOTE_MAX, parseNoticePacing, REMINDER_MS } from "../src/notice-pacing.js";
 import { SPOKEN_MAX } from "../src/target.js";
+import { withSaid } from "../src/catch-up-said.js";
 
 afterEach(cleanWorlds);
 const one = { noticePacing: "one" };
@@ -269,20 +270,20 @@ describe("delivery: whos_next gives one, in the order the note named", () => {
     expect(att!.note).not.toContain("steve");
   });
 
-  it("catch_up feeds the ledger from the notices it actually said (its structured top_items), never from a match on its text", async () => {
+  it("catch_up feeds the ledger from the notices it actually said (what it said), never from a match on its text", async () => {
     const { withLedgerFeed } = await import("../src/notice-paced-hook.js");
     const w = mk();
     const h1 = w.send("s1"); w.send("s2"); w.reply("s1", "A."); w.reply("s2", "B.");
     await w.refresher.refresh(w.d, { client: "app", principal: CLAUDE, scopes: [] }, [CLAUDE, GPT]);
     const text = "Lunar build is done; Luna is working; steve is mentioned in passing.";
-    const feed = (structured: Record<string, unknown>) => withLedgerFeed([{ name: "catch_up", handler: async () => ({ text, structured }) } as any], w.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] })[0];
-    expect((await feed({ top_items: [] }).handler({})).text).toBe(text);   // the result is untouched
+    const feed = (said: string[]) => withLedgerFeed([{ name: "catch_up", handler: async () => withSaid({ text, structured: {} }, said) } as any], w.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] })[0];
+    expect((await feed([]).handler({})).text).toBe(text);   // the result is untouched
     w.advance(TTL);
     expect(agentsOf((await w.call()).att)).toEqual(["luna", "steve"]);   // nothing was said: both are news (and the substrings "Lunar", "Luna", "steve" matched nothing)
     const w2 = mk();
     const g1 = w2.send("s1"); w2.send("s2"); w2.reply("s1", "A."); w2.reply("s2", "B.");
     await w2.refresher.refresh(w2.d, { client: "app", principal: CLAUDE, scopes: [] }, [CLAUDE, GPT]);
-    await withLedgerFeed([{ name: "catch_up", handler: async () => ({ text, structured: { top_items: [`notice:${answeredId(g1)}`] } }) } as any], w2.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] })[0].handler({});
+    await withLedgerFeed([{ name: "catch_up", handler: async () => withSaid({ text, structured: {} }, [`notice:${answeredId(g1)}`]) } as any], w2.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] })[0].handler({});
     w2.advance(TTL);
     const { att } = await w2.call();
     expect(att!.note).toContain(": steve.");   // luna was said by catch_up: only steve is new
@@ -540,7 +541,7 @@ describe("the ledger is bounded", () => {
     for (let i = 0; i < 200; i++) l.touch(MentionLedger.key(["a"], `client-${i}`));
     expect((l as any).keys.size).toBeLessThanOrEqual(MAX_LEDGER_KEYS);
     const k = MentionLedger.key(["a"], "one");
-    const entries = Array.from({ length: 300 }, (_, i) => ({ key: `k${i}`, agent: `a${i}`, short: `a${i}`, kinds: ["answered"], ids: [`id${i}`], updates: 1, blocked: false, earlier: false, again: false, first: { id: `id${i}`, kind: "answered", agent: `a${i}`, since: i } })) as any;
+    const entries = Array.from({ length: 300 }, (_, i) => ({ key: `k${i}`, agent: `a${i}`, short: `a${i}`, kinds: ["answered"], ids: [`id${i}`], kindOf: {}, blockingIds: [], updates: 1, blocked: false, earlier: false, again: false, first: { id: `id${i}`, kind: "answered", agent: `a${i}`, since: i } })) as any;
     l.record(k, entries);
     expect(l.state(k).items.size).toBeLessThanOrEqual(MAX_LEDGER_ITEMS);
     t += LEDGER_GAP_MS;

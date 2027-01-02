@@ -102,7 +102,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     const denied = deniedAgents({ ...o.deps, readDeny } as Deps, ambientAgents);
     for (const n of denied) console.error(`gc-mcp: ambient agent ${n} is on the read deny list: dropped`);
     const agents = ambientAgents.filter((n) => !denied.includes(n));
-    return agents.length ? { ambient: new AmbientNotices({ ownerIds: [o.staticClientId, o.chatgpt?.clientId].filter((x): x is string => !!x), agents, now }) } : {};
+    return agents.length ? { ambient: new AmbientNotices({ ownerIds: [o.staticClientId, o.chatgpt?.clientId].filter((x): x is string => !!x), agents, now, keepAcrossGaps: o.deps.noticePacing === "one" }) } : {};
   })() : {};
   // The catch-up bookmark: with the flag off, nothing is constructed and the state file is never touched.
   const catchUp = o.deps.catchUpOn === true && o.catchUpStateFile ? { catchUp: new CatchUpStore({ file: o.catchUpStateFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now }) } : {};

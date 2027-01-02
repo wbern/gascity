@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanWorlds, noticeWorld, CLAUDE, GPT, DEVOPS } from "./fixtures/notice-world.js";
 import { answeredId, needsYouId, NOTICE_RANK } from "../src/notice-state.js";
+import { withSaid } from "../src/catch-up-said.js";
 import { entriesOf, MentionLedger, NOTE_GAP_MS, NOTE_MAX, updatesWaiting } from "../src/notice-pacing.js";
 
 afterEach(cleanWorlds);
@@ -65,7 +66,7 @@ describe("A4 whos_next's tail names are told, blocked ones as blocked", () => {
     const w = mk();
     asking(w, "s4", "iris", 1);
     const top = [`notice:${needsYouId(1)}`];
-    await withLedgerFeed([{ name: "catch_up", handler: async () => ({ text: "Iris has a question.", structured: { top_items: top } }) } as any], w.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] })[0].handler({});
+    await withLedgerFeed([{ name: "catch_up", handler: async () => withSaid({ text: "Iris has a question.", structured: {} }, top) } as any], w.d, { client: "app", principal: CLAUDE, scopes: ["gc:read"] })[0].handler({});
     expect((await w.call()).att).toBeUndefined();
   });
 });

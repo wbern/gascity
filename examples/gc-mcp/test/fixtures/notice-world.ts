@@ -33,10 +33,12 @@ export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unkno
   const replies: Record<string, Reply[]> = {};
   const running = new Set<string>();
   const events: Ev[] = [];
+  const flags = { failEvents: false };
   const reads = { details: 0 };
   const gc = new GcClient({ baseUrl: "http://127.0.0.1:1", city: "gc2", fetchImpl: (async (url: string) => {
     const u = new URL(url);
     if (u.pathname.endsWith("/events")) {
+      if (flags.failEvents) return new Response("boom", { status: 500 });
       const type = u.searchParams.get("type"), actor = u.searchParams.get("actor");
       const items = events.filter((e) => e.type === type && (!actor || e.actor === actor)).sort((a, b) => b.seq - a.seq);
       return Response.json({ items, total: items.length });
@@ -59,7 +61,7 @@ export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unkno
   const paced = o.deps?.noticePacing === "one";
   const ledger = paced ? new pacing!.MentionLedger({ now: () => t }) : undefined;
   const refresher = new NoticeRefresher({ store, shared, now: () => t, ...(ledger ? { mentioned: (scope: readonly string[]) => ledger.mentioned(scope) } : {}) });
-  const ambient = o.ambient ? new AmbientNotices({ ownerIds: [CLAUDE, GPT], agents: o.ambient, now: () => t }) : undefined;
+  const ambient = o.ambient ? new AmbientNotices({ ownerIds: [CLAUDE, GPT], agents: o.ambient, now: () => t, keepAcrossGaps: paced }) : undefined;
   const d: any = { gc, markers, mailAgent: "human", now: () => new Date(t), clock, defaultSession: "s1", scopeOf: ownerScope([CLAUDE, GPT]), attentionNotices: true, noticeStore: store, noticeRefresher: refresher, sharedTurns: shared,
     ...(ambient ? { ambient } : {}), ...(ledger ? { noticeLedger: ledger } : {}), ...o.deps };
   const send = (session: string, client = CLAUDE) => markers.create(client, session, t);
@@ -80,5 +82,5 @@ export function noticeWorld(o: { ambient?: string[]; deps?: Record<string, unkno
   };
   const real = async (name: string, args: Record<string, unknown>, principal = CLAUDE, deps: Record<string, unknown> = {}) => buildTools({ ...d, ...deps }, who(principal)).find((x) => x.name === name)!.handler(args);
   const advance = (ms: number) => { t += ms; };
-  return { d, ledger, store, markers, reply, send, call, real, advance, running, events, add, closeBead, mail, pending, cleared, now: () => t, refresher, ambient, reads, dir, file };
+  return { d, flags, ledger, store, markers, reply, send, call, real, advance, running, events, add, closeBead, mail, pending, cleared, now: () => t, refresher, ambient, reads, dir, file };
 }

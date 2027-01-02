@@ -2,6 +2,7 @@
 import { ReplyStateError } from "./reply-state.js";
 import { GcError } from "./gc-client.js";
 import { redactDeep, redactText } from "./redact.js";
+import { carrySaid } from "./catch-up-said.js";
 
 export interface ToolResult { text: string; structured: Record<string, unknown> }
 export const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
@@ -30,7 +31,7 @@ export function guard(fn: (a: any) => Promise<ToolResult>): (a: any) => Promise<
   return async (args) => {
     try {
       const r = await fn(args);
-      return { text: redactText(r.text), structured: redactDeep(r.structured) };
+      return carrySaid(r, { text: redactText(r.text), structured: redactDeep(r.structured) });
     } catch (e) {
       if (e instanceof GcError) return gcErrorResult(e);
       if (e instanceof ReplyStateError) return { text: "Reply tracking is unavailable, so automatic continuation stopped. Do not resend automatically.", structured: { error: true, kind: "reply_state_unavailable", automatic_retry: false, completion: "not_proven" } };

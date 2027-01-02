@@ -3,9 +3,10 @@
 import { keptEarlier, sendWindows } from "./notice-seen.js";
 import { excluded, callerScope, targetOf, visibleTo, NOTICE_BUDGET_MS } from "./notices.js";
 import { speakable } from "./notice-waiting.js";
-import { entriesOf, MentionLedger, noLongerWaiting, noteText, planNote, updatesWaiting, type ItemState, type Waiter } from "./notice-pacing.js";
+import { canon, entriesOf, MentionLedger, noLongerWaiting, noteText, planNote, updatesWaiting, type ItemState, type Waiter } from "./notice-pacing.js";
 import type { StoredNotice } from "./notice-state.js";
 import { speakName } from "./text.js";
+import { saidIds } from "./catch-up-said.js";
 import type { Deps, ToolDef, ToolResult } from "./tools.js";
 import { realClock } from "./voice.js";
 import type { WriteCtx } from "./writes.js";
@@ -68,16 +69,19 @@ export async function attachPaced(d: Deps, who: WriteCtx | undefined, tool: Pick
     const target = targetOf(d, scope, args, r);
     const own = speakable(d, unseen.filter((i) => (newest.get(i.session) === i.handle || kept.has(i.id) || toldAnywhere.has(i.id)) && visibleTo(d, who, i)
       && (i.session !== target || (kept.has(i.id) && !following))));
-    const how = (i: StoredNotice) => (i.source === "external" && who && d.unified ? d.unified.howToRead(who, i.handle) : undefined);
+    // An external agent is read through peek_external_session, never read_more; when the route cannot say how (no held snapshot), the plain instruction is used.
+    const how = (i: StoredNotice) => (i.source !== "external" ? undefined : (who && d.unified ? d.unified.howToRead(who, i.handle) : "") || `Look at it with peek_external_session, name ${i.agent}.`);
     const waiters = [...own.map((i) => ownWaiter(i, { earlier: kept.has(i.id) && i.session === target, how: how(i) })), ...ambientWaiters(d, who, scope, target)];
     const all = entriesOf(waiters);
     const entries = midWait ? all.filter((e) => e.blocked) : all;
     const now = ledger.nowMs();
     const plan = planNote({ entries, state, now, midWait });
     if (!plan.rides) return undefined;
-    const gone = midWait ? { agents: [] as string[], closed: [] as string[], drop: [] as string[] } : noLongerWaiting(state, stateFn(d, new Set(waiters.map((w) => w.id))), new Set(all.map((e) => e.key)));
+    // The agent this result is about is waiting too, even though its own items are left out of the list: a replaced question is not a vanished one.
+    const aboutThis = new Set(unseen.filter((i) => i.session === target).map((i) => i.session));
+    const gone = midWait ? { agents: [] as string[], closed: [] as string[], drop: [] as string[] } : noLongerWaiting(state, stateFn(d, new Set(waiters.flatMap((w) => [w.id, canon(w.id)]))), all, aboutThis);
     const { text, named } = noteText(plan, { midWait });
-    const updates = updatesWaiting(entries, { isNew: (e) => plan.newKeys.has(e.key), reminders: plan.reminders, noLonger: gone.agents, closed: gone.closed });
+    const updates = updatesWaiting(entries, { isNew: (e) => plan.newKeys.has(e.key), reminders: plan.reminders, noLonger: gone.agents, closed: gone.closed, named });
     ledger.forget(key, gone.drop);
     // Only who the note really named is told: an agent past its name limit stays new and is named by a later note.
     ledger.record(key, named, { reminded: plan.reminders.filter((e) => named.includes(e)), blockedTold: plan.blockedNew.filter((e) => named.includes(e)), note: true });
@@ -96,8 +100,9 @@ export function pacedBlocks(r: { text: string; structured: Record<string, unknow
 }
 
 /**
- * Pacing `one`: catch_up names the agents that are waiting (it is excluded from the hook, so it never carries a note). The notices it actually SAID (its structured `top_items`, the ids of the
- * items in its answer, not a match on its text) are recorded for this client, so the next ordinary result does not repeat what the person just heard. Never throws, never changes the result.
+ * Pacing `one`: catch_up names the agents that are waiting (it is excluded from the hook, so it never carries a note). What it actually SAID (the ids of the items it spoke or listed, carried
+ * internally on the result, see catch-up-said.ts; voice drops what does not fit) is recorded for this client, so the next ordinary result does not repeat it. `notice:<id>` is that notice;
+ * `pending:<session>` is a session's open question, which is that session's needs_you items and an ambient question of it. Never throws, never changes the result.
  */
 export function withLedgerFeed(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolDef[] {
   const store = d.noticeStore, ledger = d.noticeLedger;
@@ -106,13 +111,15 @@ export function withLedgerFeed(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolD
     const r = await t.handler(args);
     try {
       const scope = callerScope(d, who);
-      const top = (r.structured as { top_items?: unknown }).top_items;
-      if (scope.length && store.enabled && Array.isArray(top)) {
+      const said = saidIds(r);
+      if (scope.length && store.enabled && said?.length) {
         const key = ledgerKeyOf(d, who, scope);
         ledger.touch(key);
-        const said = new Set(top.filter((x): x is string => typeof x === "string" && x.startsWith("notice:")).map((x) => x.slice("notice:".length)));
-        const own = speakable(d, store.unseen().filter((i) => said.has(i.id) && scope.some((c) => d.markers!.resolve(c, i.handle) !== undefined) && visibleTo(d, who, i)));
-        const entries = entriesOf(own.map((i) => ownWaiter(i)));
+        const notices = new Set(said.filter((x) => x.startsWith("notice:")).map((x) => x.slice("notice:".length)));
+        const sessions = new Set(said.filter((x) => x.startsWith("pending:")).map((x) => x.slice("pending:".length)));
+        const own = speakable(d, store.unseen().filter((i) => (notices.has(i.id) || (i.kind === "needs_you" && sessions.has(i.session))) && scope.some((c) => d.markers!.resolve(c, i.handle) !== undefined) && visibleTo(d, who, i)));
+        const asked = ambientWaiters(d, who, scope).filter((w) => w.kind === "question" && w.session !== undefined && sessions.has(w.session));
+        const entries = entriesOf([...own.map((i) => ownWaiter(i)), ...asked]);
         if (entries.length) ledger.record(key, entries, { blockedTold: entries.filter((e) => e.blocked) });
       }
     } catch (e) { console.error(`gc-mcp: recording catch_up names for pacing failed: ${(e as Error).message}`); }
