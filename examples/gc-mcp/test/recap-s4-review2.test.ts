@@ -117,12 +117,13 @@ describe("M6: guards", () => {
     expect(texts(two)).toEqual(["Night work."]);   // its own work, though devops's was told
   });
   it("the memory is bounded: 100 agents per scope, 32 scopes", async () => {
-    const sessions = Array.from({ length: 105 }, (_, i) => ({ id: `gc2-wisp-${i}`, alias: `agent-${i}`, template: `agent-${i}`, state: "active", running: true })) as never;
+    const sessions = Array.from({ length: 101 }, (_, i) => ({ id: `gc2-wisp-${i}`, alias: `agent-${i}`, template: `agent-${i}`, state: "active", running: true })) as never;
     const w = world(base({ sessions, turns: [a("Old.", T0 - 30 * H), a("Night work.", T0 - 5 * H), ...own()] }));
-    for (let i = 0; i < 105; i++) await w.tool("latest_reply").handler({ session: `agent-${i}` });
-    expect(toldSizes(w.marks!).sessions).toBeLessThanOrEqual(100);
-    for (let i = 0; i < 40; i++) await w.tool("latest_reply", `other-client-${i}`).handler({ session: "agent-0" });
-    expect(toldSizes(w.marks!).scopes).toBe(32);   // 41 scopes were told; the oldest were forgotten
+    const read = w.tool("latest_reply");   // one tool for all 101 reads: building tools is the cost
+    for (let i = 0; i < 101; i++) await read.handler({ session: `agent-${i}` });
+    expect(toldSizes(w.marks!).sessions).toBe(100);   // 101 agents were told; the oldest was forgotten
+    for (let i = 0; i < 33; i++) await w.tool("latest_reply", `other-client-${i}`).handler({ session: "agent-0" });
+    expect(toldSizes(w.marks!).scopes).toBe(32);   // 34 scopes were told; the oldest were forgotten
   });
   it("a reply's second page never carries the field", async () => {
     const long = a("word ".repeat(1500), T0 - 5 * MIN);
