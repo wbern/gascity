@@ -29,6 +29,7 @@ export interface WorldOpts {
   on?: boolean;                    // GC_MCP_RECAP_BEFORE_REPLY (the key is unknown to develop, and ignored there)
   bookmark?: boolean;              // catch-up on, with this bookmark (ms ago) committed and confirmed
   bookmarkAgo?: number;
+  bookmarkUnconfirmed?: boolean;   // the recap was given but no later result confirmed it
   markAgo?: number;                // the heard mark for the agent, ms ago
   absenceAgo?: number;             // an absence that began this long ago (the person was away from then until now)
   sessions?: SessionRef[];
@@ -93,7 +94,7 @@ export function world(o: WorldOpts = {}) {
     if (store) {
       const at = T0 - (o.bookmarkAgo ?? 6 * H);
       store.begin(scope, { from: { seq: 0, at: at - H }, through: { seq: 10, at }, answered_at: at });
-      store.touch(scope, { tool: "city_status", page: false });
+      if (!o.bookmarkUnconfirmed) store.touch(scope, { tool: "city_status", page: false });
     }
   };
   setup();
