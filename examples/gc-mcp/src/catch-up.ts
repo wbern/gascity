@@ -245,6 +245,8 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
         lookback: !lookback?.ok ? "failed" : lookback.value.reachedFrom ? "read" : "partial", stuck,
         landed: buildLandedS3(d, who, closed.ok ? closed.value.events : [], gapRead?.ok ? gapRead.value.events : [], sessions, { keys: d.recapLandedKeys ?? [], heardAt }),
         agents, unchecked: agents.unchecked.length, lookbackFailing,
+        // unread mail from agents the caller may read: never 0 for a read that failed, and "at least" when the page did not hold it all
+        ...(mailUsable ? (() => { const all = itemsOf(mail.value), shown = all.filter((m) => typeof m.from === "string" && m.from !== d.mailAgent && readVerdict(d, who, { id: m.from, alias: m.from, agent_name: m.from }).ok); const total = (mail.value as { total?: unknown }).total; return { mail: { count: shown.length, atLeast: typeof total === "number" ? total > all.length : false } }; })() : {}),
       };
     }
 

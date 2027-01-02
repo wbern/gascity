@@ -141,3 +141,30 @@ describe("P4: nothing of a denied agent, not even a count", () => {
     expect(w.st(await w.h.bare({ format: "text" })).landed.not_work).toBe(600);
   });
 });
+
+describe("G6 in every form: not read is never nothing, a count or a field", () => {
+  it("text: a category that could not be read says so instead of 'nothing', with 'at least' on its count", async () => {
+    const w = world({ fail: ["/beads", "/session/s-w1/transcript"] });
+    const r = await w.h.bare({ format: "text" }), s = w.st(r);
+    expect(r.text).toMatch(/Needs you \(at least 0\):\n- not read \(see below\)/); expect(r.text).toMatch(/Agents, in their own words:/);
+    expect(s.read).toMatchObject({ needs: false, agents: false }); expect(s.window.complete).toBe(false);
+    expect(r.text).not.toMatch(/Needs you \(0\):|- nothing new\.\n3 older/);
+  });
+  it("a closed-work read that was cut never says 'no work closed' and counts 'at least'", async () => {
+    const w = world({ failEvents: (q) => q.type === "bead.closed", variant: "A" });
+    const text = (await w.h.bare({ format: "text" })).text;
+    expect(text).not.toMatch(/no work closed|nothing new\.\nLanded/); expect(text).toMatch(/Landed \(at least 0\):\n- not read/);
+    expect((await w.h.bare({ format: "voice" })).text).not.toMatch(/No work closed|Nothing new broke/);
+  });
+  it("unread mail counts only mail from agents the caller may read, and is 'at least' when the page was not everything", async () => {
+    const mail = { total: 3, items: [{ id: "m1", from: "rig-a/worker-1", subject: "a", created_at: at(-10) }, { id: "m2", from: "ops/worker-3", subject: "b", created_at: at(-10) }] };
+    const w = world({ mail, deps: { readDeny: ["ops/worker-3"] } as never });
+    const s = w.st(await w.h.bare({ format: "text" }));
+    expect(s.info.unread_mail).toBe(1); expect(s.info.unread_mail_at_least).toBe(true);
+    expect((await w.h.bare({ format: "voice" })).text).toMatch(/At least 1 unread mail\./);
+  });
+  it("a partial mail read omits the count", async () => {
+    const w = world({ mailPartial: true });
+    expect(w.st(await w.h.bare({ format: "text" })).info.unread_mail).toBeUndefined();
+  });
+});

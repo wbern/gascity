@@ -26,6 +26,8 @@ export interface S3Facts {
   broke: BrokeFacts; lookback: "read" | "partial" | "failed";
   stuck: { agent: string; session_id: string; state: "stuck" | "reporting_error" }[];
   landed: LandedRead; agents: AgentsRead;
+  /** Unread mail from agents the caller may read, as a count; `atLeast` when the page read did not hold it all. Absent when mail could not be read: never 0. */
+  mail?: { count: number; atLeast: boolean };
 }
 
 export interface S3Input {
@@ -80,14 +82,14 @@ export function coverageLine(source: string, from: number, through: number, now:
 
 interface Need { kind: "question" | "permission" | "waiting_for_input" | "decision"; agent: string; session?: string; sure: boolean; prompt: string; options: string[]; asked_by?: string; bead?: string; view: Record<string, unknown> }
 
-function needsOf(s: Section): { items: Need[]; older: number; unreadMail?: number } {
+function needsOf(s: Section, mail: S3Facts["mail"]): { items: Need[]; older: number; unreadMail?: number; mailAtLeast?: boolean } {
   const items: Need[] = s.items.map((i) => {
     const v = i.view as Record<string, unknown>, kind = v.kind as string;
     if (kind === "decision") return { kind: "decision", agent: String(v.asked_by ?? ""), prompt: String(v.question ?? ""), options: [], asked_by: v.asked_by as string | undefined, bead: String(v.bead ?? ""), sure: true, view: { kind: "gate", bead: v.bead, question: v.question, asked_by: v.asked_by, created_at: v.created_at, untrusted: true } };
     return { kind: (kind === "question" || kind === "permission" ? kind : "waiting_for_input") as Need["kind"], agent: String(v.name ?? ""), session: String(v.session_id ?? ""), sure: v.unconfirmed !== true, prompt: String(v.prompt ?? ""), options: Array.isArray(v.options) ? v.options.map(String) : [],
       view: { kind: kind === "waiting_for_input" ? "waiting_for_input" : kind, agent: v.name, session_id: v.session_id, request_id: v.request_id, ...(v.prompt !== undefined ? { prompt: v.prompt } : {}), ...(Array.isArray(v.options) ? { options: v.options } : {}), untrusted: true, unconfirmed: v.unconfirmed === true } };
   });
-  return { items, older: Number(s.extra.older_decisions ?? 0), ...(typeof s.extra.unread_mail === "number" ? { unreadMail: s.extra.unread_mail } : {}) };
+  return { items, older: Number(s.extra.older_decisions ?? 0), ...(mail ? { unreadMail: mail.count, mailAtLeast: mail.atLeast } : {}) };
 }
 
 // ---------------------------------------------------------------- voice
@@ -206,7 +208,7 @@ function finishMark(lines: string[]): string {
 
 function voiceAnswer(i: S3Input, needs: ReturnType<typeof needsOf>): { text: string; said: string[]; replied: string[]; landedSpoken: LandedItem[]; landedRest: number } {
   const f = i.facts, cover = coverageLine(i.win.source, i.win.from, i.win.through, i.now);
-  const mail = needs.unreadMail ? [`${needs.unreadMail} unread mail.`] : [];
+  const mail = needs.unreadMail ? [`${needs.mailAtLeast ? "At least " : ""}${needs.unreadMail} unread mail.`] : [];
   let best: ReturnType<typeof voiceAnswer> | undefined;
   for (const t of TIERS) {
     const nothingNeeds = i.read.needs && !needs.items.length ? ["Nothing needs you."] : [];
@@ -235,22 +237,23 @@ function textAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number)
   const promptMax = step >= 5 ? 160 : 400, wordsMax = step >= 6 ? 300 : AGENT_WORDS_CHARS;
   if (i.prefix) out.push(i.prefix);
   out.push(coverageLine(i.win.source, i.win.from, i.win.through, i.now), `Window: ${iso(i.win.from)} to ${iso(i.win.through)}.`);
-  out.push(`Needs you (${needs.items.length}):`);
-  if (!needs.items.length) out.push("- nothing new.");
+  const atLeast = (ok: boolean): string => (ok ? "" : "at least ");
+  out.push(`Needs you (${atLeast(i.read.needs)}${needs.items.length}):`);
+  if (!needs.items.length) out.push(i.read.needs ? "- nothing new." : "- not read (see below).");
   for (const n of needs.items) {
     const id = n.session ? ` (session ${n.session}, request ${(n.view.request_id as string) ?? "?"})` : n.bead ? ` (${n.bead})` : "";
     out.push(`- ${n.kind === "decision" ? "Decision" : n.kind === "question" ? "Question" : n.kind === "permission" ? "Permission" : "Waiting for input"}${n.agent ? ` from ${n.agent}` : ""}${id}${n.sure ? "" : " (not confirmed)"}${n.prompt ? `: ${clip(n.prompt, promptMax)}` : ""}${n.options.length ? ` Options: ${n.options.map((o) => clip(o, step >= 5 ? 40 : 200)).join(", ")}.` : ""}`);
   }
   if (needs.older) out.push(`${plural(needs.older, "older decision")} still open.`);
-  if (needs.unreadMail !== undefined) out.push(`${needs.unreadMail} unread mail.`);
+  if (needs.unreadMail !== undefined) out.push(`${needs.mailAtLeast ? "At least " : ""}${needs.unreadMail} unread mail.`);
   out.push("Broke:");
   const b = f.broke;
-  if (!b.new.length && !b.unknown.length && !f.stuck.length) out.push("- nothing new.");
+  if (!b.new.length && !b.unknown.length && !f.stuck.length) out.push(i.read.broke ? "- nothing new." : "- not read (see below).");
   for (const n of b.new) out.push(`- New: ${n.order} failed ${plural(n.count, "time")}, ${n.first} to ${n.last}${n.reason ? `: ${n.reason}` : ""}${n.last_ok_before ? ` (last ok before ${n.last_ok_before})` : ""}${n.history_checked ? "" : " (history not checked)"}`);
   for (const u of b.unknown) out.push(`- ${u.order} failed ${plural(u.count, "time")}; I couldn't check whether that is new.`);
   for (const s of f.stuck) out.push(`- ${s.state === "stuck" ? "Stuck" : "Reporting an error"}: ${s.agent} (${s.session_id})`);
-  out.push(`Landed (${f.landed.items.length}):`);
-  if (!f.landed.items.length) out.push("- no work closed.");
+  out.push(`Landed (${atLeast(i.read.landed)}${f.landed.items.length}):`);
+  if (!f.landed.items.length) out.push(i.read.landed ? "- no work closed." : "- not read (see below).");
   const listed = f.landed.items.slice(0, cap);
   for (const l of listed) {
     const who = [l.worker ? `worker ${l.worker}` : "", l.assignee ? `assignee ${l.assignee}` : "", l.filed_by ? `filed by ${l.filed_by}` : ""].filter(Boolean).join(", ");
@@ -258,10 +261,10 @@ function textAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: number)
     out.push(`- ${l.bead} (${l.closed_at}) "${l.title}"${who ? `, ${who}` : ""}${rec ? `; ${rec}` : ""}${l.close_reason ? `; close reason: ${step >= 1 ? clip(l.close_reason, 200) : l.close_reason}` : ""}${l.earlier ? " [earlier closed work]" : ""}`);
   }
   if (listed.length < f.landed.items.length) out.push(`- ${f.landed.items.length - listed.length} more landed items are not listed here; say older.`);
-  if (f.landed.not_work) out.push(`${f.landed.not_work} closed items were not work.`);
+  if (f.landed.not_work) out.push(`${i.read.landed ? "" : "At least "}${f.landed.not_work} closed items were not work.`);
   out.push("Agents, in their own words:");
   const said: string[] = needs.items.filter((n) => n.session).map((n) => `pending:${n.session}`), replied: string[] = [];
-  if (!f.agents.agents.length) out.push("- none.");
+  if (!f.agents.agents.length) out.push(i.read.agents ? "- none." : "- not read (see below).");
   f.agents.agents.forEach((a, idx) => {
     const turns = step >= 4 || (step >= 1 && idx >= 4) ? a.words.slice(0, 1) : a.words;
     out.push(`- ${a.agent} (session ${a.session_id}), ${a.turns_at_least ? "at least " : ""}${plural(a.turns, "turn")} since ${a.window_from}${a.created_in_window ? ", new in this window" : ""}:`);
@@ -296,14 +299,14 @@ function structuredAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: n
   });
   const b = f.broke;
   const s: Record<string, unknown> = {
-    shape: 2,
+    shape: 2, read: i.read,
     window: { covers: { from: iso(i.win.from), to: iso(i.win.through) }, source: i.win.source, ...(i.cut ? { cut: i.cut } : {}), not_covered: i.notCovered ?? [], complete: i.complete, ...(i.win.cappedAtWeek ? { capped_at_week: true } : {}) },
     needs_you: { items: needs.items.map(shrink), older_gates: needs.older },
     broke: { new: b.new, ongoing: b.ongoing, recovered: b.recovered, unknown: b.unknown, sessions: f.stuck },
     landed: { items: landed, not_work: f.landed.not_work, ...(landed.length < f.landed.items.length ? { not_listed: f.landed.items.length - landed.length } : {}) },
     agents,
     ...(f.agents.quiet.length ? { agents_quiet: f.agents.quiet } : {}), agents_unchecked: f.agents.unchecked,
-    info: { ...(needs.unreadMail !== undefined ? { unread_mail: needs.unreadMail } : {}), ...(i.expired ? { notices_expired: i.expired } : {}) },
+    info: { ...(needs.unreadMail !== undefined ? { unread_mail: needs.unreadMail, ...(needs.mailAtLeast ? { unread_mail_at_least: true } : {}) } : {}), ...(i.expired ? { notices_expired: i.expired } : {}) },
     unavailable: i.unavailable, bookmark: i.bookmark,
     ...(step > 0 ? { size_cut: { step, landed_not_listed: f.landed.items.length - landed.length, agents_shortened: agents.filter((a, k) => (a as { words: unknown[] }).words.length < f.agents.agents[k].words.length).length } } : {}),
     untrusted: true, derived: i.derived,
@@ -316,7 +319,7 @@ function structuredAnswer(i: S3Input, needs: ReturnType<typeof needsOf>, step: n
 
 /** The three forms of one level 3 answer: text (spoken or whole), structured, and what the text really said (for the pacing ledger and the heard-once rule). */
 export function composeS3(i: S3Input): S3Answer {
-  const needs = needsOf(i.needs);
+  const needs = needsOf(i.needs, i.facts.mail);
   if (i.page) return pageAnswer(i);
   let voiceR: ReturnType<typeof voiceAnswer> | undefined;
   let step = 0, s: Record<string, unknown>, listed = 0;
