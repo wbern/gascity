@@ -202,3 +202,23 @@ describe("pacing one: an earlier answer that is among the words", () => {
     expect(seen).toEqual([]);
   });
 });
+
+describe("the mark and the wait's progress text", () => {
+  it("switch on: progress text of a running wait does not move the mark (the unheard work before the send is still to come)", async () => {
+    const w = world(opts({ turnState: "running" }));
+    await w.tool("wait_for_reply").handler({ handle: w.send(10 * MIN), max_seconds: 1 });
+    expect(w.heardAt()).toBe(T0 - 6 * H);
+  });
+  it("switch off: the same progress text moves the mark as it always did", async () => {
+    const w = world(opts({ turnState: "running", on: false }));
+    await w.tool("wait_for_reply").handler({ handle: w.send(10 * MIN), max_seconds: 1 });
+    expect(w.heardAt()).toBe(T0 - 5 * MIN);
+  });
+  it("a send dated after the wait's first read (clock skew): turns_at_least, never a full count", async () => {
+    const turns = [a("Unheard work.", T0 - 5 * H), u("status?", T0 + 5 * MIN), a("All green now.", T0 + 6 * MIN)];
+    const w = world(opts({ turns }));
+    const h = w.markers.restore(OWNER, SESSION, T0 + 5 * MIN, "h00000000-0000-4000-8000-000000000009");
+    const r = await w.tool("wait_for_reply").handler({ handle: h, max_seconds: 1 });
+    expect(field(r)).toMatchObject({ turns: 1, turns_at_least: true, more: { tool: "read_session" } });
+  });
+});
