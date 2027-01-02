@@ -38,6 +38,7 @@ export interface CityOpts {
   sessionsPartial?: boolean;                          // GET /sessions (the default list) answers partial: true
   pendingPartial?: boolean;                           // GET /pending answers partial: true (a backend failed), listing what it did read
   closedPartial?: boolean;                            // the closed-state read answers partial: true (a truncated or failed backend), naming what it did read
+  failEvents?: (q: Record<string, string>) => boolean;  // GET /events answers 503 when this says so (for example only the long lookback read)
   closedSessions?: Record<string, unknown>[];         // GET /sessions?state=closed (the default list does not include them)
 }
 export interface Turn { role: string; text: string; timestamp?: string }
@@ -120,6 +121,7 @@ export function catchUpCity(o: CityOpts = {}): City {
     if (hangSet.some((s) => p.endsWith(s))) await new Promise<void>((_, rej) => init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError"))));
     if (failSet.some((s) => p.endsWith(s))) return new Response("{}", { status: 503 });
     if (o.delayMs) await new Promise((r) => setTimeout(r, o.delayMs));
+    if (p === "/events" && o.failEvents?.(q)) return new Response("{}", { status: 503 });
     if (p === "/events") {
       const limit = Number(q.limit ?? 100), start = Number(q.cursor ?? 0);
       const sinceS = q.since ? (q.since.endsWith("m") ? Number(q.since.slice(0, -1)) * 60 : Number(q.since.replace(/s$/, ""))) : undefined;   // the notice refresher asks in whole minutes
