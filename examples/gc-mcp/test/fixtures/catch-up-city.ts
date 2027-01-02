@@ -38,6 +38,7 @@ export interface CityOpts {
   sessionsPartial?: boolean;                          // GET /sessions (the default list) answers partial: true
   pendingPartial?: boolean;                           // GET /pending answers partial: true (a backend failed), listing what it did read
   closedPartial?: boolean;                            // the closed-state read answers partial: true (a truncated or failed backend), naming what it did read
+  beads?: Record<string, Record<string, unknown>>;     // GET /bead/{id} by id (title, updated_at); an id not listed is 404
   failEvents?: (q: Record<string, string>) => boolean;  // GET /events answers 503 when this says so (for example only the long lookback read)
   closedSessions?: Record<string, unknown>[];         // GET /sessions?state=closed (the default list does not include them)
 }
@@ -130,6 +131,7 @@ export function catchUpCity(o: CityOpts = {}): City {
       const next = start + limit < list.length ? String(start + limit) : undefined;
       return ok({ items: list.slice(start, start + limit), total: Math.min(limit, list.length), next_cursor: next });
     }
+    { const b = /^\/bead\/([^/]+)$/.exec(p); if (b) return o.beads?.[b[1]] ? ok({ id: b[1], ...o.beads[b[1]] }) : new Response("{}", { status: 404 }); }
     if (p === "/orders/history") { const h = history[q.scoped_name ?? ""]; return ok({ entries: (h ?? []).slice(0, Number(q.limit)) }); }
     if (p === "/sessions" && q.state === "closed") return ok({ items: o.closedSessions ?? [], total: (o.closedSessions ?? []).length, ...(o.closedPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });
     if (p === "/sessions") return ok({ items: sessions, total: sessions.length, ...(o.sessionsPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });

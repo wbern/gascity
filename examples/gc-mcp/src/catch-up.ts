@@ -25,7 +25,7 @@ import { saidIds, withSaid } from "./catch-up-said.js";
 import { classifyBroke, LOOKBACK_BUDGET_MS, LOOKBACK_MAX_EVENTS, LOOKBACK_MS, readHistoryFacts } from "./catch-up-s3-broke.js";
 import { agentCandidates, buildAgentsS3, type AgentReads } from "./catch-up-s3-agents.js";
 import { buildLandedS3, landedKeep } from "./catch-up-s3-landed.js";
-import { composeS3, decodePageS3, encodePageS3, type S3Facts } from "./catch-up-s3.js";
+import { composeS3, decodePageS3, encodePageS3, listNames, type S3Facts } from "./catch-up-s3.js";
 import { rememberReplies } from "./catch-up-replies.js";
 import { SECTION_LIST_MAX } from "./catch-up-sections.js";
 import {
@@ -58,7 +58,7 @@ interface Gathered {
   gap: { read: boolean; failed: boolean; partialTo?: Mark; olderThanWeek: boolean };
   gapNext?: GapNext;
   /** Level 3 only: broke, landed and agents as recap S3 builds them. */
-  s3?: S3Facts & { unchecked: number; lookbackFailing: boolean };
+  s3?: S3Facts & { unchecked: number; lookbackFailing: boolean; sessionsComplete: boolean; unverified: string[] };
 }
 interface Cached { key: string; at: number; gathered: Gathered }
 const caches = new WeakMap<CatchUpStore, Map<string, Cached>>();
@@ -170,7 +170,8 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const lookbackLeg = l3 ? leg(hard, () => readEventsBetween(gc, hard, { type: "order.failed", from: { seq: 0, at: from.at - LOOKBACK_MS }, through, now: o.now, maxEvents: LOOKBACK_MAX_EVENTS, budgetMs: LOOKBACK_BUDGET_MS, ...(from.seq > 0 ? { notAfterSeq: from.seq } : { notAfterAt: from.at }) })) : undefined;
     const factsLeg = l3 ? historyLeg.then((h) => (h ? leg(hard, () => readHistoryFacts(gc, h.failing, from.at, hard.signal)) : undefined)) : undefined;
     const marks = d.recapMarks, marksScope = marks?.scopeOf(who?.principal ?? who?.client);
-    const heardAt = (id: string): number | undefined => (marks && marksScope ? marks.heardAt(marksScope, id) : undefined);
+    // `since` is one window for everything: the heard marks are ignored (spec 3.3)
+    const heardAt = (id: string): number | undefined => (win.source !== "since" && marks && marksScope ? marks.heardAt(marksScope, id) : undefined);
     const agentsLeg = l3 ? sessionsLeg.then(async (sl) => {
       if (!sl.ok) return undefined;
       const c = agentCandidates(d, who, sl.value.items, from.at, heardAt);
@@ -214,6 +215,11 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     // level 3: a lookback that failed or was cut is named (the orders it could not judge are `unknown`), and so are partial or failed agents
     const lookbackFailing = l3 && !!history?.failing.length && (!lookback?.ok || !lookback.value.reachedFrom);
     if (lookbackFailing) unavailable.push("the earlier failures");
+    // level 3: an order whose run history could not be read (or was not asked for) is not known to have stayed failing: named, and said for those orders
+    const unverified = l3 ? (history?.failing ?? []).filter((g) => g.success_checked === false || !facts?.ok || !facts.value.has(g.subject) || facts.value.get(g.subject) === "unreadable").map((g) => g.subject) : [];
+    if (unverified.length) unavailable.push("the run history of failed orders");
+    const sessionsComplete = sess.ok && !(sess.value as { partial?: unknown }).partial && !(sess.value as { truncated?: unknown }).truncated;
+    if (l3 && sess.ok && !sessionsComplete) unavailable.push("all of the agents");
 
     const pendingUsable = pend.ok && !(pend.value as { partial?: unknown } | undefined)?.partial;   // level 1: who is waiting is the main source of needs you; unreadable or partial must not read as nobody
     // Reply state must never fail a catch-up: when it cannot be read, the attention notices are left out and said to be unavailable.
@@ -236,7 +242,6 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const movingSection = buildMoving(moving?.reads ?? [], moving?.skipped ?? [], from, through);
     let s3: Gathered["s3"];
     if (l3) {
-      const sessionsComplete = sess.ok && !(sess.value as { partial?: unknown; truncated?: unknown }).partial && !(sess.value as { truncated?: unknown }).truncated;
       const answered = notices.filter((n) => n.kind === "answered");
       const agents = agentsRead ? buildAgentsS3(d, who, agentsRead.reads, agentsRead.c.overLimit, { through: through.at, cityFrom: from.at, answered, heardAt, sessionsComplete, createdAt: (x) => { const t = Date.parse(String(x.created_at ?? "")); return Number.isFinite(t) ? t : undefined; } }) : { agents: [], quiet: [], unchecked: [] };
       const stuck = broken.items.filter((i) => i.id.startsWith("stuck:")).map((i) => ({ agent: String(i.view.name), session_id: String(i.view.session_id), state: (i.view.kind === "session_stuck" ? "stuck" : "reporting_error") as "stuck" | "reporting_error" }));
@@ -244,7 +249,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
         broke: classifyBroke({ failing: history?.failing ?? [], recovered: history?.recovered ?? [], lookback: lookback?.ok ? { events: lookback.value.events, complete: lookback.value.reachedFrom } : undefined, history: facts?.ok ? facts.value : new Map(), fromAt: from.at }),
         lookback: !lookback?.ok ? "failed" : lookback.value.reachedFrom ? "read" : "partial", stuck,
         landed: buildLandedS3(d, who, closed.ok ? closed.value.events : [], gapRead?.ok ? gapRead.value.events : [], sessions, { keys: d.recapLandedKeys ?? [], heardAt }),
-        agents, unchecked: agents.unchecked.length, lookbackFailing,
+        agents, unchecked: agents.unchecked.length, lookbackFailing, sessionsComplete, unverified,
         // unread mail from agents the caller may read: never 0 for a read that failed, and "at least" when the page did not hold it all
         ...(mailUsable ? (() => { const all = itemsOf(mail.value), shown = all.filter((m) => typeof m.from === "string" && m.from !== d.mailAgent && readVerdict(d, who, { id: m.from, alias: m.from, agent_name: m.from }).ok); const total = (mail.value as { total?: unknown }).total; return { mail: { count: shown.length, atLeast: typeof total === "number" ? total > all.length : false } }; })() : {}),
       };
@@ -552,12 +557,13 @@ function answerS3(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boo
     if (o.away.weekCut && !win.cappedAtWeek) notes.push("Anything older than a week isn't covered.");
   }
   if (g.s3!.lookbackFailing) notes.push("I couldn't read the earlier failures, so I can't say which are new.");
+  if (g.s3!.unverified.length) notes.push(`I couldn't check whether a later success was recorded for ${listNames(g.s3!.unverified.map((x) => x.slice(x.lastIndexOf("/") + 1)), 160)}, so one of them may have recovered.`);
   const s3 = g.s3!;
   const cut = o.away ? (win.cappedAtWeek ? { at: iso(win.from.at), reason: "week_cap", unread_to: iso(win.from.at) } : g.closed.truncated && g.closed.unreadTo ? { at: iso(o.nowMs), reason: "read_budget", unread_to: iso(g.closed.unreadTo.at) } : undefined) : undefined;
-  const complete = !g.unavailable.length && !g.blocked.length && !g.closed.truncated && !g.gap.partialTo && !g.gap.failed && !g.missing.broken && !g.missing.landed && !g.missing.moving && !g.missing.needs && !g.missing.notices && !s3.unchecked && s3.lookback !== "failed" && !s3.lookbackFailing;
+  const complete = !g.unavailable.length && !g.blocked.length && !g.closed.truncated && !g.gap.partialTo && !g.gap.failed && !g.missing.broken && !g.missing.landed && !g.missing.moving && !g.missing.needs && !g.missing.notices && !s3.unchecked && s3.sessionsComplete && !s3.unverified.length && !s3.lookbackFailing;
   const needs = g.sections.find((s) => s.id === "needs_you")!;
   const a = composeS3({
-    read: { needs: !g.missing.needs && !g.missing.notices, broke: !g.missing.broken && s3.lookback !== "failed", landed: !g.missing.landed && !g.closed.truncated, agents: !g.missing.moving && !s3.unchecked },
+    read: { needs: !g.missing.needs && !g.missing.notices, broke: !g.missing.broken && !s3.lookbackFailing && !s3.unverified.length, landed: !g.missing.landed && !g.closed.truncated, agents: !g.missing.moving && !s3.unchecked && s3.sessionsComplete },
     facts: s3, needs, now: o.nowMs, voice, win: { from: win.from.at, through: win.through.at, source: win.source, cappedAtWeek: win.cappedAtWeek }, prefix: o.prefix, notes, unavailable: g.unavailable,
     bookmark: { ...o.bookmark, pending_set: o.pendingSet, unconfirmed_recap: o.prefix !== undefined },
     ...(o.away ? { notCovered: o.away.notCovered.map((n) => ({ from: iso(n.from), to: iso(n.to), kind: n.kind, ...(n.merged ? { merged: n.merged } : {}), ...(n.clamped ? { clamped: true } : {}) })) } : {}),

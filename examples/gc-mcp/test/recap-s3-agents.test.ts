@@ -103,3 +103,12 @@ describe("review H13: created_in_window", () => {
     expect(by).toEqual({ new: true, old: false, unknown: undefined }); expect("created_in_window" in r.agents[2]).toBe(false);
   });
 });
+
+describe("review H2: the agents' own budget", () => {
+  it("a reply turn cut by the 3,000 character budget is not whole, so it is never said or marked as the reply", () => {
+    const long = turn(5, "Detail about the checks. ".repeat(200));
+    const n = { id: "answered:h1", kind: "answered", agent: "rig/a", session: "a", handle: "h1", since: Date.parse(long.timestamp), ref: replyId(long.timestamp, long.text.trim().replace(/\s+/g, " ")), summary: "Detail about the checks." } as never;
+    const a = run([read(sess("a", 5), [long])], { answered: [n] }).agents[0];
+    expect(a.words[0].cut).toBe(true); expect(a.repliedNotice?.whole).toBe(false);
+  });
+});

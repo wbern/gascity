@@ -70,6 +70,12 @@ export interface AppOpts {
   now?: () => number;
 }
 
+/** The catch-up bookmark store. At recap level 3 a commit settles the replies a recap said whole (src/catch-up-replies.ts): confirmed marks them seen, a timer commit marks nothing. */
+export function makeCatchUpStore(o: { file: string; ownerIds: (string | undefined)[]; now: () => number; recapLevel: number; notices: () => NoticeStore | undefined }): CatchUpStore {
+  const store: CatchUpStore = new CatchUpStore({ file: o.file, ownerIds: o.ownerIds, now: o.now, ...(o.recapLevel >= 3 ? { onCommit: (scope: string, confirmed: boolean) => { settleReplies(store, scope, confirmed, o.notices()); } } : {}) });
+  return store;
+}
+
 export function createApp(o: AppOpts): { app: express.Express; provider: OwnerApprovalProvider; audit: AuditLog } {
   const now = o.now ?? Date.now;
   const trust = o.trustProxy ?? 0;
@@ -106,11 +112,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     return agents.length ? { ambient: new AmbientNotices({ ownerIds: [o.staticClientId, o.chatgpt?.clientId].filter((x): x is string => !!x), agents, now, keepAcrossGaps: o.deps.noticePacing === "one" }) } : {};
   })() : {};
   // The catch-up bookmark: with the flag off, nothing is constructed and the state file is never touched.
-  const catchUp = o.deps.catchUpOn === true && o.catchUpStateFile ? (() => {
-    // Level 3: a reply a recap said whole is marked seen when the recap commits confirmed (src/catch-up-replies.ts).
-    const store: CatchUpStore = new CatchUpStore({ file: o.catchUpStateFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now, ...((o.deps.recapLevel ?? 0) >= 3 ? { onCommit: (scope: string, confirmed: boolean) => { settleReplies(store, scope, confirmed, (notices as { noticeStore?: NoticeStore }).noticeStore); } } : {}) });
-    return { catchUp: store };
-  })() : {};
+  const catchUp = o.deps.catchUpOn === true && o.catchUpStateFile ? { catchUp: makeCatchUpStore({ file: o.catchUpStateFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now, recapLevel: o.deps.recapLevel ?? 0, notices: () => (notices as { noticeStore?: NoticeStore }).noticeStore }) } : {};
   // Recap marks (recap level 2): when the person was last here and which agents they heard, one record per owner scope. Below level 2 nothing is constructed and the file is never touched.
   const recapMarks = (o.deps.recapLevel ?? 0) >= 2 && o.recapMarksFile ? { recapMarks: new RecapMarks({ file: o.recapMarksFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now }) } : {};
   // "You" for anything-back: the owner's own static apps (Claude, ChatGPT) see each other's sends; a dynamically registered client sees only its own.
