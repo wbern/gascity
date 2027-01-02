@@ -169,6 +169,48 @@ describe("catch_up_status: a pending recap", () => {
   });
 });
 
+describe("catch_up_status: a pending recap and the first sentence (review W1, W2)", () => {
+  const two = (t: string) => expect(t.split(/(?<=[.!?])\s+/).filter(Boolean).length).toBeLessThanOrEqual(2);
+  for (const level of [0, 2]) {
+    it(`L${level}: first recap ever, given 4 minutes ago and still pending, then the question: never 'haven't had a recap yet'; source stays first_use`, async () => {
+      const w = world({ level, store: true });
+      await catchUp(w);
+      w.clock.t += 4 * MIN;
+      const v = await status(w, "voice"), t = await status(w, "text"), s = w.structured(v);
+      expect(v.text).toBe("Catch up would cover the last 12 hours, including the recap you got 4 minutes ago. After another question, or in 6 minutes, it starts from that recap instead.");
+      expect(t.text).not.toMatch(/haven't had a recap yet/);
+      expect(t.text).toContain("Catch up would cover the last 12 hours, including the recap you got 4 minutes ago.");
+      expect(s.source).toBe("first_use");
+      two(v.text);
+    });
+  }
+  it("L0: first recap ever, pending, that moves nothing is still not 'haven't had a recap yet'", async () => {
+    const w = world({ level: 0, store: true });
+    w.store!.begin("owner", { from: { seq: 0, at: T0 - 12 * H }, through: { seq: 5, at: T0 - 12 * H }, answered_at: T0 - 2 * MIN });
+    for (const f of ["voice", "text"] as const) expect((await status(w, f)).text).not.toMatch(/haven't had a recap yet/);
+  });
+  it("L0: bookmark 9 days old, recap pending since 8 minutes: one short first sentence and the same second sentence; the text keeps when the last recap was", async () => {
+    const w = world({ level: 0, bookmark: true, bookmarkAgo: 9 * 24 * H, bookmarkPending: 40 * MIN });
+    w.clock.t += 6 * MIN;
+    const v = await status(w, "voice"), t = await status(w, "text"), s = w.structured(v);
+    expect(v.text).toBe("Catch up would start 7 days back, its limit, so it includes the recap you got 8 minutes ago. After another question, or in 2 minutes, it starts from that recap instead.");
+    two(v.text);
+    expect(t.text).toMatch(/Your last recap ended 9 days/);
+    expect(s.capped).toBe(true);
+    expect(s.committed_at).toBe(new Date(T0 - 9 * 24 * H).toISOString());
+  });
+  it("L2: away 9 days ago, recap pending since 8 minutes: the same first sentence; the text and structured keep when they stepped away", async () => {
+    const w = world({ level: 2, bookmark: true, bookmarkAgo: 10 * 24 * H, absenceAgo: 9 * 24 * H, bookmarkPending: 40 * MIN });
+    w.clock.t += 6 * MIN;
+    const v = await status(w, "voice"), t = await status(w, "text"), s = w.structured(v);
+    expect(v.text).toMatch(/^Catch up would start 7 days back, its limit, so it includes the recap you got 8 minutes ago\. After another question, or in 2 minutes, it starts/);
+    two(v.text);
+    expect(t.text).toMatch(/You stepped away 9 days/);
+    expect(s.source).toBe("away");
+    expect(s.stepped_away_at).toBe(new Date(T0 - 9 * 24 * H - 10 * MIN).toISOString());
+  });
+});
+
 describe("catch_up_status: words", () => {
   it("L2: the last recap only the timer committed 5 hours ago: may be unheard, said in text, and last_recap_confirmed false", async () => {
     const w = world({ level: 2, bookmark: true, bookmarkAgo: 5 * H, bookmarkUnconfirmed: true });

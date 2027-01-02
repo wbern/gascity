@@ -101,7 +101,16 @@ export function buildCatchUpStatusTools(d: Deps, who?: WriteCtx): ToolDef[] {
         case "unavailable": s1 = "I couldn't read where you left off, so catch up would cover the last 12 hours."; break;
         default: s1 = "I don't keep a catch up position for this app, so catch up would cover the last 12 hours."; break;
       }
-      if (pend && moves && dec.from.at < pend.through.at) s1 = `${s1.replace(/\.$/, "")}, so it includes the recap you got ${relative(now - pend.answered_at)} ago.`;
+      // A recap given and not yet confirmed: the sentence says the start includes it (never "haven't had a recap yet" while one is pending; never a third clause at the limit).
+      const includes = !!pend && moves && dec.from.at < pend.through.at, got = pend ? relative(now - pend.answered_at) : "";
+      const limitLines: string[] = [];
+      if (includes && dec.source === "first_use") s1 = `Catch up would cover the last 12 hours, including the recap you got ${got} ago.`;
+      else if (includes && dec.cappedAtWeek) {
+        s1 = `Catch up would start 7 days back, its limit, so it includes the recap you got ${got} ago.`;
+        limitLines.push(dec.source === "away" ? `You stepped away ${ago(pStart)}, and nothing older than a week is covered.` : `Your last recap was ${ago(committed!.at)}, and nothing older than a week is covered.`);
+      }
+      else if (includes) s1 = `${s1.replace(/\.$/, "")}, so it includes the recap you got ${got} ago.`;
+      else if (pend && dec.source === "first_use") s1 = "Catch up would cover the last 12 hours.";
       const mins = expiresAt !== undefined ? Math.max(1, Math.ceil((expiresAt - now) / 60_000)) : 0;
       const sPending = pend && moves && after ? `After another question, or in ${plural(mins, "minute")}, it starts ${after.from.at === pend.through.at ? "from that recap" : ago(after.from.at)} instead.` : undefined;
       const gapLine = dec.gapBeforeAt !== undefined ? `Earlier closed work before ${ago(dec.gapBeforeAt)} isn't covered.` : undefined;
@@ -115,6 +124,7 @@ export function buildCatchUpStatusTools(d: Deps, who?: WriteCtx): ToolDef[] {
 
       const lines = [`${s1}`, ...(sPending ? [sPending] : []), `It would start at ${utcLabel(dec.from.at)}.`];
       if (last) lines.push(last.confirmed ? `Your last recap ended ${ago(last.through.at)}.` : `Your last recap ended ${ago(last.through.at)}, and may not have been heard: it was saved by the timer, not confirmed.`);
+      lines.push(...limitLines);
       if (dec.plan?.weekCut && !dec.cappedAtWeek) lines.push("Anything older than a week isn't covered.");
       lines.push(...notCovered.map((n) => notCoveredLine(n, now)));
       if (gapLine) lines.push(gapLine);
@@ -125,6 +135,7 @@ export function buildCatchUpStatusTools(d: Deps, who?: WriteCtx): ToolDef[] {
 
       const structured: Record<string, unknown> = {
         starts_at: iso(dec.from.at), source: dec.source, capped: dec.cappedAtWeek || dec.plan?.weekCut === true,
+        ...(dec.source === "away" ? { stepped_away_at: iso(pStart) } : {}),
         committed_at: committed ? iso(committed.at) : null, recap_level: level, degraded,
         last_recap: last ? { through: iso(last.through.at), confirmed: last.confirmed } : null,
         ...(last && !last.confirmed ? { last_recap_confirmed: false } : {}),
