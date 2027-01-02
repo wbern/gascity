@@ -13,6 +13,6 @@ describe("recap level", () => {
     expect(recapLevelNotes(1, { catchUp: true, notices: false })).toEqual([]);
     expect(recapLevelNotes(2, { catchUp: false, notices: true }).join("\n")).toContain("window has no effect");
     expect(recapLevelNotes(2, { catchUp: true, notices: false })).toEqual([]);
-    expect(recapLevelNotes(3, { catchUp: true, notices: true }).join("\n")).toContain("acts as level 2");
+    expect(recapLevelNotes(3, { catchUp: true, notices: true })).toEqual([]);
   });
 });

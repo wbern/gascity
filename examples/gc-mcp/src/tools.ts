@@ -75,6 +75,7 @@ export interface Deps {
   voiceReplyBudget?: boolean;   // GC_MCP_VOICE_REPLY_BUDGET: wait_for_reply returns a reply_words send's final reply whole when it fits clamp(reply_words*8, 280, 1200)
   // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
   recapLevel?: number;          // GC_MCP_RECAP_LEVEL (default 0): 1 = recap S1 (needs-you limited to what the person must act on; closed sessions' notices retired); 0 leaves catch_up results as they were
+  recapLandedKeys?: string[];   // GC_MCP_RECAP_LANDED_KEYS (recap S3, level 3): metadata keys of a closed bead shown in landed.extra; unset = none
   whatsNewFull?: boolean;       // GC_MCP_WHATS_NEW_FULL (default OFF): whats_new walks the whole window, counts it honestly and names failing orders (src/whats-new-full.ts)
   recapMarks?: RecapMarks;      // recap-marks.json (GC_MCP_RECAP_LEVEL >= 2): when the person was last here and which agents they heard; set by createApp only at level 2 or more
   catchUpOn?: boolean;          // GC_MCP_CATCH_UP (default OFF): the per-owner catch-up bookmark (src/catch-up-state.ts)

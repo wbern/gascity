@@ -19,6 +19,7 @@ import { externalFromEnv } from "./external.js";
 import { VOICE_HOLD_MAX_S, VOICE_HOLD_MIN_S } from "./voice.js";
 import { checkRetiredFlags } from "./retired-flags.js";
 import { parseRecapLevel, recapLevelNotes } from "./recap-level.js";
+import { parseLandedKeys } from "./landed-keys.js";
 
 // Retired switches are checked first and all at once: one refused start names every offender, so a restart loop never has to find them one by one.
 {
@@ -218,7 +219,7 @@ console.error(`gc-mcp: catch up ${catchUpOn ? "ON (state catch-up-state.json)" :
 // GC_MCP_RECAP_AGENT (the agent ask_for_recap and catch_up's "dig deeper" offer asked) is removed. A host that still sets it (the infra renders it until its own follow-up lands) starts normally.
 if ((process.env.GC_MCP_RECAP_AGENT ?? "").trim()) console.error("gc-mcp: GC_MCP_RECAP_AGENT is removed and ignored; remove it");
 // Recap level, 0 (default) to 3: 0 leaves catch_up's results as they were; 1 adds the tightened needs-you and closed-session notice rules (recap S1); 2 adds the window from when the person was
-// last here, kept in recap-marks.json (recap S2); 3 is reserved for the facts-by-category shape (recap S3) and acts as 2 until then. Anything else refuses to start.
+// last here, kept in recap-marks.json (recap S2); 3 is the facts-by-category shape (recap S3). Anything else refuses to start.
 let recapLevel = 0;
 {
   const parsed = parseRecapLevel(process.env.GC_MCP_RECAP_LEVEL);
@@ -226,7 +227,14 @@ let recapLevel = 0;
   recapLevel = parsed.level;
 }
 console.error(`gc-mcp: recap level ${recapLevel}`);
-for (const line of recapLevelNotes(recapLevel, { catchUp: catchUpOn, notices: attentionNotices })) console.error(`gc-mcp: ${line}`);
+// GC_MCP_RECAP_LANDED_KEYS (recap S3, level 3): metadata keys of a closed bead shown verbatim in landed.extra. Unset by default; a bad list refuses to start.
+let recapLandedKeys: string[] = [];
+{
+  const parsed = parseLandedKeys(process.env.GC_MCP_RECAP_LANDED_KEYS);
+  if ("error" in parsed) { console.error(`gc-mcp: ${parsed.error}`); process.exit(2); }
+  recapLandedKeys = parsed.keys;
+}
+for (const line of recapLevelNotes(recapLevel, { catchUp: catchUpOn, notices: attentionNotices, landedKeys: recapLandedKeys.length })) console.error(`gc-mcp: ${line}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -257,6 +265,7 @@ const { app } = createApp({
     whatsNewFull: whatsNewFullOn,
     catchUpOn,
     recapLevel,
+    recapLandedKeys,
   },
   publicUrl: new URL(publicUrlRaw),
   ownerHash,
