@@ -133,6 +133,17 @@ describe("M6: guards", () => {
     const again = await w.tool("read_more").handler({ session: "devops", offset: (first.structured as any).next_offset });
     expect(field(again)).toBeUndefined();
   });
+  it("read_more at an offset into an EARLIER reply (chosen by reply_id): only its first page carries the field", async () => {
+    const olderText = "Older answer. " + "word ".repeat(200), olderAt = T0 - 3 * H;
+    const w = world(base({ turns: [a("Old.", T0 - 30 * H), a("Unheard work.", T0 - 5 * H), u("status?", T0 - 3.1 * H), a(olderText, olderAt), u("again", T0 - 10 * MIN), a("Newest answer.", T0 - 5 * MIN)] }));
+    const id = replyId(iso(olderAt), clean(olderText));
+    const second = await w.tool("read_more").handler({ session: "devops", reply_id: id, offset: 100 });
+    expect((second.structured as any).offset).toBe(100);
+    expect(field(second)).toBeUndefined();
+    const w2 = world(base({ turns: [a("Old.", T0 - 30 * H), a("Unheard work.", T0 - 5 * H), u("status?", T0 - 3.1 * H), a(olderText, olderAt), u("again", T0 - 10 * MIN), a("Newest answer.", T0 - 5 * MIN)] }));
+    const first = await w2.tool("read_more").handler({ session: "devops", reply_id: id, offset: 0 });
+    expect(texts(first)).toEqual(["Unheard work."]);
+  });
   it("a turn with nothing left to say after cleaning is not counted (the transcript filter already drops most; this is the last guard)", async () => {
     const w = world(base({ turns: [a("Old.", T0 - 30 * H)] }));
     const at = iso(T0 - 5 * MIN);
