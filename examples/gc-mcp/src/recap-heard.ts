@@ -100,7 +100,8 @@ export function withRecapMarks(tools: ToolDef[], d: Deps, who?: WriteCtx): ToolD
   const marks = d.recapMarks;
   const scope = marks?.scopeOf(who?.principal ?? who?.client);
   if (!marks || !scope) return tools;
-  return tools.map((t) => ({
+  // catch_up_status is not presence: a question about where catch up starts must not shorten it (asked at 15:00 after a night away, it would close the absence and catch_up at 15:31 would start at 15:00). It is also not settled: what the last results told counts from the next call of any other tool.
+  return tools.map((t) => t.name === "catch_up_status" ? t : ({
     ...t,
     handler: async (args: unknown): Promise<ToolResult> => {
       try { marks.present(scope, d.now().getTime()); } catch { /* marks never fail a call */ }

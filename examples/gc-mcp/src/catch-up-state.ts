@@ -50,7 +50,7 @@ export function scopeKey(ownerIds: readonly (string | undefined)[], clientId: st
 
 const higher = (a: Mark, b: Mark): Mark => (b.seq > a.seq ? b : a);
 /** The bookmark after a commit: the higher seq, unless the event log was reset (a lower seq that was read strictly later), which restarts it from the new head. */
-const advance = (a: Mark, b: Mark): Mark => (b.seq > a.seq || (b.seq < a.seq && b.at > a.at) ? b : a);
+export const advance = (a: Mark, b: Mark): Mark => (b.seq > a.seq || (b.seq < a.seq && b.at > a.at) ? b : a);
 const lower = (a: Mark, b: Mark): Mark => (b.seq < a.seq ? b : a);
 
 /** Two begins over one pending: the larger window wins, and the gap news merges so that nothing either answer left unread is skipped. */

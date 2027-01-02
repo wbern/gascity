@@ -364,7 +364,7 @@ describe("attention notices: exclusions", () => {
       expect(w.store.unannounced().length, name).toBeLessThanOrEqual(1);
     }
     expect(NOTICE_EXCLUDED_TOOLS.has("catch_up")).toBe(true);   // its needs-you section already covers notices
-    expect(NOTICE_EXCLUDED_TOOLS.size).toBe(6);   // the three external tools left the set: they carry notices with GC_MCP_EXTERNAL_UNIFIED
+    expect(NOTICE_EXCLUDED_TOOLS.size).toBe(7);   // catch_up_status joined: it gives no notice and marks none; the three external tools left the set: they carry notices with GC_MCP_EXTERNAL_UNIFIED
   });
 
   it("an error result and a refusal never carry one, but found:false and wait_stopped results do", async () => {

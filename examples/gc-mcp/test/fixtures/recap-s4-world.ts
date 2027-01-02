@@ -39,6 +39,11 @@ export interface WorldOpts {
   unavailable?: boolean;           // the transcript endpoint serves a terminal preview
   failTranscript?: boolean;        // the transcript read fails
   deps?: Partial<Deps>;
+  store?: boolean;                 // catch-up on with NO bookmark (first use), as bookmark: true gives one
+  corruptStore?: boolean;          // catch-up-state.json is garbage: the store turns itself off
+  corruptMarks?: boolean;          // recap-marks.json is garbage: the marks turn themselves off
+  onCommit?: (scope: string, confirmed: boolean) => void;
+  failSessions?: boolean;          // the session list read fails
   alsoOwner?: string[];
   turnState?: "ended" | "running";
   onSleep?: (sleeps: number) => void;   // runs during each sleep of a wait (the transcript can grow while it polls)
@@ -56,7 +61,7 @@ export function world(o: WorldOpts = {}) {
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const uo = new URL(url), p = uo.pathname, method = String(init?.method);
     calls.push({ method, path: p });
-    if (p.endsWith("/sessions")) return new Response(JSON.stringify({ total: sessions.length, items: sessions }), { status: 200 });
+    if (p.endsWith("/sessions")) { if (o.failSessions) return new Response("{}", { status: 500 }); return new Response(JSON.stringify({ total: sessions.length, items: sessions }), { status: 200 }); }
     let m = /\/session\/([^/]+)\/transcript$/.exec(p);
     if (m) {
       if (state.failTranscript) return new Response("{}", { status: 500 });
@@ -78,8 +83,10 @@ export function world(o: WorldOpts = {}) {
   const markers = new SendMarkers({ now });
   const level = o.level ?? 2;
   const ownerIds = [OWNER, ...(o.alsoOwner ?? [])];
+  if (o.corruptMarks) fs.writeFileSync(path.join(dir, "recap-marks.json"), "{garbage", { mode: 0o600 });
+  if (o.corruptStore) fs.writeFileSync(path.join(dir, "catch-up-state.json"), "{garbage", { mode: 0o600 });
   const marks = level >= 2 ? new RecapMarks({ file: path.join(dir, "recap-marks.json"), ownerIds, now }) : undefined;
-  const store = o.bookmark ? new CatchUpStore({ file: path.join(dir, "catch-up-state.json"), ownerIds, now }) : undefined;
+  const store = o.bookmark || o.store || o.corruptStore ? new CatchUpStore({ file: path.join(dir, "catch-up-state.json"), ownerIds, now, onError: () => {}, ...(o.onCommit ? { onCommit: o.onCommit } : {}) }) : undefined;
   const notices = new NoticeStore({ file: path.join(dir, "notices.json"), now });
   const deps = (): Deps => ({ gc, mailAgent: "human", now: () => new Date(clock.t), markers, clock, defaultSession: "devops", recapLevel: level,
     ...(marks ? { recapMarks: marks } : {}), ...(store ? { catchUpOn: true, catchUp: store } : {}), scopeOf: (id: string) => (ownerIds.includes(id) ? [...ownerIds] : id ? [id] : []),
@@ -97,7 +104,7 @@ export function world(o: WorldOpts = {}) {
       }
       if (o.markAgo !== undefined) marks.heard(scope, SESSION, T0 - o.markAgo);
     }
-    if (store) {
+    if (store && o.bookmark) {
       const at = T0 - (o.bookmarkAgo ?? 6 * H);
       clock.t = at + MIN;   // answered a minute ago, as the store sees it: the timer has not committed it yet
       store.begin(scope, { from: { seq: 0, at: at - H }, through: { seq: 10, at }, answered_at: clock.t });

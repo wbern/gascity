@@ -302,14 +302,14 @@ function rememberAway(s: CatchUpStore, scope: string, key: string, away: AwayInf
 }
 const recalledAway = (s: CatchUpStore, scope: string, key: string): AwayInfo | undefined => awayReports.get(s)?.get(scope)?.find((r) => r.key === key)?.away;
 /** Said aloud, everything not covered in ONE short sentence (the spoken limit leaves no room for one sentence per stretch); text and structured keep every stretch. */
-function voiceCoverLine(list: readonly NotCovered[], now: number): string | undefined {
+export function voiceCoverLine(list: readonly NotCovered[], now: number): string | undefined {
   if (list.length <= 1) return list[0] ? notCoveredLine(list[0], now) : undefined;
   const from = Math.min(...list.map((n) => n.from)), since = sinceFor(now, from), n = list.reduce((sum, x) => sum + (x.merged ?? 1), 0);
   return `I didn't cover ${n} earlier stretches, back to ${relative(now - from)} ago${since ? `; say since ${since} for that` : "; that is older than a week"}.`;
 }
 
 /** One stretch the window does not cover, and the `since` that would reach it. */
-function notCoveredLine(n: NotCovered, now: number): string {
+export function notCoveredLine(n: NotCovered, now: number): string {
   const since = sinceFor(now, n.from);
   const ask = since ? `; say since ${since} for that` : "; that is older than a week";
   if (n.kind === "before_tracking") return `I didn't cover ${relative(now - n.from)} ago to ${relative(now - n.to)} ago, before I started noting when you were here${ask}.`;
