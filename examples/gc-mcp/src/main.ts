@@ -17,6 +17,7 @@ import { shellFromEnv } from "./shell.js";
 import { externalFromEnv } from "./external.js";
 import { VOICE_HOLD_MAX_S, VOICE_HOLD_MIN_S } from "./voice.js";
 import { checkRetiredFlags } from "./retired-flags.js";
+import { parseRecapLevel, recapLevelNotes } from "./recap-level.js";
 
 // Retired switches are checked first and all at once: one refused start names every offender, so a restart loop never has to find them one by one.
 {
@@ -209,13 +210,16 @@ try { catchUpOn = flag("GC_MCP_CATCH_UP", false); } catch (e) { console.error(`g
 console.error(`gc-mcp: catch up ${catchUpOn ? "ON (state catch-up-state.json)" : "off"}`);
 // GC_MCP_RECAP_AGENT (the agent ask_for_recap and catch_up's "dig deeper" offer asked) is removed. A host that still sets it (the infra renders it until its own follow-up lands) starts normally.
 if ((process.env.GC_MCP_RECAP_AGENT ?? "").trim()) console.error("gc-mcp: GC_MCP_RECAP_AGENT is removed and ignored; remove it");
-// Recap level, 0 (default) to 4: 0 leaves catch_up's results as they were; 1 adds the tightened needs-you and closed-session notice rules (recap S1). Anything else refuses to start.
+// Recap level, 0 (default) to 3: 0 leaves catch_up's results as they were; 1 adds the tightened needs-you and closed-session notice rules (recap S1); 2 adds the window from when the person was
+// last here, kept in recap-marks.json (recap S2); 3 is reserved for the facts-by-category shape (recap S3) and acts as 2 until then. Anything else refuses to start.
 let recapLevel = 0;
 {
-  const raw = (process.env.GC_MCP_RECAP_LEVEL ?? "").trim();
-  if (raw !== "") { if (!/^[0-4]$/.test(raw)) { console.error(`gc-mcp: GC_MCP_RECAP_LEVEL must be 0, 1, 2, 3 or 4 (got ${JSON.stringify(raw).slice(0, 40)})`); process.exit(2); } recapLevel = Number(raw); }
+  const parsed = parseRecapLevel(process.env.GC_MCP_RECAP_LEVEL);
+  if ("error" in parsed) { console.error(`gc-mcp: ${parsed.error}`); process.exit(2); }
+  recapLevel = parsed.level;
 }
 console.error(`gc-mcp: recap level ${recapLevel}`);
+for (const line of recapLevelNotes(recapLevel, { catchUp: catchUpOn, notices: attentionNotices })) console.error(`gc-mcp: ${line}`);
 
 const apiUrl = process.env.GC_MCP_API_URL ?? "http://127.0.0.1:8372";
 let city: string;
@@ -260,6 +264,7 @@ const { app } = createApp({
   stateFile: path.join(stateDir, "oauth-state.json"),
   replyStateFile: path.join(stateDir, "reply-state.json"),
   noticeStateFile: path.join(stateDir, "notice-state.json"),
+  recapMarksFile: path.join(stateDir, "recap-marks.json"),
   catchUpStateFile: path.join(stateDir, "catch-up-state.json"),
   tasksFile: path.join(stateDir, "tasks.json"),
   sendJournalFile: path.join(stateDir, "send-journal.json"),

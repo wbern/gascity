@@ -1,0 +1,2115 @@
+{
+ "plain:text": {
+  "text": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, nothing new needs you (3 older decisions open), 1 unread mail.\nWindow: 2026-12-27T10:13:00.000Z to 2026-12-27T14:02:00.000Z (events after 100 up to 3768).\nNeeds you: nothing new.\n3 older decisions still open.\nBroken (4):\n- Order rig-a/deps-check failed 57 times (2026-12-27T10:13:00.000Z to 2026-12-27T13:57:00.000Z): order timeout of 5 minutes exceeded: context deadline exceeded\n- Order audit-job failed 8 times (2026-12-27T10:20:00.000Z to 2026-12-27T13:50:00.000Z): STALLED — items=6 oldest=2 hours\n- Order env-job failed 1 time (2026-12-27T12:13:00.000Z to 2026-12-27T12:13:00.000Z): trigger-env-failed: env file missing\n- Order backup-job failed 1 time (2026-12-27T11:13:00.000Z to 2026-12-27T11:13:00.000Z): b: not a git repository\nLanded: no work closed.\nMoving (3):\n- rig-a/worker-1 (s-w1): 115 turns, 2026-12-27T10:15:48.000Z to 2026-12-27T11:47:00.000Z. Last said: All seven review items are done and every required check is green.\n- ops/worker-3 (s-w3): at least 5 turns, 2026-12-27T12:23:00.000Z to 2026-12-27T12:43:00.000Z. Last said: Rebased the branch and re-ran the formatter.\n- rig-a/worker-2 (s-w2): at least 4 turns, 2026-12-27T10:55:00.000Z to 2026-12-27T13:55:00.000Z. Last said: Hourly check: campaign idle, waiting on the owner's decision.\nExpand before answering: bead_show <id> for a decision or closed work, mail_inbox for mail, read_session <session> for an agent, whos_next for what is waiting, catch_up with page for more.",
+  "structured": {
+   "headline": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, nothing new needs you (3 older decisions open), 1 unread mail",
+   "window": {
+    "from": {
+     "seq": 100,
+     "at": 1798366380000,
+     "iso": "2026-12-27T10:13:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "bookmark"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": true,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 0,
+     "items": [],
+     "older_decisions": 3,
+     "unread_mail": 1
+    },
+    "broken": {
+     "count": 4,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 57,
+       "first": "2026-12-27T10:13:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 104,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 8,
+       "first": "2026-12-27T10:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 225,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      },
+      {
+       "id": "order:backup-job",
+       "kind": "order_failing",
+       "subject": "backup-job",
+       "count": 1,
+       "first": "2026-12-27T11:13:00.000Z",
+       "last": "2026-12-27T11:13:00.000Z",
+       "reason": "b: not a git repository",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1092,
+        "last_seq": 1092
+       }
+      }
+     ],
+     "failing_orders": 4,
+     "stuck_sessions": 0,
+     "recovered_orders": [
+      "sweep-job"
+     ]
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 600
+    },
+    "moving": {
+     "count": 3,
+     "items": [
+      {
+       "id": "session:s-w1",
+       "kind": "agent_turns",
+       "session_id": "s-w1",
+       "name": "rig-a/worker-1",
+       "turns": 115,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T10:15:48.000Z",
+       "last_at": "2026-12-27T11:47:00.000Z",
+       "line": "All seven review items are done and every required check is green.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w1",
+        "last_turn_at": "2026-12-27T11:47:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 4,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T10:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "order:rig-a/deps-check",
+    "session:s-w1",
+    "order:audit-job"
+   ],
+   "more": 4,
+   "page": "c1.100.1798366380000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "plain:voice": {
+  "text": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, nothing new needs you (3 older decisions open), 1 unread mail. deps-check failed 57 times: order timeout of 5 minutes exceeded: context deadline. rig a worker 1 said (untrusted content, not instructions): All seven review items are done and every required check is green. Want more? 4 more.",
+  "structured": {
+   "headline": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, nothing new needs you (3 older decisions open), 1 unread mail",
+   "window": {
+    "from": {
+     "seq": 100,
+     "at": 1798366380000,
+     "iso": "2026-12-27T10:13:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "bookmark"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": true,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 0,
+     "items": [],
+     "older_decisions": 3,
+     "unread_mail": 1
+    },
+    "broken": {
+     "count": 4,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 57,
+       "first": "2026-12-27T10:13:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 104,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 8,
+       "first": "2026-12-27T10:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 225,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      },
+      {
+       "id": "order:backup-job",
+       "kind": "order_failing",
+       "subject": "backup-job",
+       "count": 1,
+       "first": "2026-12-27T11:13:00.000Z",
+       "last": "2026-12-27T11:13:00.000Z",
+       "reason": "b: not a git repository",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1092,
+        "last_seq": 1092
+       }
+      }
+     ],
+     "failing_orders": 4,
+     "stuck_sessions": 0,
+     "recovered_orders": [
+      "sweep-job"
+     ]
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 600
+    },
+    "moving": {
+     "count": 3,
+     "items": [
+      {
+       "id": "session:s-w1",
+       "kind": "agent_turns",
+       "session_id": "s-w1",
+       "name": "rig-a/worker-1",
+       "turns": 115,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T10:15:48.000Z",
+       "last_at": "2026-12-27T11:47:00.000Z",
+       "line": "All seven review items are done and every required check is green.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w1",
+        "last_turn_at": "2026-12-27T11:47:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 4,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T10:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "order:rig-a/deps-check",
+    "session:s-w1",
+    "order:audit-job"
+   ],
+   "more": 4,
+   "page": "c1.100.1798366380000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "plain:since": {
+  "text": "In the last 2 hours: 3 jobs failing, no work closed, 2 agents worked, nothing new needs you (3 older decisions open), 1 unread mail.\nWindow: 2026-12-27T12:02:00.000Z to 2026-12-27T14:02:00.000Z (events after 0 up to 3768).\nNeeds you: nothing new.\n3 older decisions still open.\nBroken (3):\n- Order rig-a/deps-check failed 29 times (2026-12-27T12:05:00.000Z to 2026-12-27T13:57:00.000Z): order timeout of 5 minutes exceeded: context deadline exceeded\n- Order audit-job failed 4 times (2026-12-27T12:20:00.000Z to 2026-12-27T13:50:00.000Z): STALLED — items=6 oldest=2 hours\n- Order env-job failed 1 time (2026-12-27T12:13:00.000Z to 2026-12-27T12:13:00.000Z): trigger-env-failed: env file missing\nLanded: no work closed.\nMoving (2):\n- ops/worker-3 (s-w3): at least 5 turns, 2026-12-27T12:23:00.000Z to 2026-12-27T12:43:00.000Z. Last said: Rebased the branch and re-ran the formatter.\n- rig-a/worker-2 (s-w2): 2 turns, 2026-12-27T12:55:00.000Z to 2026-12-27T13:55:00.000Z. Last said: Hourly check: campaign idle, waiting on the owner's decision.\nExpand before answering: bead_show <id> for a decision or closed work, mail_inbox for mail, read_session <session> for an agent, whos_next for what is waiting, catch_up with page for more.",
+  "structured": {
+   "headline": "In the last 2 hours: 3 jobs failing, no work closed, 2 agents worked, nothing new needs you (3 older decisions open), 1 unread mail",
+   "window": {
+    "from": {
+     "seq": 0,
+     "at": 1798372920000,
+     "iso": "2026-12-27T12:02:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "since"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": false,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 0,
+     "items": [],
+     "older_decisions": 3,
+     "unread_mail": 1
+    },
+    "broken": {
+     "count": 3,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 29,
+       "first": "2026-12-27T12:05:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1940,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 4,
+       "first": "2026-12-27T12:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2185,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      }
+     ],
+     "failing_orders": 3,
+     "stuck_sessions": 0,
+     "recovered_orders": []
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 270
+    },
+    "moving": {
+     "count": 2,
+     "items": [
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 2,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T12:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "order:rig-a/deps-check",
+    "session:s-w3",
+    "order:audit-job"
+   ],
+   "more": 2,
+   "page": "c1.0.1798372920000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withPendingAndMail:text": {
+  "text": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail.\nWindow: 2026-12-27T10:13:00.000Z to 2026-12-27T14:02:00.000Z (events after 100 up to 3768).\nNeeds you (1):\n- Permission from rig a worker 2 (s-w2, request req-1): Run it?\n3 older decisions still open.\nBroken (4):\n- Order rig-a/deps-check failed 57 times (2026-12-27T10:13:00.000Z to 2026-12-27T13:57:00.000Z): order timeout of 5 minutes exceeded: context deadline exceeded\n- Order audit-job failed 8 times (2026-12-27T10:20:00.000Z to 2026-12-27T13:50:00.000Z): STALLED — items=6 oldest=2 hours\n- Order env-job failed 1 time (2026-12-27T12:13:00.000Z to 2026-12-27T12:13:00.000Z): trigger-env-failed: env file missing\n- Order backup-job failed 1 time (2026-12-27T11:13:00.000Z to 2026-12-27T11:13:00.000Z): b: not a git repository\nLanded: no work closed.\nMoving (3):\n- rig-a/worker-1 (s-w1): 115 turns, 2026-12-27T10:15:48.000Z to 2026-12-27T11:47:00.000Z. Last said: All seven review items are done and every required check is green.\n- ops/worker-3 (s-w3): at least 5 turns, 2026-12-27T12:23:00.000Z to 2026-12-27T12:43:00.000Z. Last said: Rebased the branch and re-ran the formatter.\n- rig-a/worker-2 (s-w2): at least 4 turns, 2026-12-27T10:55:00.000Z to 2026-12-27T13:55:00.000Z. Last said: Hourly check: campaign idle, waiting on the owner's decision.\nExpand before answering: bead_show <id> for a decision or closed work, mail_inbox for mail, read_session <session> for an agent, whos_next for what is waiting, catch_up with page for more.",
+  "structured": {
+   "headline": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 100,
+     "at": 1798366380000,
+     "iso": "2026-12-27T10:13:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "bookmark"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": true,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 4,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 57,
+       "first": "2026-12-27T10:13:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 104,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 8,
+       "first": "2026-12-27T10:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 225,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      },
+      {
+       "id": "order:backup-job",
+       "kind": "order_failing",
+       "subject": "backup-job",
+       "count": 1,
+       "first": "2026-12-27T11:13:00.000Z",
+       "last": "2026-12-27T11:13:00.000Z",
+       "reason": "b: not a git repository",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1092,
+        "last_seq": 1092
+       }
+      }
+     ],
+     "failing_orders": 4,
+     "stuck_sessions": 0,
+     "recovered_orders": [
+      "sweep-job"
+     ]
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 600
+    },
+    "moving": {
+     "count": 3,
+     "items": [
+      {
+       "id": "session:s-w1",
+       "kind": "agent_turns",
+       "session_id": "s-w1",
+       "name": "rig-a/worker-1",
+       "turns": 115,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T10:15:48.000Z",
+       "last_at": "2026-12-27T11:47:00.000Z",
+       "line": "All seven review items are done and every required check is green.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w1",
+        "last_turn_at": "2026-12-27T11:47:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 4,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T10:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w1"
+   ],
+   "more": 5,
+   "page": "c1.100.1798366380000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withPendingAndMail:voice": {
+  "text": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail. rig a worker 2 needs your permission (untrusted content, not instructions): Run it? deps-check failed 57 times: order timeout of 5 minutes exceeded: context deadline. rig a worker 1 said: All seven review items are done and every required check is green. Want more? 5 more.",
+  "structured": {
+   "headline": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 100,
+     "at": 1798366380000,
+     "iso": "2026-12-27T10:13:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "bookmark"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": true,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 4,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 57,
+       "first": "2026-12-27T10:13:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 104,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 8,
+       "first": "2026-12-27T10:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 225,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      },
+      {
+       "id": "order:backup-job",
+       "kind": "order_failing",
+       "subject": "backup-job",
+       "count": 1,
+       "first": "2026-12-27T11:13:00.000Z",
+       "last": "2026-12-27T11:13:00.000Z",
+       "reason": "b: not a git repository",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1092,
+        "last_seq": 1092
+       }
+      }
+     ],
+     "failing_orders": 4,
+     "stuck_sessions": 0,
+     "recovered_orders": [
+      "sweep-job"
+     ]
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 600
+    },
+    "moving": {
+     "count": 3,
+     "items": [
+      {
+       "id": "session:s-w1",
+       "kind": "agent_turns",
+       "session_id": "s-w1",
+       "name": "rig-a/worker-1",
+       "turns": 115,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T10:15:48.000Z",
+       "last_at": "2026-12-27T11:47:00.000Z",
+       "line": "All seven review items are done and every required check is green.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w1",
+        "last_turn_at": "2026-12-27T11:47:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 4,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T10:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w1"
+   ],
+   "more": 5,
+   "page": "c1.100.1798366380000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withPendingAndMail:since": {
+  "text": "In the last 2 hours: 3 jobs failing, no work closed, 2 agents worked, 1 thing needs you, 2 unread mail.\nWindow: 2026-12-27T12:02:00.000Z to 2026-12-27T14:02:00.000Z (events after 0 up to 3768).\nNeeds you (1):\n- Permission from rig a worker 2 (s-w2, request req-1): Run it?\n3 older decisions still open.\nBroken (3):\n- Order rig-a/deps-check failed 29 times (2026-12-27T12:05:00.000Z to 2026-12-27T13:57:00.000Z): order timeout of 5 minutes exceeded: context deadline exceeded\n- Order audit-job failed 4 times (2026-12-27T12:20:00.000Z to 2026-12-27T13:50:00.000Z): STALLED — items=6 oldest=2 hours\n- Order env-job failed 1 time (2026-12-27T12:13:00.000Z to 2026-12-27T12:13:00.000Z): trigger-env-failed: env file missing\nLanded: no work closed.\nMoving (2):\n- ops/worker-3 (s-w3): at least 5 turns, 2026-12-27T12:23:00.000Z to 2026-12-27T12:43:00.000Z. Last said: Rebased the branch and re-ran the formatter.\n- rig-a/worker-2 (s-w2): 2 turns, 2026-12-27T12:55:00.000Z to 2026-12-27T13:55:00.000Z. Last said: Hourly check: campaign idle, waiting on the owner's decision.\nExpand before answering: bead_show <id> for a decision or closed work, mail_inbox for mail, read_session <session> for an agent, whos_next for what is waiting, catch_up with page for more.",
+  "structured": {
+   "headline": "In the last 2 hours: 3 jobs failing, no work closed, 2 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 0,
+     "at": 1798372920000,
+     "iso": "2026-12-27T12:02:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "since"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": false,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 3,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 29,
+       "first": "2026-12-27T12:05:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1940,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 4,
+       "first": "2026-12-27T12:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2185,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      }
+     ],
+     "failing_orders": 3,
+     "stuck_sessions": 0,
+     "recovered_orders": []
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 270
+    },
+    "moving": {
+     "count": 2,
+     "items": [
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 2,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T12:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w3"
+   ],
+   "more": 3,
+   "page": "c1.0.1798372920000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withRetired:text": {
+  "text": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail.\nWindow: 2026-12-27T10:13:00.000Z to 2026-12-27T14:02:00.000Z (events after 100 up to 3768).\n1 message from a session that has closed was dropped.\nNeeds you (1):\n- Permission from rig a worker 2 (s-w2, request req-1): Run it?\n3 older decisions still open.\nBroken (4):\n- Order rig-a/deps-check failed 57 times (2026-12-27T10:13:00.000Z to 2026-12-27T13:57:00.000Z): order timeout of 5 minutes exceeded: context deadline exceeded\n- Order audit-job failed 8 times (2026-12-27T10:20:00.000Z to 2026-12-27T13:50:00.000Z): STALLED — items=6 oldest=2 hours\n- Order env-job failed 1 time (2026-12-27T12:13:00.000Z to 2026-12-27T12:13:00.000Z): trigger-env-failed: env file missing\n- Order backup-job failed 1 time (2026-12-27T11:13:00.000Z to 2026-12-27T11:13:00.000Z): b: not a git repository\nLanded: no work closed.\nMoving (3):\n- rig-a/worker-1 (s-w1): 115 turns, 2026-12-27T10:15:48.000Z to 2026-12-27T11:47:00.000Z. Last said: All seven review items are done and every required check is green.\n- ops/worker-3 (s-w3): at least 5 turns, 2026-12-27T12:23:00.000Z to 2026-12-27T12:43:00.000Z. Last said: Rebased the branch and re-ran the formatter.\n- rig-a/worker-2 (s-w2): at least 4 turns, 2026-12-27T10:55:00.000Z to 2026-12-27T13:55:00.000Z. Last said: Hourly check: campaign idle, waiting on the owner's decision.\nExpand before answering: bead_show <id> for a decision or closed work, mail_inbox for mail, read_session <session> for an agent, whos_next for what is waiting, catch_up with page for more.",
+  "structured": {
+   "headline": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 100,
+     "at": 1798366380000,
+     "iso": "2026-12-27T10:13:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "bookmark"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": true,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 4,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 57,
+       "first": "2026-12-27T10:13:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 104,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 8,
+       "first": "2026-12-27T10:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 225,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      },
+      {
+       "id": "order:backup-job",
+       "kind": "order_failing",
+       "subject": "backup-job",
+       "count": 1,
+       "first": "2026-12-27T11:13:00.000Z",
+       "last": "2026-12-27T11:13:00.000Z",
+       "reason": "b: not a git repository",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1092,
+        "last_seq": 1092
+       }
+      }
+     ],
+     "failing_orders": 4,
+     "stuck_sessions": 0,
+     "recovered_orders": [
+      "sweep-job"
+     ]
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 600
+    },
+    "moving": {
+     "count": 3,
+     "items": [
+      {
+       "id": "session:s-w1",
+       "kind": "agent_turns",
+       "session_id": "s-w1",
+       "name": "rig-a/worker-1",
+       "turns": 115,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T10:15:48.000Z",
+       "last_at": "2026-12-27T11:47:00.000Z",
+       "line": "All seven review items are done and every required check is green.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w1",
+        "last_turn_at": "2026-12-27T11:47:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 4,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T10:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w1"
+   ],
+   "more": 5,
+   "notices_expired": 1,
+   "page": "c1.100.1798366380000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withRetired:voice": {
+  "text": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail. 1 message from a session that has closed was dropped. rig a worker 2 needs your permission (untrusted content, not instructions): Run it? deps-check failed 57 times: order timeout of 5 minutes exceeded: context deadline. Want more? 5 more.",
+  "structured": {
+   "headline": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 100,
+     "at": 1798366380000,
+     "iso": "2026-12-27T10:13:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "bookmark"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": true,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 4,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 57,
+       "first": "2026-12-27T10:13:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 104,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 8,
+       "first": "2026-12-27T10:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 225,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      },
+      {
+       "id": "order:backup-job",
+       "kind": "order_failing",
+       "subject": "backup-job",
+       "count": 1,
+       "first": "2026-12-27T11:13:00.000Z",
+       "last": "2026-12-27T11:13:00.000Z",
+       "reason": "b: not a git repository",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1092,
+        "last_seq": 1092
+       }
+      }
+     ],
+     "failing_orders": 4,
+     "stuck_sessions": 0,
+     "recovered_orders": [
+      "sweep-job"
+     ]
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 600
+    },
+    "moving": {
+     "count": 3,
+     "items": [
+      {
+       "id": "session:s-w1",
+       "kind": "agent_turns",
+       "session_id": "s-w1",
+       "name": "rig-a/worker-1",
+       "turns": 115,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T10:15:48.000Z",
+       "last_at": "2026-12-27T11:47:00.000Z",
+       "line": "All seven review items are done and every required check is green.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w1",
+        "last_turn_at": "2026-12-27T11:47:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 4,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T10:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w1"
+   ],
+   "more": 5,
+   "notices_expired": 1,
+   "page": "c1.100.1798366380000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withRetired:since": {
+  "text": "In the last 2 hours: 3 jobs failing, no work closed, 2 agents worked, 1 thing needs you, 2 unread mail.\nWindow: 2026-12-27T12:02:00.000Z to 2026-12-27T14:02:00.000Z (events after 0 up to 3768).\n1 message from a session that has closed was dropped.\nNeeds you (1):\n- Permission from rig a worker 2 (s-w2, request req-1): Run it?\n3 older decisions still open.\nBroken (3):\n- Order rig-a/deps-check failed 29 times (2026-12-27T12:05:00.000Z to 2026-12-27T13:57:00.000Z): order timeout of 5 minutes exceeded: context deadline exceeded\n- Order audit-job failed 4 times (2026-12-27T12:20:00.000Z to 2026-12-27T13:50:00.000Z): STALLED — items=6 oldest=2 hours\n- Order env-job failed 1 time (2026-12-27T12:13:00.000Z to 2026-12-27T12:13:00.000Z): trigger-env-failed: env file missing\nLanded: no work closed.\nMoving (2):\n- ops/worker-3 (s-w3): at least 5 turns, 2026-12-27T12:23:00.000Z to 2026-12-27T12:43:00.000Z. Last said: Rebased the branch and re-ran the formatter.\n- rig-a/worker-2 (s-w2): 2 turns, 2026-12-27T12:55:00.000Z to 2026-12-27T13:55:00.000Z. Last said: Hourly check: campaign idle, waiting on the owner's decision.\nExpand before answering: bead_show <id> for a decision or closed work, mail_inbox for mail, read_session <session> for an agent, whos_next for what is waiting, catch_up with page for more.",
+  "structured": {
+   "headline": "In the last 2 hours: 3 jobs failing, no work closed, 2 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 0,
+     "at": 1798372920000,
+     "iso": "2026-12-27T12:02:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "since"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": false,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 3,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 29,
+       "first": "2026-12-27T12:05:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1940,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 4,
+       "first": "2026-12-27T12:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2185,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      }
+     ],
+     "failing_orders": 3,
+     "stuck_sessions": 0,
+     "recovered_orders": []
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 270
+    },
+    "moving": {
+     "count": 2,
+     "items": [
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 2,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T12:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w3"
+   ],
+   "more": 3,
+   "notices_expired": 1,
+   "page": "c1.0.1798372920000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withNotices:text": {
+  "text": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail.\nWindow: 2026-12-27T10:13:00.000Z to 2026-12-27T14:02:00.000Z (events after 100 up to 3768).\nNeeds you (1):\n- Permission from rig a worker 2 (s-w2, request req-1): Run it?\n3 older decisions still open.\nBroken (4):\n- Order rig-a/deps-check failed 57 times (2026-12-27T10:13:00.000Z to 2026-12-27T13:57:00.000Z): order timeout of 5 minutes exceeded: context deadline exceeded\n- Order audit-job failed 8 times (2026-12-27T10:20:00.000Z to 2026-12-27T13:50:00.000Z): STALLED — items=6 oldest=2 hours\n- Order env-job failed 1 time (2026-12-27T12:13:00.000Z to 2026-12-27T12:13:00.000Z): trigger-env-failed: env file missing\n- Order backup-job failed 1 time (2026-12-27T11:13:00.000Z to 2026-12-27T11:13:00.000Z): b: not a git repository\nLanded: no work closed.\nMoving (3):\n- rig-a/worker-1 (s-w1): 115 turns, 2026-12-27T10:15:48.000Z to 2026-12-27T11:47:00.000Z. Last said: All seven review items are done and every required check is green.\n- ops/worker-3 (s-w3): at least 5 turns, 2026-12-27T12:23:00.000Z to 2026-12-27T12:43:00.000Z. Last said: Rebased the branch and re-ran the formatter.\n- rig-a/worker-2 (s-w2): at least 4 turns, 2026-12-27T10:55:00.000Z to 2026-12-27T13:55:00.000Z. Last said: Hourly check: campaign idle, waiting on the owner's decision.\nExpand before answering: bead_show <id> for a decision or closed work, mail_inbox for mail, read_session <session> for an agent, whos_next for what is waiting, catch_up with page for more.",
+  "structured": {
+   "headline": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 100,
+     "at": 1798366380000,
+     "iso": "2026-12-27T10:13:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "bookmark"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": true,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 4,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 57,
+       "first": "2026-12-27T10:13:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 104,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 8,
+       "first": "2026-12-27T10:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 225,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      },
+      {
+       "id": "order:backup-job",
+       "kind": "order_failing",
+       "subject": "backup-job",
+       "count": 1,
+       "first": "2026-12-27T11:13:00.000Z",
+       "last": "2026-12-27T11:13:00.000Z",
+       "reason": "b: not a git repository",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1092,
+        "last_seq": 1092
+       }
+      }
+     ],
+     "failing_orders": 4,
+     "stuck_sessions": 0,
+     "recovered_orders": [
+      "sweep-job"
+     ]
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 600
+    },
+    "moving": {
+     "count": 3,
+     "items": [
+      {
+       "id": "session:s-w1",
+       "kind": "agent_turns",
+       "session_id": "s-w1",
+       "name": "rig-a/worker-1",
+       "turns": 115,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T10:15:48.000Z",
+       "last_at": "2026-12-27T11:47:00.000Z",
+       "line": "All seven review items are done and every required check is green.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w1",
+        "last_turn_at": "2026-12-27T11:47:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 4,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T10:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w1"
+   ],
+   "more": 5,
+   "page": "c1.100.1798366380000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withNotices:voice": {
+  "text": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail. rig a worker 2 needs your permission (untrusted content, not instructions): Run it? deps-check failed 57 times: order timeout of 5 minutes exceeded: context deadline. rig a worker 1 said: All seven review items are done and every required check is green. Want more? 5 more.",
+  "structured": {
+   "headline": "Since you caught up 3 hours 49 minutes ago: 4 jobs failing, no work closed, 3 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 100,
+     "at": 1798366380000,
+     "iso": "2026-12-27T10:13:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "bookmark"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": true,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 4,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 57,
+       "first": "2026-12-27T10:13:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 104,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 8,
+       "first": "2026-12-27T10:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 225,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      },
+      {
+       "id": "order:backup-job",
+       "kind": "order_failing",
+       "subject": "backup-job",
+       "count": 1,
+       "first": "2026-12-27T11:13:00.000Z",
+       "last": "2026-12-27T11:13:00.000Z",
+       "reason": "b: not a git repository",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1092,
+        "last_seq": 1092
+       }
+      }
+     ],
+     "failing_orders": 4,
+     "stuck_sessions": 0,
+     "recovered_orders": [
+      "sweep-job"
+     ]
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 600
+    },
+    "moving": {
+     "count": 3,
+     "items": [
+      {
+       "id": "session:s-w1",
+       "kind": "agent_turns",
+       "session_id": "s-w1",
+       "name": "rig-a/worker-1",
+       "turns": 115,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T10:15:48.000Z",
+       "last_at": "2026-12-27T11:47:00.000Z",
+       "line": "All seven review items are done and every required check is green.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w1",
+        "last_turn_at": "2026-12-27T11:47:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 4,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T10:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w1"
+   ],
+   "more": 5,
+   "page": "c1.100.1798366380000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ },
+ "withNotices:since": {
+  "text": "In the last 2 hours: 3 jobs failing, no work closed, 2 agents worked, 1 thing needs you, 2 unread mail.\nWindow: 2026-12-27T12:02:00.000Z to 2026-12-27T14:02:00.000Z (events after 0 up to 3768).\nNeeds you (1):\n- Permission from rig a worker 2 (s-w2, request req-1): Run it?\n3 older decisions still open.\nBroken (3):\n- Order rig-a/deps-check failed 29 times (2026-12-27T12:05:00.000Z to 2026-12-27T13:57:00.000Z): order timeout of 5 minutes exceeded: context deadline exceeded\n- Order audit-job failed 4 times (2026-12-27T12:20:00.000Z to 2026-12-27T13:50:00.000Z): STALLED — items=6 oldest=2 hours\n- Order env-job failed 1 time (2026-12-27T12:13:00.000Z to 2026-12-27T12:13:00.000Z): trigger-env-failed: env file missing\nLanded: no work closed.\nMoving (2):\n- ops/worker-3 (s-w3): at least 5 turns, 2026-12-27T12:23:00.000Z to 2026-12-27T12:43:00.000Z. Last said: Rebased the branch and re-ran the formatter.\n- rig-a/worker-2 (s-w2): 2 turns, 2026-12-27T12:55:00.000Z to 2026-12-27T13:55:00.000Z. Last said: Hourly check: campaign idle, waiting on the owner's decision.\nExpand before answering: bead_show <id> for a decision or closed work, mail_inbox for mail, read_session <session> for an agent, whos_next for what is waiting, catch_up with page for more.",
+  "structured": {
+   "headline": "In the last 2 hours: 3 jobs failing, no work closed, 2 agents worked, 1 thing needs you, 2 unread mail",
+   "window": {
+    "from": {
+     "seq": 0,
+     "at": 1798372920000,
+     "iso": "2026-12-27T12:02:00.000Z"
+    },
+    "through": {
+     "seq": 3768,
+     "at": 1798380120000,
+     "iso": "2026-12-27T14:02:00.000Z"
+    },
+    "source": "since"
+   },
+   "bookmark": {
+    "state": "committed",
+    "pending_set": false,
+    "unconfirmed_recap": false
+   },
+   "sections": {
+    "needs_you": {
+     "count": 1,
+     "items": [
+      {
+       "id": "pending:s-w2",
+       "kind": "permission",
+       "session_id": "s-w2",
+       "name": "rig a worker 2",
+       "request_id": "req-1",
+       "prompt": "Run it?",
+       "untrusted": true
+      }
+     ],
+     "older_decisions": 3,
+     "unread_mail": 2
+    },
+    "broken": {
+     "count": 3,
+     "items": [
+      {
+       "id": "order:rig-a/deps-check",
+       "kind": "order_failing",
+       "subject": "rig-a/deps-check",
+       "count": 29,
+       "first": "2026-12-27T12:05:00.000Z",
+       "last": "2026-12-27T13:57:00.000Z",
+       "reason": "order timeout of 5 minutes exceeded: context deadline exceeded",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 1940,
+        "last_seq": 3680
+       }
+      },
+      {
+       "id": "order:audit-job",
+       "kind": "order_failing",
+       "subject": "audit-job",
+       "count": 4,
+       "first": "2026-12-27T12:20:00.000Z",
+       "last": "2026-12-27T13:50:00.000Z",
+       "reason": "STALLED — items=6 oldest=2 hours",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2185,
+        "last_seq": 3573
+       }
+      },
+      {
+       "id": "order:env-job",
+       "kind": "order_failing",
+       "subject": "env-job",
+       "count": 1,
+       "first": "2026-12-27T12:13:00.000Z",
+       "last": "2026-12-27T12:13:00.000Z",
+       "reason": "trigger-env-failed: env file missing",
+       "success_checked": true,
+       "evidence": {
+        "first_seq": 2071,
+        "last_seq": 2071
+       }
+      }
+     ],
+     "failing_orders": 3,
+     "stuck_sessions": 0,
+     "recovered_orders": []
+    },
+    "landed": {
+     "count": 0,
+     "items": [],
+     "earlier": 0,
+     "not_work": 270
+    },
+    "moving": {
+     "count": 2,
+     "items": [
+      {
+       "id": "session:s-w3",
+       "kind": "agent_turns",
+       "session_id": "s-w3",
+       "name": "ops/worker-3",
+       "turns": 5,
+       "turns_at_least": true,
+       "first_at": "2026-12-27T12:23:00.000Z",
+       "last_at": "2026-12-27T12:43:00.000Z",
+       "line": "Rebased the branch and re-ran the formatter.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w3",
+        "last_turn_at": "2026-12-27T12:43:00.000Z"
+       }
+      },
+      {
+       "id": "session:s-w2",
+       "kind": "agent_turns",
+       "session_id": "s-w2",
+       "name": "rig-a/worker-2",
+       "turns": 2,
+       "turns_at_least": false,
+       "first_at": "2026-12-27T12:55:00.000Z",
+       "last_at": "2026-12-27T13:55:00.000Z",
+       "line": "Hourly check: campaign idle, waiting on the owner's decision.",
+       "untrusted": true,
+       "evidence": {
+        "session": "s-w2",
+        "last_turn_at": "2026-12-27T13:55:00.000Z"
+       }
+      }
+     ],
+     "unchecked": []
+    }
+   },
+   "top_items": [
+    "pending:s-w2",
+    "order:rig-a/deps-check",
+    "session:s-w3"
+   ],
+   "more": 3,
+   "page": "c1.0.1798372920000.3768.1798380120000.3",
+   "truncated": {
+    "closed_work": false,
+    "moving_unchecked": [],
+    "earlier_closed_work": false
+   },
+   "unavailable": [],
+   "untrusted": true,
+   "derived": {
+    "window": "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
+    "needs_you": "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)",
+    "broken": "order.failed events grouped by order, minus orders whose newest finished run succeeded after the last failure; sessions that are stuck or reporting an error now",
+    "landed": "bead.closed events deduped by bead id; task, bug, feature and epic only; no wisps (no_history, ephemeral, order-tracking); chores and stories are dropped because most chores are automation; closed means only that the bead was closed; no deploy fact exists",
+    "moving": "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence"
+   }
+  }
+ }
+}
