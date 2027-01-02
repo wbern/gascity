@@ -15,7 +15,7 @@ import { assistantTurnsOf, type Turn } from "./voice.js";
 import { checkRecovered, groupFailures, RECOVERY_CHECK_MAX, type FailureGroup } from "./order-failures.js";
 import { type CatchUpStore, type CatchUpState, type GapNext, type Mark, type Range } from "./catch-up-state.js";
 import {
-  CLOSED_BUDGET_MS, CLOSED_MAX_EVENTS, FAILED_BUDGET_MS, FAILED_MAX_EVENTS, FIRST_WINDOW_MS, MAX_WINDOW_MS, hardBudget, leg, readEventsBetween, readHead, type Hard, type Leg,
+  CLOSED_BUDGET_MS, CLOSED_MAX_EVENTS, FAILED_BUDGET_MS, FAILED_MAX_EVENTS, MAX_WINDOW_MS, hardBudget, leg, readEventsBetween, readHead, type Hard, type Leg,
 } from "./catch-up-read.js";
 import {
   TRANSCRIPT_PARALLEL, TRANSCRIPT_TIMEOUT_MS, buildBroken, buildLanded, buildMoving, buildNeedsYou, itemsOf, movingCandidates, sectionViews,
@@ -31,7 +31,7 @@ import { SECTION_LIST_MAX } from "./catch-up-sections.js";
 import {
   NO_EARLIER_RECAP, TOP_ITEMS, utcLabel, UNCONFIRMED_SENTENCE, andList, decodePage, encodePage, fitVoice, headlineParts, pageVoice, ranked, relative, textBody, EXPAND_HINT, type Missing,
 } from "./catch-up-shape.js";
-import { planAway, sinceFor, type AwayPlan, type NotCovered } from "./catch-up-window.js";
+import { decideWindow, sinceFor, type AwayPlan, type NotCovered, type StartSource } from "./catch-up-window.js";
 import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
 import type { WriteCtx } from "./writes.js";
 
@@ -44,7 +44,7 @@ const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } 
 export const CATCH_UP_DESCRIPTION = "Use when the person asks what did I miss, how's it going, how are things, how have things been, is anything going on, anything new, what's up, catch me up, or what happened while I was away. Recaps what changed since they last caught up, remembered across their apps: what needs them, what broke, what closed, who worked. Pass format voice when speaking. page from the result gives more; since (like 2h) sets the window; repeat says the last recap again.";
 
 /** Where the window started: what the answer says about the bookmark. */
-type Source = "bookmark" | "first_use" | "unavailable" | "no_bookmark" | "since" | "repeat" | "away" | "recent";
+type Source = StartSource | "repeat";
 
 interface Window { from: Mark; through: Mark; source: Source; cappedAtWeek: boolean; logReset: boolean }
 
@@ -436,46 +436,30 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
       // ---- the window of a default answer, or of since
       const through: Mark = { seq: head, at: nowMs };
       let sinceMs: number | undefined;
-      let win: Window;
-      let bookmarkState: "committed" | "first_use" | "unavailable" | "none";
       const usable = !!store && store.enabled && !!scope;
       const committed = usable ? state?.committed ?? null : null;
       // Level 2 (recap S2): the window starts where the newest absence began, when that is later than the bookmark. `since` ignores the marks.
       const marksScope = l2 ? d.recapMarks!.scopeOf(who?.principal ?? who?.client) : undefined;
       const marksOff = l2 && !d.recapMarks!.enabled;
       const marksView = l2 && marksScope && a?.since === undefined ? d.recapMarks!.view(marksScope) : undefined;
-      const resetLog = !!committed && head < committed.seq;
-      const plan: AwayPlan | undefined = usable && marksView ? planAway(nowMs, committed ? (resetLog ? { seq: 0, at: committed.at } : committed) : null, marksView) : undefined;
       if (a?.since !== undefined) {
         sinceMs = parseSince(a.since);
         if (sinceMs === undefined) return error("since must look like 30m, 2h or 1d, from 1 minute to 7 days.", "invalid_since");
-        win = { from: { seq: 0, at: nowMs - sinceMs }, through, source: "since", cappedAtWeek: false, logReset: false };
-        bookmarkState = usable ? (committed ? "committed" : "first_use") : store && !store.enabled ? "unavailable" : "none";
-      } else if (plan) {
-        if (resetLog) console.error(`gc-mcp: catch up: the event log was reset (head ${head} is below the bookmark ${committed!.seq}); reading by time`);
-        win = { from: plan.from, through, source: plan.source, cappedAtWeek: plan.cappedAtWeek, logReset: resetLog };
-        bookmarkState = committed ? "committed" : "first_use";
-      } else if (committed) {
-        const reset = head < committed.seq;
-        if (reset) console.error(`gc-mcp: catch up: the event log was reset (head ${head} is below the bookmark ${committed.seq}); reading by time`);
-        const base: Mark = reset ? { seq: 0, at: committed.at } : committed;
-        const capped = base.at < nowMs - MAX_WINDOW_MS;
-        win = { from: capped ? { seq: 0, at: nowMs - MAX_WINDOW_MS } : base, through, source: "bookmark", cappedAtWeek: capped, logReset: reset };
-        bookmarkState = "committed";
-      } else {
-        const source: Source = usable ? "first_use" : store && !store.enabled ? "unavailable" : "no_bookmark";
-        win = { from: { seq: 0, at: nowMs - FIRST_WINDOW_MS }, through, source, cappedAtWeek: false, logReset: false };
-        bookmarkState = usable ? "first_use" : source === "unavailable" ? "unavailable" : "none";
       }
+      // The one rule that says where the window starts (also used by catch_up_status).
+      const decided = decideWindow({ now: nowMs, usable, storeOff: !!store && !store.enabled, committed, head, ...(marksView ? { marksView } : {}), ...(sinceMs !== undefined ? { sinceMs } : {}), gap: state?.gap ?? null });
+      const plan: AwayPlan | undefined = decided.plan;
+      if (decided.logReset) console.error(`gc-mcp: catch up: the event log was reset (head ${head} is below the bookmark ${committed!.seq}); reading by time`);
+      const win: Window = { from: decided.from, through, source: decided.source, cappedAtWeek: decided.cappedAtWeek, logReset: decided.logReset };
+      const bookmarkState = decided.bookmark;
       const gap = win.source === "bookmark" && !win.logReset ? state?.gap ?? undefined : undefined;
       let g = await gatherCached(win, gap, true);
-      let gapBeforeAt: number | undefined;
+      const gapBeforeAt = decided.gapBeforeAt;
       if (plan) {
         // The stored closed-work gap: what lies inside this window is read by it, what lies before `from` is named as not covered; either way it is cleared when the answer commits.
         const sg = state?.gap;
         if (sg) {
           g = { ...g, gapNext: { ...(g.gapNext ?? {}), read_through: sg.from } };
-          if (sg.from.at < win.from.at) gapBeforeAt = win.from.at;
         }
       }
       if (marksOff) g = { ...g, unavailable: [...g.unavailable, "when you were last here"] };
