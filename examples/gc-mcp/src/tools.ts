@@ -32,6 +32,8 @@ import type { CatchUpStore } from "./catch-up-state.js";
 import { buildWhosNextTool } from "./whos-next.js";
 import { whatsNewFull } from "./whats-new-full.js";
 import { buildCatchUpTools } from "./catch-up.js";
+import type { RecapMarks } from "./recap-marks.js";
+import { withRecapMarks } from "./recap-heard.js";
 
 /** What a client sees of a tool: everything in tools/list. A frozen tool's definition is a module-level constant of this type that reads no Deps. */
 export interface ToolDefinition {
@@ -72,6 +74,7 @@ export interface Deps {
   // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
   recapLevel?: number;          // GC_MCP_RECAP_LEVEL (default 0): 1 = recap S1 (needs-you limited to what the person must act on; closed sessions' notices retired); 0 leaves catch_up results as they were
   whatsNewFull?: boolean;       // GC_MCP_WHATS_NEW_FULL (default OFF): whats_new walks the whole window, counts it honestly and names failing orders (src/whats-new-full.ts)
+  recapMarks?: RecapMarks;      // recap-marks.json (GC_MCP_RECAP_LEVEL >= 2): when the person was last here and which agents they heard; set by createApp only at level 2 or more
   catchUpOn?: boolean;          // GC_MCP_CATCH_UP (default OFF): the per-owner catch-up bookmark (src/catch-up-state.ts)
   catchUp?: CatchUpStore;       // catch-up-state.json; set by createApp only when the flag is on, so flag off never reads or writes the file
   catalog?: boolean;            // GC_MCP_CATALOG: the skills catalog and one agent's configuration (src/catalog.ts)
@@ -271,7 +274,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
   ];
   // Write tools: listed only for a token that holds gc:write, only while writes are enabled and not switched off (WRITES_DISABLED).
   // The handlers re-check everything, so a stale listing cannot send anything.
-  if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return withCliEquivalent(withSeenMarking(reads, d.noticeStore, d, who));
+  if (!d.writes?.active || !who || !who.scopes.includes(WRITE_SCOPE)) return withCliEquivalent(withRecapMarks(withSeenMarking(reads, d.noticeStore, d, who), d, who));
   const gate = d.writes;
   const DOMAIN_ANN: Record<DomainOp, ToolDef["annotations"]> = {
     mail_send: WRITE_ANN, mail_reply: WRITE_ANN, bead_sling: WRITE_ANN,
@@ -346,5 +349,5 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     });
   }
   const writes = [...writeTools, ...(d.shell ? [buildShellTool(d.shell, who)] : []), ...(d.external ? buildExternalTools(d.external, who, d.unified) : [])];
-  return withCliEquivalent(withSeenMarking([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])], d.noticeStore, d, who));
+  return withCliEquivalent(withRecapMarks(withSeenMarking([...reads, ...writes, ...(d.stepup ? buildStepUpTools(d.stepup, who) : [])], d.noticeStore, d, who), d, who));
 }

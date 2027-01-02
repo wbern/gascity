@@ -70,14 +70,18 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(set.err.split("\n").filter((l) => l.includes("GC_MCP_RECAP_AGENT"))).toEqual(["gc-mcp: GC_MCP_RECAP_AGENT is removed and ignored; remove it"]);
     expect(startMain({ ...on, GC_MCP_RECAP_AGENT: "bad;name" }).err).not.toContain("must be a plain session name");   // the old name check is gone with the setting
   }, 60_000);
-  it("recap level: 0 by default and logged; 0 to 4 are accepted; anything else refuses to start naming the variable", () => {
+  it("recap level: 0 by default and logged; 0 to 3 are accepted; anything else (4 included, G4) refuses to start naming the variable", () => {
     expect(startMain({}).err).toContain("gc-mcp: recap level 0");
     expect(startMain({ GC_MCP_RECAP_LEVEL: "1" }).err).toContain("gc-mcp: recap level 1");
-    expect(startMain({ GC_MCP_RECAP_LEVEL: "4" }).err).toContain("gc-mcp: recap level 4");
-    for (const bad of ["5", "-1", "one", "1.5"]) {
+    const two = startMain({ GC_MCP_RECAP_LEVEL: "2" }).err;
+    expect(two).toContain("gc-mcp: recap level 2");
+    expect(two).toContain("GC_MCP_CATCH_UP is off, so the since-you-were-last-here window has no effect");
+    expect(startMain({ GC_MCP_RECAP_LEVEL: "2", GC_MCP_CATCH_UP: "1" }).err).not.toContain("has no effect");
+    expect(startMain({ GC_MCP_RECAP_LEVEL: "3" }).err).toContain("gc-mcp: recap level 3");
+    for (const bad of ["4", "5", "-1", "one", "1.5"]) {
       const r = startMain({ GC_MCP_RECAP_LEVEL: bad });
       expect(r.code, bad).toBe(2);
-      expect(r.err).toContain("GC_MCP_RECAP_LEVEL must be 0, 1, 2, 3 or 4");
+      expect(r.err).toContain("GC_MCP_RECAP_LEVEL must be 0, 1, 2 or 3");
     }
   }, 60_000);
   it("voice hold and quiet follow: off when unset, stated in the log, and a value out of range or a typo refuses to start naming the variable", () => {
