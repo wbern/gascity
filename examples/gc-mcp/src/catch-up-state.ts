@@ -91,7 +91,7 @@ export class CatchUpStore {
   private health: SaveHealth;
   private now: () => number;
   private onError: (message: string) => void;
-  /** Per scope, the `through` time of the newest recap known to have been heard. In memory only: a restart falls back to the stored newest recap (confirmed or not), which can cost one repeat. */
+  /** Per scope, the `through` time of the newest CONFIRMED recap that a newer, timer-committed one has since replaced in `last_recap`. In memory only: a restart forgets it, which can cost one repeat. */
   private heard = new Map<string, number>();
 
   constructor(private o: CatchUpStoreOptions) {
@@ -164,7 +164,6 @@ export class CatchUpStore {
     if (this.off) return false;
     const r = this.fresh(scope);
     if (this.off || !r?.last_recap || r.last_recap.confirmed) return false;
-    this.noteHeard(scope, r.last_recap.through.at);
     return this.save({ ...r, last_recap: { ...r.last_recap, confirmed: true }, updated_at: this.now() });
   }
 
@@ -191,7 +190,6 @@ export class CatchUpStore {
     if (this.off) return;
     const r = this.fresh(scope);
     if (!r?.pending || (call.tool === "catch_up" && !call.page)) return;
-    this.noteHeard(scope, r.pending.through.at);
     this.save(commitPending(r, true, this.now()));
     this.committed(scope, true);
   }

@@ -112,7 +112,7 @@ describe("L4: what these results told", () => {
     }
     expect(seen).toEqual([["Night work."], [], []]);
   });
-  it("a reply that was lost on the way (the next call never came) is told again, not dropped", async () => {
+  it("what the last call told is settled by the next call", async () => {
     const w = world(base({ turns: [a("Old.", T0 - 7 * H), a("Night work.", T0 - 5 * H), u("one", T0 - 12 * MIN), a("Answer. " + "word ".repeat(400), T0 - 10 * MIN)], markAgo: 6 * H }));
     expect(texts(await w.tool("latest_reply").handler({ session: "devops" }))).toEqual(["Night work."]);
     expect(texts(await w.tool("latest_reply").handler({ session: "devops" }))).toEqual([]);   // this call is the "next call": it settles the first

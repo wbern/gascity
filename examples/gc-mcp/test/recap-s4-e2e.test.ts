@@ -65,3 +65,15 @@ describe.each([2, 3])("recap level %i, the switch on, over HTTP", (level) => {
     expect(init.result.instructions).not.toContain("earlier_unheard");
   });
 });
+
+describe("the instruction line needs the marks", () => {
+  it("the switch on at recap level 1 (no marks file is read): no field and no instruction line", async () => {
+    const recapMarksFile = marksFile();
+    s = await boot({ writes: { enabled: true }, now: () => T0, callsPerMinute: 1000, recapMarksFile, catchUpStateFile: path.join(tmp!, "catch-up-state.json"), deps: { ...supervisor(), recapLevel: 1, catchUpOn: true, recapBeforeReply: true } });
+    const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
+    await s.call(tok, "send_to_session", { session: "helper", text: "Deploy please" });
+    expect(JSON.stringify(await s.call(tok, "latest_reply", { session: "helper" }))).not.toContain("earlier_unheard");
+    const init = await s.rpc(tok, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    expect(init.result.instructions).not.toContain("earlier_unheard");
+  });
+});
