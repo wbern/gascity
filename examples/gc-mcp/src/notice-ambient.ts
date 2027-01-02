@@ -106,7 +106,7 @@ export class AmbientNotices {
     const now = this.o.now();
     if (this.lastCallAt === undefined || now < this.lastCallAt || now - this.lastCallAt >= CALL_GAP_MS) {   // a clock that stepped back starts a new call
       this.callStart = now;
-      const kept = this.o.keepAcrossGaps ? [...this.items.values()].filter((i) => !i.seen && now >= i.at && now - i.at < KEEP_MS).map((i) => (i.kind === "question" ? { ...i, unconfirmed: true } : i)) : [];
+      const kept = this.o.keepAcrossGaps ? [...this.items.values()].filter((i) => !i.seen && now - i.at < KEEP_MS).map((i) => (i.kind === "question" ? { ...i, unconfirmed: true } : i)) : [];
       this.items.clear();
       for (const i of kept) this.items.set(i.id, i);
       this.known.clear();
@@ -166,11 +166,13 @@ export class AmbientNotices {
         const decisions = decide(pending, cleared, sessions);
         // Evidence that a kept question is still open: its session's newest event is a pending at or after the question.
         for (const i of this.items.values()) if (i.unconfirmed && i.session && (() => { const dec = decisions.get(i.session!); return dec?.pending === true && dec.seq >= i.seq; })()) i.unconfirmed = false;
+        const replaced = new Set<string>();
         for (const [session, dec] of decisions) {
           seqs.push(dec.seq);
+          for (const i of this.items.values()) if (i.kind === "question" && i.session === session && i.seq < dec.seq && dec.pending) replaced.add(session);
           // A later event over an older pending ends it: dropped while unannounced, otherwise seen.
           for (const i of [...this.items.values()]) if (i.kind === "question" && i.session === session && i.seq < dec.seq) { if (i.announced) i.seen = true; else this.items.delete(i.id); }
-          if (!dec.pending || dec.at < callStart) continue;
+          if (!dec.pending || (dec.at < callStart && !replaced.has(session))) continue;   // one asked during the gap counts when it replaces a kept question
           const item = this.question(d, session, dec.name, dec.seq, dec.at);
           if (item) found.push(item);
         }
@@ -210,7 +212,7 @@ export class AmbientNotices {
   private waiting(d: Deps, scope: readonly string[], o: { skipSession?: string; announcedToo?: boolean } = {}): AmbientItem[] {
     const open = new Set((d.markers?.openFor(scope, MAX_OPEN_SENDS) ?? []).map((h) => h.session));
     return [...this.items.values()]
-      .filter((i) => !i.seen && !i.unconfirmed && (o.announcedToo || !i.announced) && (i.kind !== "question" || (i.session !== o.skipSession && !open.has(i.session!) && d.noticeStore?.get(needsYouId(i.seq)) === undefined)))
+      .filter((i) => !i.seen && !i.unconfirmed && (o.announcedToo || !i.announced) && (i.kind !== "question" || (i.session !== o.skipSession && (this.o.keepAcrossGaps || !open.has(i.session!)) && d.noticeStore?.get(needsYouId(i.seq)) === undefined)))
       .sort((a, b) => AMBIENT_RANK[a.kind] - AMBIENT_RANK[b.kind] || a.at - b.at || a.seq - b.seq);
   }
 
@@ -238,17 +240,21 @@ export class AmbientNotices {
   waitingFor(d: Deps, scope: readonly string[], skipSession?: string): AmbientItem[] { return this.waiting(d, scope, { skipSession, announcedToo: true }); }
   /** Pacing `one`: how the item stands now: unseen (still waiting), seen (delivered), or gone (the call ended or its question cleared). */
   stateOf(id: string): "unseen" | "seen" | undefined { const i = this.items.get(id); return i ? (i.seen ? "seen" : "unseen") : undefined; }
+  /** Event seqs of questions delivered here: the same pending arriving later as the person's own needs_you item is the same question, already heard. */
+  private heard = new Set<number>();
+  heardQuestion(seq: number): boolean { return this.heard.has(seq); }
   /** Pacing `one`: deliver this item (whos_next chose it): marked seen. */
   take(id: string): { text: string; view: AmbientView } | undefined {
     const i = this.items.get(id);
     if (!i || i.seen) return undefined;
     i.announced = true; i.seen = true;
+    if (i.kind === "question") { this.heard.add(i.seq); while (this.heard.size > 200) this.heard.delete(this.heard.values().next().value!); }
     return { text: `${this.phrase(i, "read")}.`, view: this.view(i, false) };
   }
   /** Pacing `one`: the questions kept across a call gap that no read has confirmed yet, by spoken name. whos_next says it cannot confirm them; nothing else mentions them. */
   unconfirmed(d: Deps, scope: readonly string[]): string[] {
     const open = new Set((d.markers?.openFor(scope, MAX_OPEN_SENDS) ?? []).map((h) => h.session));
-    return [...this.items.values()].filter((i) => !i.seen && i.unconfirmed && !open.has(i.session ?? "") && readVerdict(d, undefined, asRef(i.agent, i.session)).ok).map((i) => this.name(i));
+    return [...this.items.values()].filter((i) => !i.seen && i.unconfirmed && (this.o.keepAcrossGaps || !open.has(i.session ?? "")) && readVerdict(d, undefined, asRef(i.agent, i.session)).ok).map((i) => this.name(i));
   }
   /** The spoken name of the item's agent. */
   label(i: AmbientItem): string { return this.name(i); }

@@ -40,7 +40,7 @@ export interface Waiter { id: string; kind: WaitKind; agent: string; session?: s
 
 /** One agent with something waiting, at its best item. */
 export interface PacedEntry {
-  key: string; agent: string; short: string; session?: string; kinds: WaitKind[]; kindOf: Record<string, WaitKind>; ids: string[]; blockingIds: string[]; updates: number;
+  key: string; agent: string; short: string; session?: string; kinds: WaitKind[]; kindOf: Record<string, WaitKind>; ids: string[]; blockingIds: string[]; blockedSince: number; updates: number;
   blocked: boolean; earlier: boolean; first: Waiter; again: boolean;
 }
 
@@ -63,14 +63,14 @@ export function entriesOf(waiters: readonly Waiter[], pickedSession?: string): P
   for (const w of sorted) {
     let e = w.session !== undefined ? bySession.get(w.session) : byQual.get(low(w.qual ?? w.agent));
     if (!e) {
-      e = { key: w.session ?? `name:${low(w.qual ?? w.agent)}`, agent: clean(w.agent), short: "", ...(w.session !== undefined ? { session: w.session } : {}), kinds: [], kindOf: {}, ids: [], blockingIds: [], updates: 0, blocked: false, earlier: false, first: w, again: false };
+      e = { key: w.session ?? `name:${low(w.qual ?? w.agent)}`, agent: clean(w.agent), short: "", ...(w.session !== undefined ? { session: w.session } : {}), kinds: [], kindOf: {}, ids: [], blockingIds: [], blockedSince: 0, updates: 0, blocked: false, earlier: false, first: w, again: false };
       if (w.session !== undefined) bySession.set(w.session, e);
       byQual.set(low(w.qual ?? w.agent), e);   // a question of devops (a session) and mail from devops (none) are one agent
       out.push(e);
     }
     e.updates++; e.ids.push(w.id); e.kindOf[w.id] = w.kind;
     if (!e.kinds.includes(w.kind)) e.kinds.push(w.kind);
-    if (w.kind === "needs_you" || w.kind === "question") { e.blocked = true; e.blockingIds.push(w.id); }
+    if (w.kind === "needs_you" || w.kind === "question") { e.blocked = true; e.blockingIds.push(w.id); e.blockedSince = Math.max(e.blockedSince, w.since); }
     if (w.earlier) e.earlier = true;
   }
   const lasts = out.map((e) => clip(clean(lastSegment(e.agent)), SHORT_NAME_MAX).toLowerCase());
@@ -103,7 +103,7 @@ export const canon = (id: string): string => { const m = /^(?:ambient|needs_you)
 /** How long an undelivered id stays protected from supersede after its ledger reset (a call gap or a clock step). */
 export const PROTECT_MS = 86_400_000;
 interface Mentioned { id: string; agent: string; full: string; key: string; at: number; reminded: boolean; kind: WaitKind }
-interface KeyState { lastCallAt: number; lastNoteAt?: number; items: Map<string, Mentioned>; blocked: Map<string, Set<string>>; protectedIds: Map<string, number> }
+interface KeyState { lastCallAt: number; lastNoteAt?: number; items: Map<string, Mentioned>; blocked: Map<string, Set<string>>; protectedIds: Map<string, number>; pendingTold: Map<string, number> }
 /** Was this id told to the client? */
 export const told = (s: KeyState, id: string): boolean => s.items.has(canon(id));
 
@@ -124,10 +124,10 @@ export class MentionLedger {
     if (!s || expired(now, s.lastCallAt, LEDGER_GAP_MS)) {
       // A reset forgets what was told (so it is mentioned again) but keeps the undelivered ids protected from supersede for a day, bounded.
       const keep = new Map<string, number>();
-      for (const [id, at] of s?.protectedIds ?? []) if (now >= at && now - at < PROTECT_MS) keep.set(id, at);
+      for (const [id, at] of s?.protectedIds ?? []) if (now - at < PROTECT_MS) keep.set(id, Math.min(now, at));   // a clock that stepped back keeps them: the time is clamped, never a reason to drop
       for (const m of s?.items.values() ?? []) keep.set(m.id, Math.min(now, m.at));
       while (keep.size > MAX_LEDGER_ITEMS) keep.delete(keep.keys().next().value!);
-      s = { lastCallAt: now, items: new Map(), blocked: new Map(), protectedIds: keep };
+      s = { lastCallAt: now, items: new Map(), blocked: new Map(), protectedIds: keep, pendingTold: new Map() };
     }
     s.lastCallAt = now;
     this.keys.delete(key); this.keys.set(key, s);
@@ -143,7 +143,7 @@ export class MentionLedger {
     const now = this.now();
     for (const [k, s] of this.keys) if (k.startsWith(prefix)) {
       for (const m of s.items.values()) out.add(m.id);
-      for (const [id, at] of s.protectedIds) if (now >= at && now - at < PROTECT_MS) out.add(id);
+      for (const [id, at] of s.protectedIds) if (now - at < PROTECT_MS) out.add(id);
     }
     return out;
   }
@@ -161,6 +161,12 @@ export class MentionLedger {
     if (o.note) s.lastNoteAt = now;
     while (s.items.size > MAX_LEDGER_ITEMS) s.items.delete(s.items.keys().next().value!);
     while (s.blocked.size > MAX_LEDGER_ITEMS) s.blocked.delete(s.blocked.keys().next().value!);
+  }
+  /** catch_up said this session has a question, before any item for it existed: the question that was open then is told (by session and time), and a NEW one, asked later, is not covered. */
+  recordPending(key: string, sessions: readonly string[]): void {
+    const s = this.state(key), now = this.now();
+    for (const x of sessions) { s.pendingTold.delete(x); s.pendingTold.set(x, now); }
+    while (s.pendingTold.size > MAX_LEDGER_ITEMS) s.pendingTold.delete(s.pendingTold.keys().next().value!);
   }
   /** These items are delivered (read out, answered or reported): nothing is left to tell about them, and a blocking one no longer holds its agent's blocked mark. */
   forget(key: string, ids: readonly string[]): void {
@@ -209,10 +215,12 @@ export interface PlanInput { entries: readonly PacedEntry[]; state: KeyState; no
 /** Decide whether a note rides this result and who it names. Pure: the caller records. When a note rides for any reason, every new agent is named (edit 6). */
 export function planNote(i: PlanInput): Plan {
   const { entries, state, now } = i;
-  const wasTold = (e: PacedEntry) => e.ids.some((id) => told(state, id));
+  // An open question catch_up already said (recorded by session before its item existed) is told; one asked after that is not.
+  const coveredByPending = (e: PacedEntry) => e.session !== undefined && e.blocked && (state.pendingTold.get(e.session) ?? -Infinity) >= e.blockedSince;
+  const wasTold = (e: PacedEntry) => e.ids.some((id) => told(state, id)) || coveredByPending(e);
   const newEntries = entries.filter((e) => !wasTold(e));
   // Blocked: the agent has a blocking item the person was not told about. One already told and still waiting holds the mark, so a prompt every 30 s does not ride every time.
-  const blockedNew = entries.filter((e) => e.blocked && !e.blockingIds.some((id) => state.blocked.get(e.key)?.has(canon(id))));
+  const blockedNew = entries.filter((e) => e.blocked && !coveredByPending(e) && !e.blockingIds.some((id) => state.blocked.get(e.key)?.has(canon(id))));
   const none: Plan = { rides: false, mention: [], blockedNew: [], earlierNow: [], reminders: [], newKeys: new Set(), stillWaiting: 0 };
   if (i.midWait) return blockedNew.length ? { ...none, rides: true, mention: blockedNew, blockedNew, newKeys: new Set(blockedNew.map((e) => e.key)) } : none;
   const earlierNow = entries.filter((e) => e.earlier && e.ids.some((id) => !told(state, id)));

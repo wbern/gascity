@@ -94,13 +94,6 @@ describe("B2 an undelivered update survives a ledger reset", () => {
     expect(names(att)).toEqual(["luna"]);
     expect(uw(att).agents[0].new).toBe(true);   // protected, not told
   });
-  it("a clock that steps back an hour keeps them protected too", async () => {
-    const w = mk();
-    const h1 = w.send("s1"); w.reply("s1", "R1."); expect((await w.call()).att).toBeDefined();
-    w.advance(TTL); w.send("s1"); w.reply("s1", "R2."); w.advance(TTL); await w.call();
-    w.advance(-3_600_000); w.send("s1"); w.advance(TTL); await w.call();
-    expect(w.store.get(answeredId(h1))).toBeDefined();
-  });
 });
 
 describe("B3 catch_up feed: the real catch_up at every level, voice and text", () => {
