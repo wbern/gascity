@@ -7,6 +7,7 @@ import path from "node:path";
 import { CatchUpStore } from "../src/catch-up-state.js";
 import { ATTENTION_LINE, CATCH_UP_LINE, INSTRUCTIONS, instructionsFor, NO_CATCH_UP_LINE } from "../src/instructions.js";
 import { CATCH_UP_DESCRIPTION } from "../src/catch-up.js";
+import { CATCH_UP_STATUS_DESCRIPTION } from "../src/catch-up-status.js";
 import { BOOKMARK, catchUpCity, NOW } from "./fixtures/catch-up-city.js";
 import { boot, CB, CLAUDE, GPT, GPT_CB, type Booted } from "./fixtures/e2e.js";
 
@@ -39,6 +40,7 @@ describe("catch-up flag off", () => {
     expect(JSON.stringify(off.list)).toBe(JSON.stringify(unset.list));
     expect(JSON.stringify(off.out)).toBe(JSON.stringify(unset.out));
     expect(off.list.map((t) => t.name)).not.toContain("catch_up");
+    expect(off.list.map((t) => t.name)).not.toContain("catch_up_status");
     expect(unsetInstructions).toBe(`${INSTRUCTIONS}\n${NO_CATCH_UP_LINE}`);
   });
 
@@ -66,7 +68,7 @@ describe("catch-up flag on", () => {
     const off = await everyTool(await bootAll({}));
     s!.close();
     const on = await everyTool(await bootAll({ catchUpOn: true }, { catchUpStateFile: path.join(tmp(), "catch-up-state.json") }));
-    const rest = on.list.filter((t) => t.name !== "catch_up");
+    const rest = on.list.filter((t) => t.name !== "catch_up" && t.name !== "catch_up_status");   // catch_up_status (gcw-hd28c) is added with it
     expect(rest.map((t) => t.name)).toEqual(off.list.map((t) => t.name));
     expect(JSON.stringify(rest)).toBe(JSON.stringify(off.list));
     const text = (l: any[], n: string) => l.find((t) => t.name === n).description as string;
@@ -75,8 +77,10 @@ describe("catch-up flag on", () => {
     expect(text(off.list, "briefing")).not.toMatch(/catch_up/);
     expect(text(off.list, "whats_new")).toMatch(/Not a recap: for what happened, what's new or what did I miss, use catch_up, or briefing when catch_up is not listed\./);
     expect(on.list.find((t) => t.name === "catch_up").description).toBe(CATCH_UP_DESCRIPTION);
-    const { catch_up, ...others } = on.out;
+    expect(on.list.find((t) => t.name === "catch_up_status").description).toBe(CATCH_UP_STATUS_DESCRIPTION);
+    const { catch_up, catch_up_status, ...others } = on.out;
     expect(catch_up).toBeDefined();
+    expect(catch_up_status).toBeDefined();
     expect(JSON.stringify(others)).toBe(JSON.stringify(off.out));
   });
 
