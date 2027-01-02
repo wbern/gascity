@@ -39,10 +39,12 @@ export interface WorldOpts {
   deps?: Partial<Deps>;
   alsoOwner?: string[];
   turnState?: "ended" | "running";
+  endTurnAfterSleeps?: number;     // the agent's turn ends after this many sleeps of the wait (so a wait reads the transcript twice)
 }
 
 export function world(o: WorldOpts = {}) {
-  const clock = { t: T0, now() { return clock.t; }, async sleep(ms: number) { clock.t += ms; } };
+  let sleeps = 0;
+  const clock = { t: T0, now() { return clock.t; }, async sleep(ms: number) { clock.t += ms; sleeps++; if (o.endTurnAfterSleeps !== undefined && sleeps >= o.endTurnAfterSleeps) state.turnState = "ended"; } };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recap-s4-")); dirs.push(dir);
   const sessions: SessionRef[] = o.sessions ?? [{ id: SESSION, alias: "devops", template: "devops", state: "active", running: true } as SessionRef];
   const turns: T[] = [...(o.turns ?? [])];
@@ -60,7 +62,7 @@ export function world(o: WorldOpts = {}) {
         .map((t, i) => ({ id: `t${i}-${t.at}`, role: t.role, text: t.text, timestamp: iso(t.at) }));
       const after = uo.searchParams.get("after");
       const from = after ? mine.findIndex((t) => t.id === after) : -1;
-      return new Response(JSON.stringify({ id: m[1], format: "conversation", turns: after && from >= 0 ? mine.slice(from) : mine, pagination: {} }), { status: 200 });
+      return new Response(JSON.stringify({ id: m[1], format: "conversation", turns: after && from >= 0 ? mine.slice(from + 1) : mine, pagination: {} }), { status: 200 });
     }
     m = /\/session\/([^/]+)\/pending$/.exec(p);
     if (m) return new Response(JSON.stringify({ supported: true, pending: null }), { status: 200 });

@@ -40,8 +40,8 @@ describe.each(TOOLS)("%s", (tool) => {
     expect(texts(r)).toEqual(["Rebased the branch."]);
     expect(field(r)).toMatchObject({ turns: 1 });
   });
-  it("mark 90 min old: absent", async () => {
-    expect(field(await call(world(opts({ markAgo: 90 * MIN })), tool))).toBeUndefined();
+  it("mark 90 min old, the agent worked 80 min ago (after the mark): absent, under 2 hours", async () => {
+    expect(field(await call(world(opts({ turns: [a("Worked after the mark.", T0 - 80 * MIN), ...own()], markAgo: 90 * MIN })), tool))).toBeUndefined();
   });
   it("mark 3 h old but the agent said nothing since: absent", async () => {
     expect(field(await call(world(opts({ markAgo: 3 * H })), tool))).toBeUndefined();
@@ -105,7 +105,7 @@ describe.each(TOOLS)("%s", (tool) => {
   });
   it("the server clock is a minute either side of the 2 h gate: 1 min short is absent, 1 min over is present; the words use transcript times", async () => {
     const turns = [a("Worked earlier.", T0 - 2 * H - 30 * MIN), ...own()];
-    expect(field(await call(world(opts({ turns, markAgo: 2 * H - MIN })), tool))).toBeUndefined();
+    expect(field(await call(world(opts({ turns: [a("Worked after.", T0 - 100 * MIN), ...own()], markAgo: 2 * H - MIN })), tool))).toBeUndefined();
     const r = await call(world(opts({ turns, markAgo: 2 * H + MIN })), tool);
     expect(texts(r)).toEqual([]);   // the turn is older than the mark: nothing unheard
     const r2 = await call(world(opts({ turns: [a("Worked just after the mark.", T0 - 2 * H), ...own()], markAgo: 2 * H + MIN })), tool);
@@ -203,6 +203,28 @@ describe("pacing one: an earlier answer that is among the words", () => {
   });
 });
 
+describe("a boundary the transcript does not show", () => {
+  it.each(TOOLS)("%s: the send is known but the person's message is not in the transcript: the send bounds the words", async (tool) => {
+    const turns = [a("Old news.", T0 - 7 * H), a("Started the migration.", T0 - 5 * H), a("Let me check.", T0 - 9 * MIN), a("All green now.", T0 - 5 * MIN)];
+    const w = world(opts({ turns }));
+    if (tool !== "wait_for_reply") w.send(10 * MIN);
+    const r = await (tool === "wait_for_reply" ? call(w, tool) : w.tool(tool).handler({ session: "devops", ...(tool === "read_more" ? { offset: 0 } : {}) }));
+    expect(texts(r)).toEqual(["Started the migration."]);
+  });
+  it.each(["latest_reply", "read_more"] as const)("%s: no send on record and no message of the person's before the reply: the reply's own turn cannot be told apart, so no field", async (tool) => {
+    const turns = [a("Old news.", T0 - 7 * H), a("Started the migration.", T0 - 5 * H), a("All green now.", T0 - 5 * MIN)];
+    const w = world(opts({ turns }));
+    const r = await w.tool(tool).handler({ session: "devops", ...(tool === "read_more" ? { offset: 0 } : {}) });
+    expect(field(r)).toBeUndefined();
+  });
+  it("a wait that reads twice (the turn ends on its second poll): the first read, not the anchored one, gives the words", async () => {
+    const w = world(opts({ turnState: "running", endTurnAfterSleeps: 1 }));
+    const r = await w.tool("wait_for_reply").handler({ handle: w.send(10 * MIN), max_seconds: 10 });
+    expect(w.structured(r).polls).toBeGreaterThan(1);
+    expect(texts(r)).toEqual(["Migration paused on a lock.", "Started the migration."]);
+  });
+});
+
 describe("the mark and the wait's progress text", () => {
   it("switch on: progress text of a running wait does not move the mark (the unheard work before the send is still to come)", async () => {
     const w = world(opts({ turnState: "running" }));
@@ -215,7 +237,7 @@ describe("the mark and the wait's progress text", () => {
     expect(w.heardAt()).toBe(T0 - 5 * MIN);
   });
   it("a send dated after the wait's first read (clock skew): turns_at_least, never a full count", async () => {
-    const turns = [a("Unheard work.", T0 - 5 * H), u("status?", T0 + 5 * MIN), a("All green now.", T0 + 6 * MIN)];
+    const turns = [a("Old news.", T0 - 7 * H), a("Unheard work.", T0 - 5 * H), u("status?", T0 + 5 * MIN), a("All green now.", T0 + 6 * MIN)];
     const w = world(opts({ turns }));
     const h = w.markers.restore(OWNER, SESSION, T0 + 5 * MIN, "h00000000-0000-4000-8000-000000000009");
     const r = await w.tool("wait_for_reply").handler({ handle: h, max_seconds: 1 });
