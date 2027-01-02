@@ -28,6 +28,7 @@ import { NoticeStore } from "./notice-state.js";
 import { listPages, type SessionRef } from "./sessions.js";
 import { realClock } from "./voice.js";
 import { CatchUpStore } from "./catch-up-state.js";
+import { settleReplies } from "./catch-up-replies.js";
 import { RecapMarks } from "./recap-marks.js";
 import { NoticeRefresher } from "./notices.js";
 import { AmbientNotices, deniedAgents } from "./notice-ambient.js";
@@ -105,7 +106,11 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     return agents.length ? { ambient: new AmbientNotices({ ownerIds: [o.staticClientId, o.chatgpt?.clientId].filter((x): x is string => !!x), agents, now, keepAcrossGaps: o.deps.noticePacing === "one" }) } : {};
   })() : {};
   // The catch-up bookmark: with the flag off, nothing is constructed and the state file is never touched.
-  const catchUp = o.deps.catchUpOn === true && o.catchUpStateFile ? { catchUp: new CatchUpStore({ file: o.catchUpStateFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now }) } : {};
+  const catchUp = o.deps.catchUpOn === true && o.catchUpStateFile ? (() => {
+    // Level 3: a reply a recap said whole is marked seen when the recap commits confirmed (src/catch-up-replies.ts).
+    const store: CatchUpStore = new CatchUpStore({ file: o.catchUpStateFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now, ...((o.deps.recapLevel ?? 0) >= 3 ? { onCommit: (scope: string, confirmed: boolean) => { settleReplies(store, scope, confirmed, (notices as { noticeStore?: NoticeStore }).noticeStore); } } : {}) });
+    return { catchUp: store };
+  })() : {};
   // Recap marks (recap level 2): when the person was last here and which agents they heard, one record per owner scope. Below level 2 nothing is constructed and the file is never touched.
   const recapMarks = (o.deps.recapLevel ?? 0) >= 2 && o.recapMarksFile ? { recapMarks: new RecapMarks({ file: o.recapMarksFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now }) } : {};
   // "You" for anything-back: the owner's own static apps (Claude, ChatGPT) see each other's sends; a dynamically registered client sees only its own.

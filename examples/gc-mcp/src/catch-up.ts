@@ -8,7 +8,7 @@ import { readPending } from "./pending.js";
 import { isExtKey } from "./external-route.js";
 import type { StoredNotice } from "./notice-state.js";
 import { readVerdict } from "./access.js";
-import { clip, guard, plural, type ToolResult } from "./text.js";
+import { clean, clip, guard, plural, type ToolResult } from "./text.js";
 import { callerScope, visibleTo } from "./notices.js";
 import { ConversationUnavailable } from "./wait-transcript.js";
 import { assistantTurnsOf, type Turn } from "./voice.js";
@@ -21,10 +21,15 @@ import {
   TRANSCRIPT_PARALLEL, TRANSCRIPT_TIMEOUT_MS, buildBroken, buildLanded, buildMoving, buildNeedsYou, itemsOf, movingCandidates, sectionViews,
   type MovingRead, type PendingDetail, type Section,
 } from "./catch-up-sections.js";
-import { withSaid } from "./catch-up-said.js";
+import { saidIds, withSaid } from "./catch-up-said.js";
+import { classifyBroke, LOOKBACK_BUDGET_MS, LOOKBACK_MAX_EVENTS, LOOKBACK_MS, readHistoryFacts } from "./catch-up-s3-broke.js";
+import { agentCandidates, buildAgentsS3, type AgentReads } from "./catch-up-s3-agents.js";
+import { buildLandedS3, landedKeep } from "./catch-up-s3-landed.js";
+import { composeS3, decodePageS3, encodePageS3, type S3Facts } from "./catch-up-s3.js";
+import { rememberReplies } from "./catch-up-replies.js";
 import { SECTION_LIST_MAX } from "./catch-up-sections.js";
 import {
-  NO_EARLIER_RECAP, TOP_ITEMS, UNCONFIRMED_SENTENCE, andList, decodePage, encodePage, fitVoice, headlineParts, pageVoice, ranked, relative, textBody, EXPAND_HINT, type Missing,
+  NO_EARLIER_RECAP, TOP_ITEMS, utcLabel, UNCONFIRMED_SENTENCE, andList, decodePage, encodePage, fitVoice, headlineParts, pageVoice, ranked, relative, textBody, EXPAND_HINT, type Missing,
 } from "./catch-up-shape.js";
 import { planAway, sinceFor, type AwayPlan, type NotCovered } from "./catch-up-window.js";
 import type { Deps, ToolDef, ToolDefinition } from "./tools.js";
@@ -52,6 +57,8 @@ interface Gathered {
   closed: { truncated: boolean; unreadTo?: Mark };
   gap: { read: boolean; failed: boolean; partialTo?: Mark; olderThanWeek: boolean };
   gapNext?: GapNext;
+  /** Level 3 only: broke, landed and agents as recap S3 builds them. */
+  s3?: S3Facts & { unchecked: number; lookbackFailing: boolean };
 }
 interface Cached { key: string; at: number; gathered: Gathered }
 const caches = new WeakMap<CatchUpStore, Map<string, Cached>>();
@@ -138,7 +145,9 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const gapOlder = !!o.gap && o.gap.to.at < o.now - MAX_WINDOW_MS;
     const gap = o.gap && !gapOlder ? { from: { seq: o.gap.from.seq, at: Math.max(o.gap.from.at, o.now - MAX_WINDOW_MS) }, to: o.gap.to } : undefined;
     const gapClamped = !!o.gap && !gapOlder && o.gap.from.at < o.now - MAX_WINDOW_MS;
-    const events = (type: string, range: { from: Mark; through: Mark }, maxEvents: number, budgetMs: number) => leg(hard, () => readEventsBetween(gc, hard, { type, ...range, now: o.now, maxEvents, budgetMs }));
+    const l3 = (d.recapLevel ?? 0) >= 3;
+    const keep = l3 ? landedKeep(d.recapLandedKeys ?? []) : undefined;
+    const events = (type: string, range: { from: Mark; through: Mark }, maxEvents: number, budgetMs: number) => leg(hard, () => readEventsBetween(gc, hard, { type, ...range, now: o.now, maxEvents, budgetMs, ...(keep && type === "bead.closed" ? { keep } : {}) }));
 
     const failedLeg = events("order.failed", { from, through }, FAILED_MAX_EVENTS, FAILED_BUDGET_MS);
     const closedLeg = events("bead.closed", { from, through }, CLOSED_MAX_EVENTS, CLOSED_BUDGET_MS);
@@ -157,12 +166,34 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
       const checked = await leg(hard, () => checkRecovered(gc, groups, new Date(through.at)));
       return checked.ok ? checked.value : { failing: groups, recovered: [] as FailureGroup[] };   // history unreadable: every group stays, success_checked false
     });
-    const movingLeg = sessionsLeg.then(async (s) => {
+    // Level 3: the 48 hours before the window (is a failing order new?), what each failing order's history before the window says, and the agents with their words.
+    const lookbackLeg = l3 ? leg(hard, () => readEventsBetween(gc, hard, { type: "order.failed", from: { seq: 0, at: from.at - LOOKBACK_MS }, through, now: o.now, maxEvents: LOOKBACK_MAX_EVENTS, budgetMs: LOOKBACK_BUDGET_MS, ...(from.seq > 0 ? { notAfterSeq: from.seq } : { notAfterAt: from.at }) })) : undefined;
+    const factsLeg = l3 ? historyLeg.then((h) => (h ? leg(hard, () => readHistoryFacts(gc, h.failing, from.at, hard.signal)) : undefined)) : undefined;
+    const marks = d.recapMarks, marksScope = marks?.scopeOf(who?.principal ?? who?.client);
+    const heardAt = (id: string): number | undefined => (marks && marksScope ? marks.heardAt(marksScope, id) : undefined);
+    const agentsLeg = l3 ? sessionsLeg.then(async (sl) => {
+      if (!sl.ok) return undefined;
+      const c = agentCandidates(d, who, sl.value.items, from.at, heardAt);
+      const moved = await readMoving(d, hard, c.read);
+      const reads: AgentReads[] = await Promise.all(moved.map(async (m) => {
+        const window = c.windowOf.get(m.session.id)!;
+        const bead = typeof m.session.active_bead === "string" ? m.session.active_bead : "";
+        let holding: AgentReads["holding"];
+        if (bead && Array.isArray(m.turns) && hard.left() > 3_000) {
+          const r = await leg(hard, () => gc.get<{ title?: string; updated_at?: string }>(`/bead/${encodeURIComponent(bead)}`, {}, Math.min(1_500, hard.left()), undefined, hard.signal));
+          const at = r.ok ? Date.parse(String(r.value?.updated_at ?? "")) : NaN;
+          if (r.ok && Number.isFinite(at) && at >= window.from) holding = { bead, title: clip(clean(r.value?.title ?? ""), 200), updated_at: new Date(at).toISOString() };
+        }
+        return { session: m.session, turns: m.turns, window, ...(holding ? { holding } : {}) };
+      }));
+      return { c, reads };
+    }) : Promise.resolve(undefined);
+    const movingLeg = l3 ? Promise.resolve(undefined) : sessionsLeg.then(async (s) => {
       if (!s.ok) return undefined;
       const c = movingCandidates(d, who, s.value.items, from);
       return { ...c, reads: await readMoving(d, hard, c.read) };
     });
-    const [failed, closed, gapRead, sess, pend, gates, mail, history, moving, pendingDetail] = await Promise.all([failedLeg, closedLeg, gapLeg ?? Promise.resolve(undefined), sessionsLeg, pendingLeg, gatesLeg, mailLeg, historyLeg, movingLeg, detailLeg]);
+    const [failed, closed, gapRead, sess, pend, gates, mail, history, moving, pendingDetail, lookback, facts, agentsRead] = await Promise.all([failedLeg, closedLeg, gapLeg ?? Promise.resolve(undefined), sessionsLeg, pendingLeg, gatesLeg, mailLeg, historyLeg, movingLeg, detailLeg, lookbackLeg ?? Promise.resolve(undefined), factsLeg ?? Promise.resolve(undefined), agentsLeg]);
     // Level 1: a closed session's notices are retired first (positive evidence only), so every reader of the notice store agrees from here on.
     if (level >= 1 && o.retire && d.noticeStore?.enabled) await retireClosedSessions(d, hard, sess);
 
@@ -180,6 +211,9 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     // level 1: a partial /pending is as unreadable as a failed one for the headline and for `unavailable` (who is waiting may be incomplete); level 0 is as it was
     if (level >= 1 ? !(pend.ok && !(pend.value as { partial?: unknown } | undefined)?.partial) : !pend.ok) unavailable.push("who is waiting for input");
     if (gapRead && !gapRead.ok) unavailable.push("earlier closed work");
+    // level 3: a lookback that failed or was cut is named (the orders it could not judge are `unknown`), and so are partial or failed agents
+    const lookbackFailing = l3 && !!history?.failing.length && (!lookback?.ok || !lookback.value.reachedFrom);
+    if (lookbackFailing) unavailable.push("the earlier failures");
 
     const pendingUsable = pend.ok && !(pend.value as { partial?: unknown } | undefined)?.partial;   // level 1: who is waiting is the main source of needs you; unreadable or partial must not read as nobody
     // Reply state must never fail a catch-up: when it cannot be read, the attention notices are left out and said to be unavailable.
@@ -200,6 +234,19 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const broken = buildBroken(d, who, history?.failing ?? [], history?.recovered ?? [], seqs, sessions);
     const landed = buildLanded(d, who, closed.ok ? closed.value.events : [], gapRead?.ok ? gapRead.value.events : []);
     const movingSection = buildMoving(moving?.reads ?? [], moving?.skipped ?? [], from, through);
+    let s3: Gathered["s3"];
+    if (l3) {
+      const sessionsComplete = sess.ok && !(sess.value as { partial?: unknown; truncated?: unknown }).partial && !(sess.value as { truncated?: unknown }).truncated;
+      const answered = notices.filter((n) => n.kind === "answered");
+      const agents = agentsRead ? buildAgentsS3(d, who, agentsRead.reads, agentsRead.c.overLimit, { through: through.at, cityFrom: from.at, answered, heardAt, sessionsComplete }) : { agents: [], quiet: [], unchecked: [] };
+      const stuck = broken.items.filter((i) => i.id.startsWith("stuck:")).map((i) => ({ agent: String(i.view.name), session_id: String(i.view.session_id), state: (i.view.kind === "session_stuck" ? "stuck" : "reporting_error") as "stuck" | "reporting_error" }));
+      s3 = {
+        broke: classifyBroke({ failing: history?.failing ?? [], recovered: history?.recovered ?? [], lookback: lookback?.ok ? { events: lookback.value.events, complete: lookback.value.reachedFrom } : undefined, history: facts?.ok ? facts.value : new Map(), fromAt: from.at }),
+        lookback: !lookback?.ok ? "failed" : lookback.value.reachedFrom ? "read" : "partial", stuck,
+        landed: buildLandedS3(d, who, closed.ok ? closed.value.events : [], gapRead?.ok ? gapRead.value.events : [], sessions, { keys: d.recapLandedKeys ?? [], heardAt }),
+        agents, unchecked: agents.unchecked.length, lookbackFailing,
+      };
+    }
 
     const next: GapNext = {};
     if (closed.ok && !closed.value.reachedFrom && closed.value.unreadTo) next.add = { from, to: closed.value.unreadTo };
@@ -211,6 +258,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
       closed: { truncated: closed.ok && !closed.value.reachedFrom, unreadTo: closed.ok ? closed.value.unreadTo : undefined },
       gap: { read: !!gapRead?.ok, failed: !!gapRead && !gapRead.ok, partialTo: gapRead?.ok && !gapRead.value.reachedFrom ? gapRead.value.unreadTo : undefined, olderThanWeek: gapOlder || gapClamped },
       ...(Object.keys(next).length ? { gapNext: next } : {}),
+      ...(s3 ? { s3 } : {}),
     };
   } finally { hard.stop(); }
 }
@@ -226,7 +274,7 @@ function notesOf(g: Gathered, o: { now: number; cappedAtWeek: boolean; expired?:
   if (g.gap.failed) notes.push("I couldn't read earlier closed work; it stays for next time.");
   if (o.expired) notes.push(`${plural(o.expired, "message")} from ${o.expired === 1 ? "a session that has" : "sessions that have"} closed ${o.expired === 1 ? "was" : "were"} dropped.`);   // level 1: a retired reply is never silent
   if (o.cappedAtWeek || g.gap.olderThanWeek) notes.push("Anything older than a week isn't covered.");
-  const unchecked = (g.sections.find((s) => s.id === "moving")?.extra.unchecked as unknown[] | undefined)?.length ?? 0;
+  const unchecked = g.s3 ? g.s3.unchecked : (g.sections.find((s) => s.id === "moving")?.extra.unchecked as unknown[] | undefined)?.length ?? 0;
   if (unchecked) notes.push(`${plural(unchecked, "agent")} not checked.`);
   return notes;
 }
@@ -244,9 +292,6 @@ function rememberAway(s: CatchUpStore, scope: string, key: string, away: AwayInf
   all.set(scope, list.slice(-MAX_AWAY_REPORTS));
 }
 const recalledAway = (s: CatchUpStore, scope: string, key: string): AwayInfo | undefined => awayReports.get(s)?.get(scope)?.find((r) => r.key === key)?.away;
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** "Fri 25 Dec 17:45 UTC": the server has no timezone, so the absolute time is UTC. */
-const utcLabel = (ms: number): string => { const t = new Date(ms), p = (n: number) => String(n).padStart(2, "0"); return `${DAYS[t.getUTCDay()]} ${t.getUTCDate()} ${MONTHS[t.getUTCMonth()]} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())} UTC`; };
 /** Said aloud, everything not covered in ONE short sentence (the spoken limit leaves no room for one sentence per stretch); text and structured keep every stretch. */
 function voiceCoverLine(list: readonly NotCovered[], now: number): string | undefined {
   if (list.length <= 1) return list[0] ? notCoveredLine(list[0], now) : undefined;
@@ -292,6 +337,16 @@ const DERIVED = {
   moving: "running sessions active after the window began, at most 8, with assistant turns dated inside the window; the line is the first line of the newest such turn that is still a sentence",
 };
 
+/** Level 3: one sentence per rule (recap S3). */
+const DERIVED_S3 = {
+  window: DERIVED.window,
+  needs_you: DERIVED_NEEDS_YOU_L1,
+  broke: "order failures in the window; new when no failure is on record in the 48 hours before it, ongoing when there is one and no success after it (failing_since), unknown when that read failed or was cut; never new on a read that did not finish",
+  landed: "bead.closed events deduped by bead id; worker only when the closer is a session of this city; what each bead records, as recorded; close_reason is the agent's own words; merged and live are never claimed",
+  agents: "sessions that are not closed and were active after their own window began (the time you last heard them, else the recap window), at most 8 read; their assistant turns in that window, newest first, whole turns, 3,000 characters each and 16,384 bytes in all; more says how to read the rest",
+  replied_to_you: "a reply you were told about, listed only on the agent's turn that is that reply, and marked heard when it was said whole and the recap commits confirmed",
+};
+
 const error = (text: string, kind: string, extra: Record<string, unknown> = {}): ToolResult => ({ text, structured: { error: true, kind, pending_set: false, ...extra } });
 
 /** Frozen (see src/voice.ts): reads no Deps. */
@@ -313,6 +368,7 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
       const nowMs = d.now().getTime();
       const state: CatchUpState | undefined = store && store.enabled && scope ? store.get(scope) : undefined;
       const level1 = (d.recapLevel ?? 0) >= 1;
+      const l3 = (d.recapLevel ?? 0) >= 3;
       const l2 = (d.recapLevel ?? 0) >= 2 && !!d.recapMarks;
       // A level 1 answer that reported retired replies is delivered once the bookmark has moved to (or past) its window: only then are they forgotten.
       if (level1 && store && scope && d.noticeStore) { const r = reported(store).get(scope); if (r && state?.committed && state.committed.seq >= r.through) { d.noticeStore.clearRetired(r.ids); reported(store).delete(scope); } }
@@ -348,6 +404,14 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
       catch { return error("I couldn't read where the city's log stands, so I can't recap now. Nothing was marked as caught up.", "head_unreadable", { unavailable: ["the event log"] }); }
       finally { hard.stop(); }
 
+      if (a?.page && l3) {
+        // Level 3 pages are by time, downwards (c2); a c1 token belongs to a lower level and is refused here.
+        const tok = decodePageS3(a.page);
+        if (!tok || tok.through.seq > head || tok.from.seq > tok.through.seq || tok.through.at - tok.from.at > MAX_WINDOW_MS) return error("That page is no longer valid. Ask for the recap again.", "invalid_page");
+        const win: Window = { from: tok.from, through: tok.through, source: "repeat", cappedAtWeek: false, logReset: false };
+        const g = await gatherCached(win, undefined);
+        return answerS3(voice, win, g, { nowMs, bookmark: { state: "repeat" }, pendingSet: false, page: { beforeAt: tok.beforeAt } });
+      }
       if (a?.page) {
         const tok = decodePage(a.page);
         if (!tok || tok.through.seq > head || tok.from.seq > tok.through.seq || tok.through.at - tok.from.at > MAX_WINDOW_MS) return error("That page is no longer valid. Ask for the recap again.", "invalid_page");
@@ -423,14 +487,18 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const p = store.get(scope).pending;
         if (p) rememberAway(store, scope, windowKey(p), away);
       }
-      return composeAnswer(voice, win, g, { pendingSet, prefix, expired: retired.length, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) },
+      const answer = composeAnswer(voice, win, g, { pendingSet, prefix, expired: retired.length, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) },
         ...(l2 ? { away } : {}) });
+      // Level 3, heard once: a reply this answer said whole is marked seen when its window commits confirmed (never by a timer commit, never without a pending window).
+      if (l3 && pendingSet && store && scope) rememberReplies(store, scope, (saidIds(answer) ?? []).filter((x) => x.startsWith("notice:")).map((x) => x.slice("notice:".length)));
+      return answer;
     }),
   }];
 }
 
 /** The answer for a window that has been read: spoken or text, with the same structuredContent either way. */
 function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; expired?: number; nowMs: number; ms?: number; bookmark: { state: string; reason?: string }; away?: AwayInfo }): ToolResult {
+  if (g.s3) return answerS3(voice, win, g, o);
   const list = ranked(g.sections), rest = Math.max(0, list.length - TOP_ITEMS);
   const unreadMail = g.sections.find((s) => s.id === "needs_you")?.extra.unread_mail;   // level 1 only: mail is a count beside the headline parts, never in needs you
   const headline = `${lead(win, o.nowMs, o.ms)}: ${headlineParts(g.sections, g.missing, { landedAtLeast: g.closed.truncated })}${typeof unreadMail === "number" && unreadMail > 0 ? `, ${unreadMail} unread mail` : ""}`;
@@ -469,4 +537,30 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
       derived: g.missing.needsText !== undefined ? { ...DERIVED, needs_you: DERIVED_NEEDS_YOU_L1 } : DERIVED,   // needsText is set at level 1 only
     },
   }, said);
+}
+
+/** The level 3 answer for a window that has been read: facts by category (shape: 2). Its notes are the lines that are never cut: what could not be read, what is not covered. */
+function answerS3(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; expired?: number; nowMs: number; ms?: number; bookmark: { state: string; reason?: string }; away?: AwayInfo; page?: { beforeAt: number } }): ToolResult {
+  const notes = notesOf(g, { now: o.nowMs, cappedAtWeek: win.cappedAtWeek, expired: o.expired });
+  if (o.away) {
+    if (o.away.gapBeforeAt !== undefined) notes.push(`Earlier closed work before ${relative(o.nowMs - o.away.gapBeforeAt)} ago isn't covered.`);
+    if (o.away.unknown) notes.push("I can't tell what was left out of that recap.");
+    if (voice) { const line = voiceCoverLine(o.away.notCovered, o.nowMs); if (line) notes.push(line); }
+    else notes.push(...o.away.notCovered.map((n) => notCoveredLine(n, o.nowMs)));
+    if (o.away.weekCut && !win.cappedAtWeek) notes.push("Anything older than a week isn't covered.");
+  }
+  if (g.s3!.lookbackFailing) notes.push("I couldn't read the earlier failures, so I can't say which are new.");
+  const s3 = g.s3!;
+  const cut = o.away ? (win.cappedAtWeek ? { at: iso(win.from.at), reason: "week_cap", unread_to: iso(win.from.at) } : g.closed.truncated && g.closed.unreadTo ? { at: iso(o.nowMs), reason: "read_budget", unread_to: iso(g.closed.unreadTo.at) } : undefined) : undefined;
+  const complete = !g.unavailable.length && !g.blocked.length && !g.closed.truncated && !g.gap.partialTo && !g.gap.failed && !g.missing.broken && !g.missing.landed && !g.missing.moving && !g.missing.needs && !g.missing.notices && !s3.unchecked && s3.lookback !== "failed" && !s3.lookbackFailing;
+  const needs = g.sections.find((s) => s.id === "needs_you")!;
+  const a = composeS3({
+    read: { needs: !g.missing.needs && !g.missing.notices, broke: !g.missing.broken && s3.lookback !== "failed", landed: !g.missing.landed && !g.closed.truncated, agents: !g.missing.moving && !s3.unchecked },
+    facts: s3, needs, now: o.nowMs, voice, win: { from: win.from.at, through: win.through.at, source: win.source, cappedAtWeek: win.cappedAtWeek }, prefix: o.prefix, notes, unavailable: g.unavailable,
+    bookmark: { ...o.bookmark, pending_set: o.pendingSet, unconfirmed_recap: o.prefix !== undefined },
+    ...(o.away ? { notCovered: o.away.notCovered.map((n) => ({ from: iso(n.from), to: iso(n.to), kind: n.kind, ...(n.merged ? { merged: n.merged } : {}), ...(n.clamped ? { clamped: true } : {}) })) } : {}),
+    ...(cut ? { cut } : {}), complete, ...(o.expired ? { expired: o.expired } : {}), derived: DERIVED_S3, ...(o.page ? { page: o.page } : {}),
+    token: (beforeAt) => encodePageS3(win, beforeAt),
+  });
+  return withSaid({ text: clip(a.text, 60_000), structured: a.structured }, a.said);
 }
