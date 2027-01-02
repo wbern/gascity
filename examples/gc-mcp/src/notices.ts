@@ -104,20 +104,23 @@ export class NoticeRefresher {
     if (known?.closed && !store.get(id)) return;   // a closed cursor without an item: the person was already handed this answer (or the item was evicted after it was announced), so the handle is done
     const c: Cursor = { v: 1, seen: known ? { [h.handle]: known.replyId } : {}, at: known ? { [h.handle]: known.at } : {} };
     const { entry, words, closed } = await assessHandle(d, who, h, c, new Map(), (cap) => cap, shared);
-    // Recap level 1: the session's own read says it is closed (or 404): its notices are retired for every reader of the store, once, on positive evidence only.
-    if (closed && (d.recapLevel ?? 0) >= 1) { store.retireSession(h.session); return; }
-    if (entry.status === "nothing_new" && entry.turn_state === "ended") { if (known) store.closeCursor(h.handle); return; }   // a read took progress or the final reply and the turn is over with nothing newer: done
-    if (entry.status !== "answered" || typeof entry.reply_id !== "string" || typeof entry.preview !== "string") return;
+    // Recap level 1: a session that is closed (its own read says so, or 404 session-not-found) has its notices retired for every reader of the store, on positive evidence only.
+    // A reply it left before closing is stored FIRST (below) and then retired, so it is announced at level 0 and counted, never lost: a one-shot worker answers and closes.
+    const retire = closed === true && (d.recapLevel ?? 0) >= 1;
+    const done = () => { if (retire) store.retireSession(h.session); };
+    if (entry.status === "nothing_new" && entry.turn_state === "ended") { if (known) store.closeCursor(h.handle); done(); return; }   // a read took progress or the final reply and the turn is over with nothing newer: done
+    if (entry.status !== "answered" || typeof entry.reply_id !== "string" || typeof entry.preview !== "string") { done(); return; }
     const at = Date.parse(String(entry.at));
-    if (!Number.isFinite(at)) return;
+    if (!Number.isFinite(at)) { done(); return; }
     // Everything from here is synchronous: a read tool that finished while the transcript was being read has moved the cursor, and then this answer is not news.
     const now = store.cursor(h.handle);
-    if (now && (now.at >= at || now.at !== known?.at || (now.closed && !store.get(id)))) return;   // a read moved the cursor meanwhile: the next refresh judges it
+    if (now && (now.at >= at || now.at !== known?.at || (now.closed && !store.get(id)))) { done(); return; }   // a read moved the cursor meanwhile: the next refresh judges it
     const expiresAt = h.since + HANDLE_TTL_MS;
     const item: NoticeItem = { id, kind: "answered", rank: NOTICE_RANK.answered, agent: speakName(entry.name), session: h.session, handle: h.handle, since: at, ref: entry.reply_id,
       summary: entry.preview, ...(words === undefined ? {} : { words }), untrusted: true };
     if (store.upsert(item, expiresAt) === "disabled") return;
     store.advanceCursor(h.handle, entry.reply_id, at, expiresAt);
+    done();
   }
   /** An external agent: has its turn ended, or its terminal gone quiet? Only for an unlocked caller, through the turn tracker: no audit line, no unlock extension, and no pane text kept (summary stays empty). */
   private async lookExternal(d: Deps, who: WriteCtx | undefined, h: OpenHandle): Promise<void> {

@@ -33,6 +33,10 @@ export interface CityOpts {
   sessionPending?: Record<string, unknown>;           // GET /session/{id}/pending by id: the pending interaction, when one is open
   failDetail?: string[];                              // ids whose GET /session/{id} answers 503
   failSessionPending?: string[];                      // ids whose GET /session/{id}/pending answers 503
+  gatesPartial?: boolean;                             // GET /beads (gates) answers partial: true
+  mailPartial?: boolean;                              // GET /mail answers partial: true
+  sessionsPartial?: boolean;                          // GET /sessions (the default list) answers partial: true
+  pendingPartial?: boolean;                           // GET /pending answers partial: true (a backend failed), listing what it did read
   closedPartial?: boolean;                            // the closed-state read answers partial: true (a truncated or failed backend), naming what it did read
   closedSessions?: Record<string, unknown>[];         // GET /sessions?state=closed (the default list does not include them)
 }
@@ -126,10 +130,10 @@ export function catchUpCity(o: CityOpts = {}): City {
     }
     if (p === "/orders/history") { const h = history[q.scoped_name ?? ""]; return ok({ entries: (h ?? []).slice(0, Number(q.limit)) }); }
     if (p === "/sessions" && q.state === "closed") return ok({ items: o.closedSessions ?? [], total: (o.closedSessions ?? []).length, ...(o.closedPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });
-    if (p === "/sessions") return ok({ items: sessions, total: sessions.length });
-    if (p === "/pending") return ok({ items: o.pending ?? [], total: (o.pending ?? []).length });
-    if (p === "/beads") return ok({ items: q.type === "gate" ? gates : [], total: q.type === "gate" ? gates.length : 0 });
-    if (p === "/mail") return ok(mail);
+    if (p === "/sessions") return ok({ items: sessions, total: sessions.length, ...(o.sessionsPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });
+    if (p === "/pending") return ok({ items: o.pending ?? [], total: (o.pending ?? []).length, ...(o.pendingPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });
+    if (p === "/beads") return ok({ items: q.type === "gate" ? gates : [], total: q.type === "gate" ? gates.length : 0, ...(o.gatesPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });
+    if (p === "/mail") return ok(o.mailPartial ? { ...mail, partial: true } : mail);
     const detail = /^\/session\/([^/]+)$/.exec(p), pend = /^\/session\/([^/]+)\/pending$/.exec(p);
     if (detail && o.failDetail?.includes(detail[1])) return new Response("{}", { status: 503 });
     if (detail && o.detail?.[detail[1]]) return ok({ id: detail[1], ...o.detail[detail[1]] });

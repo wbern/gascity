@@ -5,7 +5,9 @@ import { z } from "zod";
 import { GcError, type GcClient } from "./gc-client.js";
 import { listPages, type Page, type SessionRef } from "./sessions.js";
 import { readPending } from "./pending.js";
+import { isExtKey } from "./external-route.js";
 import type { StoredNotice } from "./notice-state.js";
+import { readVerdict } from "./access.js";
 import { clip, guard, plural, type ToolResult } from "./text.js";
 import { callerScope, visibleTo } from "./notices.js";
 import { ConversationUnavailable } from "./wait-transcript.js";
@@ -47,11 +49,12 @@ interface Gathered {
   closed: { truncated: boolean; unreadTo?: Mark };
   gap: { read: boolean; failed: boolean; partialTo?: Mark; olderThanWeek: boolean };
   gapNext?: GapNext;
-  /** Recap level 1: how many notices of closed sessions this answer retired. */
-  noticesExpired?: number;
 }
 interface Cached { key: string; at: number; gathered: Gathered }
 const caches = new WeakMap<CatchUpStore, Map<string, Cached>>();
+/** Per scope, the retired replies the last pending answer reported and the seq its window ends at (memory only: a restart loses them, and the runbook says so). */
+const reports = new WeakMap<CatchUpStore, Map<string, { through: number; ids: string[] }>>();
+const reported = (s: CatchUpStore): Map<string, { through: number; ids: string[] }> => reports.get(s) ?? reports.set(s, new Map()).get(s)!;
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 const markView = (m: Mark) => ({ seq: m.seq, at: m.at, iso: iso(m.at) });
@@ -75,10 +78,16 @@ const PENDING_READ_MS = 2_000;
 const PENDING_DETAIL_MAX = 20;
 const isClosed = (s: SessionRef | undefined): boolean => String((s as { state?: unknown } | undefined)?.state ?? "").toLowerCase() === "closed";
 
-/** Each city-wide pending entry's own /pending (kind, prompt, options, request_id), four at a time, within the shared budget. A read that fails is "unreadable"; a session with nothing pending is null; entries past the cap are not read. */
-async function readPendingDetails(d: Deps, hard: Hard, entries: readonly { session_id?: unknown }[]): Promise<Map<string, PendingDetail>> {
+/**
+ * Each city-wide pending entry's own /pending (kind, prompt, options, request_id), four at a time, within the shared budget. Only for a session that is IN the session list and that
+ * the caller may read: an entry whose session is not listed (the list failed or was cut) or is denied is never read, so a name-based deny list cannot be sidestepped and no prompt
+ * of an agent the caller may not see is ever fetched. A read that fails is "unreadable"; one with nothing pending is null; entries past the cap are not read. Unread ones are listed by id, unconfirmed.
+ */
+async function readPendingDetails(d: Deps, who: WriteCtx | undefined, hard: Hard, entries: readonly { session_id?: unknown }[], sess: Leg<Page<SessionRef>>): Promise<Map<string, PendingDetail>> {
   const out = new Map<string, PendingDetail>();
-  const ids = [...new Set(entries.map((e) => (typeof e.session_id === "string" ? e.session_id : "")).filter(Boolean))].slice(0, PENDING_DETAIL_MAX);
+  if (!sess.ok) return out;
+  const byId = new Map(sess.value.items.map((s) => [s.id, s]));
+  const ids = [...new Set(entries.map((e) => (typeof e.session_id === "string" ? e.session_id : "")).filter((id) => id && byId.has(id) && readVerdict(d, who, byId.get(id)!).ok))].slice(0, PENDING_DETAIL_MAX);
   for (let i = 0; i < ids.length; i += TRANSCRIPT_PARALLEL) {
     await Promise.all(ids.slice(i, i + TRANSCRIPT_PARALLEL).map(async (id) => {
       const r = await leg(hard, () => readPending(d.gc, id, Math.min(PENDING_READ_MS, hard.left()), hard.signal));
@@ -88,31 +97,38 @@ async function readPendingDetails(d: Deps, hard: Hard, entries: readonly { sessi
   return out;
 }
 
+const RETIRE_BUDGET_MS = 2_000;
 /**
- * Retires the notices of sessions that are closed, and only on positive evidence: the session list was read in full and lists the session as closed, or omits it while a
- * closed-state read, also complete, names it. A failed or partial list retires nothing. Returns how many notices were retired.
+ * Retires the notices of sessions that are closed, and only on positive evidence: the session list names the session closed (however partial the list), or a closed-state read names it
+ * (however partial or truncated: cities hold thousands of closed sessions). Absence from a list proves nothing by itself. External (ext:) notices are never in /sessions and are skipped,
+ * and so is any session the list shows as open. The closed-state read stops as soon as every wanted session is named and is capped at about two seconds.
  */
-async function retireClosedSessions(d: Deps, hard: Hard, sess: Leg<Page<SessionRef>>, mine: (n: StoredNotice) => boolean): Promise<number> {
+async function retireClosedSessions(d: Deps, hard: Hard, sess: Leg<Page<SessionRef>>): Promise<void> {
   const store = d.noticeStore;
-  if (!store) return 0;
-  const wanted = [...new Set(store.unseen().map((n) => n.session))];
-  if (wanted.length) {
-    const listed = sess.ok ? new Map(sess.value.items.map((s) => [s.id, s])) : new Map<string, SessionRef>();
-    const complete = sess.ok && !sess.value.partial && !sess.value.truncated;
-    const closed = new Set(wanted.filter((id) => isClosed(listed.get(id))));                       // named closed by the list: positive evidence even from a partial list
-    const unproven = wanted.filter((id) => !closed.has(id) && !(complete && listed.has(id)));      // absent (only a complete list proves absence) or the list was unusable
-    if (unproven.length) {
-      // A session NAMED closed by the closed-state read is evidence however partial or truncated that read is (cities hold thousands of closed sessions); a failed read names nothing.
-      const all = await leg(hard, () => listPages<SessionRef>(d.gc, "/sessions", { state: "closed" }, 5, 200, hard.left, hard.signal));
-      if (all.ok) for (const s of all.value.items) if (unproven.includes(s.id)) closed.add(s.id);
+  if (!store) return;
+  const wanted = [...new Set(store.unseen().map((n) => n.session))].filter((id) => !isExtKey(id));
+  if (!wanted.length) return;
+  const listed = sess.ok ? new Map(sess.value.items.map((s) => [s.id, s])) : new Map<string, SessionRef>();
+  const closed = new Set(wanted.filter((id) => isClosed(listed.get(id))));
+  const unproven = new Set(wanted.filter((id) => !closed.has(id) && !listed.has(id)));   // listed and not closed: it is open; not listed (or no list): still to be named
+  if (unproven.size) {
+    const until = Date.now() + RETIRE_BUDGET_MS;
+    let cursor: string | undefined;
+    for (let page = 0; page < 5 && unproven.size; page++) {
+      const left = Math.min(hard.left(), until - Date.now());
+      if (left <= 0) break;
+      const r = await leg(hard, () => d.gc.get<{ items?: SessionRef[]; next_cursor?: string }>("/sessions", { state: "closed", limit: 200, cursor }, left, undefined, hard.signal));
+      if (!r.ok) break;                                                                    // a failed read names nothing
+      for (const s of r.value?.items ?? []) if (unproven.delete(s.id)) closed.add(s.id);
+      cursor = r.value?.next_cursor || undefined;
+      if (!cursor) break;
     }
-    for (const id of closed) store.retireSession(id);
   }
-  return store.takeRetired(mine).length;   // this caller's own, retired now or earlier by the refresher; another caller's stay for them
+  for (const id of closed) store.retireSession(id);
 }
 
 /** Reads every source for one window, in parallel legs under one shared budget, and builds the four sections. Never throws: a leg that fails is named in `blocked` or `unavailable`. */
-async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now: number; gap: Range | undefined }): Promise<Gathered> {
+async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now: number; gap: Range | undefined; retire?: boolean }): Promise<Gathered> {
   const gc: GcClient = d.gc, hard = hardBudget();
   try {
     const { from, through } = win;
@@ -128,7 +144,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const level = d.recapLevel ?? 0;
     const pendingLeg = leg(hard, () => gc.get("/pending", {}, hard.left(), undefined, hard.signal));
     // Level 1: the city-wide /pending names who is waiting (ids and kind only); each one's own /pending gives the prompt, the options and the request_id to answer with.
-    const detailLeg = level >= 1 ? pendingLeg.then((p) => (p.ok ? readPendingDetails(d, hard, itemsOf(p.value)) : undefined)) : Promise.resolve(undefined);
+    const detailLeg = level >= 1 ? Promise.all([pendingLeg, sessionsLeg]).then(([p, sl]) => (p.ok ? readPendingDetails(d, who, hard, itemsOf(p.value), sl) : undefined)) : Promise.resolve(undefined);
     const gatesLeg = leg(hard, () => listPages<any>(gc, "/beads", { type: "gate", status: "open" }, 3, 200, hard.left, hard.signal));
     const mailLeg = leg(hard, () => gc.get("/mail", { agent: d.mailAgent, status: "unread", limit: 50 }, hard.left(), undefined, hard.signal));
 
@@ -145,16 +161,21 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     });
     const [failed, closed, gapRead, sess, pend, gates, mail, history, moving, pendingDetail] = await Promise.all([failedLeg, closedLeg, gapLeg ?? Promise.resolve(undefined), sessionsLeg, pendingLeg, gatesLeg, mailLeg, historyLeg, movingLeg, detailLeg]);
     // Level 1: a closed session's notices are retired first (positive evidence only), so every reader of the notice store agrees from here on.
-    const noticesExpired = level >= 1 && d.noticeStore?.enabled ? await retireClosedSessions(d, hard, sess, (n) => { try { return !!d.markers && callerScope(d, who).some((c) => d.markers!.resolve(c, n.handle) !== undefined) && visibleTo(d, who, n); } catch { return false; } }) : 0;
+    if (level >= 1 && o.retire && d.noticeStore?.enabled) await retireClosedSessions(d, hard, sess);
 
     const blocked: string[] = [], unavailable: string[] = [];
     const need = (ok: boolean, name: string) => { if (!ok) { blocked.push(name); unavailable.push(name); } };
     need(failed.ok && failed.value.reachedFrom, "order failures");
     need(closed.ok, "closed work");
     need(sess.ok, "the agents");
-    need(gates.ok, "decisions");
+    // level 1: partial or truncated gates (more than the page holds) are not "all the decisions": they block the bookmark like a failed read. A partial mail read is unread for the count.
+    const gatesUsable = gates.ok && !(level >= 1 && (gates.value.partial || gates.value.truncated));
+    const mailUsable = mail.ok && !(level >= 1 && (mail.value as { partial?: unknown } | undefined)?.partial);
+    need(level >= 1 ? gatesUsable : gates.ok, "decisions");
     need(mail.ok, "mail");
-    if (!pend.ok) unavailable.push("who is waiting for input");
+    if (mail.ok && !mailUsable) unavailable.push("mail");
+    // level 1: a partial /pending is as unreadable as a failed one for the headline and for `unavailable` (who is waiting may be incomplete); level 0 is as it was
+    if (level >= 1 ? !(pend.ok && !(pend.value as { partial?: unknown } | undefined)?.partial) : !pend.ok) unavailable.push("who is waiting for input");
     if (gapRead && !gapRead.ok) unavailable.push("earlier closed work");
 
     const pendingUsable = pend.ok && !(pend.value as { partial?: unknown } | undefined)?.partial;   // level 1: who is waiting is the main source of needs you; unreadable or partial must not read as nobody
@@ -171,7 +192,7 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     const needs = buildNeedsYou(d, who, {
       sessions, pending: pend.ok ? itemsOf(pend.value) : [], notices, gates: gates.ok ? gates.value.items : [], mail: mail.ok ? itemsOf(mail.value) : [],
       mailTotal: mail.ok && typeof (mail.value as { total?: unknown }).total === "number" ? (mail.value as { total: number }).total : undefined, from, through,
-      ...(level >= 1 ? { level1: { detail: pendingDetail ?? new Map<string, PendingDetail>(), pendingOk: pendingUsable, mailOk: mail.ok } } : {}),
+      ...(level >= 1 ? { level1: { detail: pendingDetail ?? new Map<string, PendingDetail>(), pendingOk: pendingUsable, mailOk: mailUsable } } : {}),
     });
     const broken = buildBroken(d, who, history?.failing ?? [], history?.recovered ?? [], seqs, sessions);
     const landed = buildLanded(d, who, closed.ok ? closed.value.events : [], gapRead?.ok ? gapRead.value.events : []);
@@ -183,17 +204,16 @@ async function gather(d: Deps, who: WriteCtx | undefined, win: Window, o: { now:
     if (gapOlder && o.gap) next.read_through = o.gap.from;   // nothing of it is inside the week: it is cleared when this answer commits
     return {
       sections: [needs, broken, landed, movingSection], blocked, unavailable,
-      missing: { broken: !failed.ok, landed: !closed.ok, moving: !sess.ok, needs: level >= 1 ? !gates.ok || !pendingUsable : !gates.ok || !mail.ok, notices: noticesUnread, ...(level >= 1 ? { needsText: !gates.ok && !pendingUsable ? "couldn't read who is waiting and decisions" : !pendingUsable ? "couldn't read who is waiting" : "couldn't read decisions" } : {}) },
+      missing: { broken: !failed.ok, landed: !closed.ok, moving: !sess.ok, needs: level >= 1 ? !gatesUsable || !pendingUsable : !gates.ok || !mail.ok, notices: noticesUnread, ...(level >= 1 ? { needsText: !gatesUsable && !pendingUsable ? "couldn't read who is waiting and decisions" : !pendingUsable ? "couldn't read who is waiting" : "couldn't read decisions" } : {}) },
       closed: { truncated: closed.ok && !closed.value.reachedFrom, unreadTo: closed.ok ? closed.value.unreadTo : undefined },
       gap: { read: !!gapRead?.ok, failed: !!gapRead && !gapRead.ok, partialTo: gapRead?.ok && !gapRead.value.reachedFrom ? gapRead.value.unreadTo : undefined, olderThanWeek: gapOlder || gapClamped },
       ...(Object.keys(next).length ? { gapNext: next } : {}),
-      ...(noticesExpired ? { noticesExpired } : {}),
     };
   } finally { hard.stop(); }
 }
 
 /** The lines said after the headline: what could not be read, what was not reached or checked, what the week limit cut. Never cut from the spoken answer. */
-function notesOf(g: Gathered, o: { now: number; cappedAtWeek: boolean }): string[] {
+function notesOf(g: Gathered, o: { now: number; cappedAtWeek: boolean; expired?: number }): string[] {
   const notes: string[] = [];
   const blocked = g.blocked, other = g.unavailable.filter((u) => !blocked.includes(u) && u !== "earlier closed work");
   if (blocked.length) notes.push(`I couldn't read ${andList(blocked)}, so I'll cover this stretch again next time.`);
@@ -201,7 +221,7 @@ function notesOf(g: Gathered, o: { now: number; cappedAtWeek: boolean }): string
   if (g.closed.truncated && g.closed.unreadTo) notes.push(`Closed work before ${relative(o.now - g.closed.unreadTo.at)} ago wasn't read yet.`);
   if (g.gap.partialTo) notes.push(`Earlier closed work before ${relative(o.now - g.gap.partialTo.at)} ago wasn't read yet.`);
   if (g.gap.failed) notes.push("I couldn't read earlier closed work; it stays for next time.");
-  if (g.noticesExpired) notes.push(`${plural(g.noticesExpired, "answer")} from ${g.noticesExpired === 1 ? "a session that has" : "sessions that have"} closed ${g.noticesExpired === 1 ? "was" : "were"} dropped.`);   // level 1: a retired reply is never silent
+  if (o.expired) notes.push(`${plural(o.expired, "message")} from ${o.expired === 1 ? "a session that has" : "sessions that have"} closed ${o.expired === 1 ? "was" : "were"} dropped.`);   // level 1: a retired reply is never silent
   if (o.cappedAtWeek || g.gap.olderThanWeek) notes.push("Anything older than a week isn't covered.");
   const unchecked = (g.sections.find((s) => s.id === "moving")?.extra.unchecked as unknown[] | undefined)?.length ?? 0;
   if (unchecked) notes.push(`${plural(unchecked, "agent")} not checked.`);
@@ -225,6 +245,8 @@ const parseSince = (raw: string): number | undefined => {
   return ms >= MIN_SINCE_MS && ms <= MAX_WINDOW_MS ? ms : undefined;
 };
 
+/** What needs you means at recap level 1 (recap S1): the level 0 text in DERIVED is untouched. */
+const DERIVED_NEEDS_YOU_L1 = "questions and permissions agents are waiting on now, each with the request_id that answers it (from /pending, confirmed by the session's own /pending); human gates dated inside the window, older ones a count; never answered notices or mail (unread mail is a count, unread_mail)";
 const DERIVED = {
   window: "from the bookmark when there is one, else the last 12 hours; at most 7 days; events are bounded by seq up to the watermark read first, transcripts by time",
   needs_you: "open interactions and unseen notices now; human gates and unread mail dated inside the window; older ones are counts",
@@ -253,11 +275,14 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
       const voice = a?.format === "voice";
       const nowMs = d.now().getTime();
       const state: CatchUpState | undefined = store && store.enabled && scope ? store.get(scope) : undefined;
+      const level1 = (d.recapLevel ?? 0) >= 1;
+      // A level 1 answer that reported retired replies is delivered once the bookmark has moved to (or past) its window: only then are they forgotten.
+      if (level1 && store && scope && d.noticeStore) { const r = reported(store).get(scope); if (r && state?.committed && state.committed.seq >= r.through) { d.noticeStore.clearRetired(r.ids); reported(store).delete(scope); } }
       const cache = store ? (caches.get(store) ?? caches.set(store, new Map()).get(store)!) : undefined;
-      const gatherCached = async (win: Window, gap: Range | undefined): Promise<Gathered> => {
+      const gatherCached = async (win: Window, gap: Range | undefined, retire = false): Promise<Gathered> => {
         const key = `${scope ?? ""}|${windowKey(win)}`, hit = cache?.get(key);
         if (hit && nowMs - hit.at < CACHE_TTL_MS && !gap) return hit.gathered;
-        const g = await gather(d, who, win, { now: nowMs, gap });
+        const g = await gather(d, who, win, { now: nowMs, gap, retire });
         if (cache && !g.blocked.length) { cache.set(key, { key, at: nowMs, gathered: g }); while (cache.size > 64) cache.delete(cache.keys().next().value!); }
         return g;
       };
@@ -319,27 +344,32 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
         bookmarkState = usable ? "first_use" : source === "unavailable" ? "unavailable" : "none";
       }
       const gap = win.source === "bookmark" && !win.logReset ? state?.gap ?? undefined : undefined;
-      const g = await gatherCached(win, gap);
+      const g = await gatherCached(win, gap, true);
 
       // ---- pending: only a default answer, or a since that covers everything since the bookmark, and only when every blocking leg was read
       const covers = win.source === "bookmark" || win.source === "first_use" || (win.source === "since" && (!committed || win.from.at <= committed.at));
       const prefix = win.source === "bookmark" && state?.last_recap && !state.last_recap.confirmed ? UNCONFIRMED_SENTENCE : undefined;
       const pendingSet = usable && covers && !g.blocked.length && !!store!.begin(scope!, { from: win.from, through, answered_at: d.now().getTime(), ...(g.gapNext ? { gap_next: g.gapNext } : {}) });
-      return composeAnswer(voice, win, g, { pendingSet, prefix, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) } });
+      // Level 1: retired replies this caller could have seen are reported here (not on the page or repeat path), and forgotten only once THIS answer's window commits.
+      const mine = (n: StoredNotice): boolean => { try { return !!d.markers && callerScope(d, who).some((c) => d.markers!.resolve(c, n.handle) !== undefined) && visibleTo(d, who, n); } catch { return false; } };
+      const retired = level1 && d.noticeStore?.enabled ? d.noticeStore.peekRetired(mine) : [];
+      if (retired.length && pendingSet && store && scope) reported(store).set(scope, { through: through.seq, ids: retired.map((n) => n.id) });
+      else if (retired.length && !(store && scope)) d.noticeStore!.clearRetired(retired.map((n) => n.id));   // no bookmark to wait for: reported now
+      return composeAnswer(voice, win, g, { pendingSet, prefix, expired: retired.length, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) } });
     }),
   }];
 }
 
 /** The answer for a window that has been read: spoken or text, with the same structuredContent either way. */
-function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; nowMs: number; ms?: number; bookmark: { state: string; reason?: string } }): ToolResult {
+function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet: boolean; prefix?: string; expired?: number; nowMs: number; ms?: number; bookmark: { state: string; reason?: string } }): ToolResult {
   const list = ranked(g.sections), rest = Math.max(0, list.length - TOP_ITEMS);
   const unreadMail = g.sections.find((s) => s.id === "needs_you")?.extra.unread_mail;   // level 1 only: mail is a count beside the headline parts, never in needs you
   const headline = `${lead(win, o.nowMs, o.ms)}: ${headlineParts(g.sections, g.missing, { landedAtLeast: g.closed.truncated })}${typeof unreadMail === "number" && unreadMail > 0 ? `, ${unreadMail} unread mail` : ""}`;
-  const notes = notesOf(g, { now: o.nowMs, cappedAtWeek: win.cappedAtWeek });
+  const notes = notesOf(g, { now: o.nowMs, cappedAtWeek: win.cappedAtWeek, expired: o.expired });
   const windowLine = `Window: ${iso(win.from.at)} to ${iso(win.through.at)} (events after ${win.from.seq} up to ${win.through.seq}).`;
   const text = voice
     ? fitVoice({ prefix: o.prefix, headline, notes, items: list, rest }).text
-    : textBody({ prefix: o.prefix, headline, window: windowLine, notes, sections: g.sections, expand: true });
+    : textBody({ prefix: o.prefix, headline, window: windowLine, notes, sections: g.sections, expand: true, ...(g.missing.needs && g.missing.needsText ? { needsUnread: g.missing.needsText } : {}) });
   const moving = g.sections.find((s) => s.id === "moving")?.extra.unchecked ?? [];
   return {
     text: clip(text, 60_000),
@@ -350,12 +380,12 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
       sections: sectionViews(g.sections),
       top_items: list.slice(0, TOP_ITEMS).map((i) => i.id),
       more: rest,
-      ...(g.noticesExpired ? { notices_expired: g.noticesExpired } : {}),
+      ...(o.expired ? { notices_expired: o.expired } : {}),
       ...(rest ? { page: encodePage({ v: 1, from: win.from, through: win.through, offset: TOP_ITEMS }) } : {}),
       truncated: { closed_work: g.closed.truncated, moving_unchecked: moving, earlier_closed_work: !!g.gap.partialTo },
       unavailable: g.unavailable,
       untrusted: true,
-      derived: DERIVED,
+      derived: g.missing.needsText !== undefined ? { ...DERIVED, needs_you: DERIVED_NEEDS_YOU_L1 } : DERIVED,   // needsText is set at level 1 only
     },
   };
 }

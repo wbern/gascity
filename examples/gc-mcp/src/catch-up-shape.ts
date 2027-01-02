@@ -125,6 +125,8 @@ export interface TextInput {
   notes: readonly string[];
   sections: readonly Section[];
   expand: boolean;
+  /** Level 1: when who is waiting or the decisions could not be read, the needs-you line says so instead of "nothing new". */
+  needsUnread?: string;
 }
 
 const TITLES: Record<SectionId, [string, string]> = {
@@ -143,7 +145,7 @@ export function textBody(t: TextInput): string {
   for (const id of SECTION_IDS) {
     const s = t.sections.find((x) => x.id === id);
     const [title, empty] = TITLES[id];
-    if (!s || !s.items.length) { out.push(`${title}: ${empty}`); }
+    if (!s || !s.items.length) { out.push(`${title}: ${id === "needs_you" && t.needsUnread ? `${t.needsUnread}.` : empty}`); }
     else {
       out.push(`${title} (${s.items.length}):`);
       out.push(...s.items.slice(0, SECTION_LIST_MAX).map((i) => `- ${i.line}`));

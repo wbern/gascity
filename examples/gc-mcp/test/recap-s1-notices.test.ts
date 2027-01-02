@@ -56,6 +56,18 @@ describe("the refresher retires a closed session's notices (level 1)", () => {
     const next = await buildTools(w.d, who).find((t) => t.name === "whos_next")!.handler({});
     expect(next.text).not.toContain("luna");
   });
+  it("R1: a reply the agent left before its session closed (a one-shot worker) is stored first and then retired, so it is counted, never lost; level 0 announces it", async () => {
+    const w = world(1);
+    w.setDetail("closed");                                         // the session closed before any refresh saw the reply
+    await w.refresh();
+    expect(w.store.unseen()).toEqual([]);                          // retired: not offered again
+    expect(w.store.get(w.id)).toMatchObject({ kind: "answered", seen: true });   // it was stored (not dropped on the floor)
+    expect(w.store.peekRetired(() => true).map((i) => i.id)).toEqual([w.id]);    // and the next catch_up will count it
+    const zero = world(0);
+    zero.setDetail("closed");
+    await zero.refresh();
+    expect(zero.store.unseen().map((i) => i.id)).toEqual([zero.id]);             // level 0: announced as before
+  });
   it("a 404 for the session retires it too", async () => {
     const w = world(1);
     await w.refresh();
@@ -108,16 +120,18 @@ describe("NoticeStore.retireSession", () => {
 });
 
 describe("a retired reply is never silent (P2)", () => {
-  it("the store keeps what the refresher retired, in memory, until a caller who could have seen it takes it; another caller's stays", () => {
+  it("the store keeps what the refresher retired, in memory, until the answer that reported it is delivered; peeking takes nothing, and another caller's stays", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recap-s1-ret-")); dirs.push(dir);
     const store = new NoticeStore({ file: path.join(dir, "notice-state.json"), now: () => T0 });
     const h1 = `h${"1".repeat(8)}-1111-1111-1111-${"1".repeat(12)}`, h2 = `h${"2".repeat(8)}-2222-2222-2222-${"2".repeat(12)}`;
     const item = (handle: string, session: string) => ({ id: answeredId(handle), kind: "answered" as const, rank: 1, agent: "luna", session, handle, since: T0, ref: "abcdef012345", summary: "x", untrusted: true as const });
     store.upsert(item(h1, "s1"), T0 + 86_400_000); store.upsert(item(h2, "s1"), T0 + 86_400_000);
     store.retireSession("s1");
-    expect(store.takeRetired((i) => i.handle === h1).map((i) => i.handle)).toEqual([h1]);   // mine: counted once
-    expect(store.takeRetired((i) => i.handle === h1)).toEqual([]);                           // and cleared
-    expect(store.takeRetired((i) => i.handle === h2).map((i) => i.handle)).toEqual([h2]);   // the other caller's was kept for them
+    expect(store.peekRetired((i) => i.handle === h1).map((i) => i.handle)).toEqual([h1]);   // mine: reported
+    expect(store.peekRetired((i) => i.handle === h1).map((i) => i.handle)).toEqual([h1]);   // and still owed until delivered
+    store.clearRetired([answeredId(h1)]);
+    expect(store.peekRetired((i) => i.handle === h1)).toEqual([]);                           // forgotten
+    expect(store.peekRetired((i) => i.handle === h2).map((i) => i.handle)).toEqual([h2]);   // the other caller's was kept for them
     const file = fs.readFileSync(path.join(dir, "notice-state.json"), "utf8");
     expect(file).not.toContain("retired");                                                   // memory only: nothing about it is in the file
   });

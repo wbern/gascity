@@ -144,14 +144,14 @@ export class NoticeStore {
   }
   /** Retired items no answer has reported yet (memory only; a restart loses them). */
   private retired = new Map<string, StoredNotice>();
-  /** The retired items `mine` accepts, handed out once and forgotten: what the next catch_up counts in notices_expired. Other callers' items stay for them. */
-  takeRetired(mine: (i: StoredNotice) => boolean): StoredNotice[] {
+  /** The retired items `mine` accepts, for a catch_up to report. Not removed: they are cleared only once an answer that reported them is delivered (clearRetired). */
+  peekRetired(mine: (i: StoredNotice) => boolean): StoredNotice[] {
     this.expire();
-    const out = [...this.retired.values()].filter((i) => i.expiresAt > this.now() && mine(i));
-    for (const i of out) this.retired.delete(i.id);
     for (const [k, i] of this.retired) if (i.expiresAt <= this.now()) this.retired.delete(k);
-    return out;
+    return [...this.retired.values()].filter(mine);
   }
+  /** Forget retired items by id: the answer that reported them was delivered. */
+  clearRetired(ids: readonly string[]): void { for (const id of ids) this.retired.delete(id); }
   /**
    * The session is closed: every unseen item of it is marked seen (so briefing, whos_next and catch_up, which all read unseen(), stop offering it) and the cursors of its
    * handles are closed. Only ever called on positive evidence that the session is closed. Returns how many unseen items it retired.

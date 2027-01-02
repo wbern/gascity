@@ -10,7 +10,7 @@ import { clean, clip, plural } from "./text.js";
 import type { Deps } from "./tools.js";
 import { deriveState, type Turn } from "./voice.js";
 import type { StoredNotice } from "./notice-state.js";
-import { isQuestion, type Pending } from "./pending.js";
+import type { Pending } from "./pending.js";
 
 export const SECTION_IDS = ["needs_you", "broken", "landed", "moving"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
@@ -143,7 +143,7 @@ function buildNeedsYouL1(d: Deps, who: Parameters<typeof readVerdict>[1], i: Nee
     if (!id || seen.has(id)) continue;                              // two city-wide entries for one session are one item
     const s = byId.get(id) ?? { id };
     if (!readVerdict(d, who, s).ok) continue;
-    const detail = l1.detail.get(id);
+    const detail = byId.has(id) ? l1.detail.get(id) : undefined;   // a session the list does not show is never described: by id only, unconfirmed
     if (detail === null) continue;                                  // the session shows nothing pending any more: the city-wide entry was stale
     seen.add(id);
     if (detail && detail !== "unreadable") items.push(waiting(id, detail.request_id, labelOf(detail.kind), nameOf(s), detail));
