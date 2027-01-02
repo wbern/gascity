@@ -274,7 +274,7 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
         // earlier answers are reachable too: read_more and read_session take any of these ids
         const recent_replies = turns.slice(-RECENT_REPLIES).reverse().map((t) => { const full = clean(t.text); return { reply_id: replyId(t.timestamp, full), at: t.timestamp, preview: clip(full, 120) }; });
         const said = withFreshness(replyResult(label, hit, clean(last.text), 0, { at: last.timestamp, recent_replies }, `${speakName(label)} said ${UNTRUSTED_MARK}: `, pageChars(a)), freshness, SPOKEN_MAX);
-        return withEarlierUnheard(d, who, said, () => ({ all: read.turns, sendAt: safely(() => d.markers?.get(who?.principal ?? who?.client ?? "", hit.id)) }));
+        return withEarlierUnheard(d, who, said, () => ({ all: read.turns, ...(Array.isArray(read.source?.turns) ? { newest: read.source.turns as Turn[] } : {}), sendAt: safely(() => d.markers?.get(who?.principal ?? who?.client ?? "", hit.id)) }));
       }),
     },
     {
@@ -283,8 +283,8 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
         const f = await target(d, who, a.session);
         if ("say" in f) return f.say;
         const hit = f.hit, label = clip(clean(labelOf(hit)), 60);
-        let all: Turn[];
-        try { all = await transcript(d, hit.id); }
+        let all: Turn[], page: any;
+        try { ({ turns: all, source: page } = await transcriptWithSource(d, hit.id)); }
         catch (e) { if (e instanceof ConversationUnavailable) return conversationUnavailable(label, hit, e, { reply_id: a.reply_id }); throw e; }
         const turns = assistantTurns(all);
         const last = a.reply_id ? turns.find(t => replyId(t.timestamp, clean(t.text)) === a.reply_id) : turns.at(-1);
@@ -293,7 +293,7 @@ export function buildVoiceTools(d: Deps, who?: WriteCtx): ToolDef[] {
           return { text: "The selected reply changed or is no longer available in the transcript. Check the latest reply before choosing a new reply to read.", structured: { found: true, id: hit.id, name: label, changed: true, reason: "reply_unavailable", reply_id: a.reply_id } };
         }
         if (!full || a.offset >= full.length) return { text: "That was the end of the reply.", structured: { found: true, id: hit.id, name: label, done: true, total_chars: full.length, offset: a.offset, next_offset: full.length } };
-        return withEarlierUnheard(d, who, replyResult(label, hit, full, a.offset, { at: last?.timestamp }, "", pageChars(a)), () => ({ all, sendAt: safely(() => d.markers?.get(who?.principal ?? who?.client ?? "", hit.id)) }));
+        return withEarlierUnheard(d, who, replyResult(label, hit, full, a.offset, { at: last?.timestamp }, "", pageChars(a)), () => ({ all, ...(Array.isArray(page?.turns) ? { newest: page.turns as Turn[] } : {}), sendAt: safely(() => d.markers?.get(who?.principal ?? who?.client ?? "", hit.id)) }));
       }),
     },
     {
@@ -319,7 +319,7 @@ function attempt<T>(read: () => T): T | typeof UNREADABLE { try { return read();
 export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitArgs): Promise<ToolResult> {
   const peek: WaitSeen = {};
   // A wait reads the transcript from an anchor after its first read, so the turns from before the send are in the FIRST read only: that one is kept (no extra request).
-  const r = withEarlierUnheard(d, who, await waitForReplyOnce(d, who, a, peek), () => (peek.first ? { all: peek.first, ...(peek.sendAt !== undefined ? { sendAt: peek.sendAt } : {}), ...(peek.readAt !== undefined ? { readAt: peek.readAt } : {}) } : undefined));
+  const r = withEarlierUnheard(d, who, await waitForReplyOnce(d, who, a, peek), () => (peek.first ? { all: peek.first, ...(peek.newest ? { newest: peek.newest } : {}), ...(peek.sendAt !== undefined ? { sendAt: peek.sendAt } : {}), ...(peek.readAt !== undefined ? { readAt: peek.readAt } : {}) } : undefined));
   const s = r.structured as Record<string, unknown>;
   if (s.continue_wait === undefined || s.turn_complete === true) return r;
   // Only an empty window is silent: a reply already in hand, or a problem to say (read_timeout, an unavailable cursor), is spoken as its text says.
@@ -335,7 +335,7 @@ export async function waitForReply(d: Deps, who: WriteCtx | undefined, a: WaitAr
 }
 
 /** What a wait saw for the recap before the reply: its first, unanchored transcript read, when that was, and the send it waits on when that is known. */
-interface WaitSeen { first?: Turn[]; readAt?: number; sendAt?: number }
+interface WaitSeen { first?: Turn[]; newest?: Turn[]; readAt?: number; sendAt?: number }
 async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs, peek: WaitSeen = {}): Promise<ToolResult> {
   const clock = d.clock ?? realClock;
     const start = clock.now();
@@ -425,7 +425,7 @@ async function waitForReplyOnce(d: Deps, who: WriteCtx | undefined, a: WaitArgs,
       let errorSeen: ErrorObservation | undefined, lastEntryAt: string | undefined, confirmNeeded = false, fetchedNow = false, sawRunning = tracked?.sawRunning === true, wakingState: string | undefined;
       // The session record is small; a transcript segment can be hundreds of KB. So poll the record to notice change and read the transcript only when
       // something changed, at least every 7.5 s, and never more than 3 times per call.
-      const readTranscript = waitTranscript(d.gc, hit.id, since, (page) => { lastEntryAt = typeof page?.transcript_last_entry_at === "string" ? page.transcript_last_entry_at : undefined; });
+      const readTranscript = waitTranscript(d.gc, hit.id, since, (page) => { lastEntryAt = typeof page?.transcript_last_entry_at === "string" ? page.transcript_last_entry_at : undefined; peek.newest = Array.isArray(page?.turns) ? page.turns : undefined; });
       const idOf = (t: Turn) => replyId(t.timestamp, clean(t.text));
       const fetchReply = async (): Promise<void> => {
         fetches++; lastFetchAt = clock.now(); dirty = false; confirmNeeded = false; fetchedNow = true;

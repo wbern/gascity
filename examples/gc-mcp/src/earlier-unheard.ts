@@ -22,15 +22,16 @@ const TOOL_RESULT = /^\s*\[(?:result|tool_result)\b/i;
 /** A user message this close after the send is the send itself reaching the log, not a later message of the person's. */
 export const LOG_LAG_MS = 30_000;
 /** A turn made only of bracket markers ("[Read]", "[Grep]", "[mcp__server__tool]") is a tool trace, not words. */
-const MARKERS_ONLY = /^(?:\s*\[[^\]\n]{1,120}\]\s*)+$/;
+export const MARKERS_ONLY = /^\s*(?:\[[^\]\n]{1,120}\]\s*)+$/;   // no two neighbours can take the same character: linear, never nested repetition
 const bytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
 const ms = (v: unknown): number => (typeof v === "string" ? Date.parse(v) : NaN);
 
 /** What a tool knows about the reply it is about to return. `all` are the turns of the segment it already read (any role), `sendAt` the person's send to this agent when known,
- *  `readAt` the server time of the read that produced `all` (a wait reads more than once). */
-export interface EarlierRead { all: readonly Turn[]; sendAt?: number; readAt?: number }
+ *  `readAt` the server time of the read that produced `all` (a wait reads more than once). `newest` are the unfiltered turns of the newest read the tool has, which is what read_session counts. */
+export interface EarlierRead { all: readonly Turn[]; newest?: readonly Turn[]; sendAt?: number; readAt?: number }
 
-// What these results have told, per scope and session (memory only; a restart costs one repeat). It counts from the caller's NEXT tool call, so a result that is lost loses nothing. The heard
+// What these results have told, per scope and session (memory only; a restart costs one repeat). It counts from the caller's NEXT tool call, so a result that is lost loses nothing, and a
+// retry of the same wait IS that next call: the retry then finds the reply told, and its field can be gone. The heard
 // mark moves only over a reply read in full, and a send_to_session with wait moves none: this is what keeps a long answer's night work, and the answer itself, from being told again.
 interface Told { at: number; pending: number }
 const told = new WeakMap<RecapMarks, Map<string, Map<string, Told>>>();
@@ -52,6 +53,8 @@ export function settleTold(m: RecapMarks, scope: string): void {
   try { const one = told.get(m)?.get(scope); if (one) for (const [k, t] of one) if (t.pending > 0) one.set(k, { at: Math.max(t.at, t.pending), pending: 0 }); } catch { /* bookkeeping never fails a call */ }
 }
 const toldAt = (m: RecapMarks, scope: string, session: string): number => told.get(m)?.get(scope)?.get(session)?.at ?? 0;
+/** For tests: how much the told memory holds. */
+export const toldSizes = (m: RecapMarks): { scopes: number; sessions: number } => ({ scopes: told.get(m)?.size ?? 0, sessions: Math.max(0, ...[...(told.get(m)?.values() ?? [])].map((x) => x.size)) });
 
 interface Inside { t: Turn; at: number; index: number }
 
@@ -68,7 +71,8 @@ function field(d: Deps, who: WriteCtx | undefined, session: string, replyAt: num
   // What a recap the person heard covered: the newest confirmed one, and a pending one this very call confirms (the rule `touch` applies right after it).
   let bookmark = 0;
   try { const cs = d.catchUp?.scopeOf(client); bookmark = (cs ? d.catchUp?.heardThrough(cs, { tool: "reply", page: false }) : undefined) ?? 0; } catch { /* no bookmark: the mark alone */ }
-  const since = Math.max(anchor, bookmark, toldAt(marks, scope, session));
+  const toldThrough = toldAt(marks, scope, session);   // a time ahead of this clock (the agent's host runs fast) would hide later work: ignored
+  const since = Math.max(anchor, bookmark, toldThrough <= nowMs ? toldThrough : 0);
   const indexed = read.all.map((t, index) => ({ t, at: Date.parse(String(t.timestamp ?? "")), index }));
   const dated = indexed.filter((x) => Number.isFinite(x.at));
   const users = dated.filter((x) => /user/i.test(String(x.t.role ?? "")) && !TOOL_RESULT.test(String(x.t.text ?? "")) && x.at < replyAt);
@@ -79,7 +83,7 @@ function field(d: Deps, who: WriteCtx | undefined, session: string, replyAt: num
   let end: number, atLeast = false;
   if (S !== undefined) {
     const after = users.filter((x) => x.at >= S);
-    if (after.length) { end = Math.max(...after.map((x) => x.at)); atLeast = end - S > LOG_LAG_MS; }
+    if (after.length) { end = Math.max(...after.map((x) => x.at)); atLeast = end - S > LOG_LAG_MS || after.length >= 2; }
     else { end = S; atLeast = read.readAt !== undefined && read.readAt < S; }
   } else {
     end = Math.max(-Infinity, ...users.map((x) => x.at));   // none either: nothing lies before the reply's turn, so no field
@@ -102,9 +106,11 @@ function field(d: Deps, who: WriteCtx | undefined, session: string, replyAt: num
     if (first) { left = true; break; }
   }
   const more = left || atLeast || words.length < inside.length;
-  // `more.last` reaches every message from the oldest unheard turn (the ones not given are the older ones) to the end of the segment; read_session takes at most 50 and pages on from there.
-  const oldest = inside[inside.length - 1]!;
-  const more_ = { tool: "read_session" as const, arguments: { session, last: Math.min(50, Math.max(1, read.all.length - oldest.index)) } };
+  // `more.last` reaches every message from the oldest unheard turn (the ones not given are the older ones) to the end of the segment, counted as read_session counts (every turn, tool-only ones too)
+  // in the newest read the tool has. Where the newest read does not reach back to that turn, or 50 is not enough, it is 50: read_session takes at most 50 and pages on from there.
+  const oldest = inside[inside.length - 1]!.t, src = read.newest ?? read.all, id = (t: Turn) => `${t.role}|${t.timestamp}|${t.text}`;
+  const at = src.findIndex((x) => id(x) === id(oldest));
+  const more_ = { tool: "read_session" as const, arguments: { session, last: at < 0 ? 50 : Math.min(50, Math.max(1, src.length - at)) } };
   const base = { since: new Date(since).toISOString(), turns: inside.length, ...(atLeast ? { turns_at_least: true as const } : {}) };
   const tail = { untrusted: true as const, ...(more ? { more: more_ } : {}) };
   return { ...base, words, ...tail, _minimal: { ...base, words: [], untrusted: true as const, more: more_ } };

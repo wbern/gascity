@@ -41,12 +41,13 @@ export interface WorldOpts {
   deps?: Partial<Deps>;
   alsoOwner?: string[];
   turnState?: "ended" | "running";
+  onSleep?: (sleeps: number) => void;   // runs during each sleep of a wait (the transcript can grow while it polls)
   endTurnAfterSleeps?: number;     // the agent's turn ends after this many sleeps of the wait (so a wait reads the transcript twice)
 }
 
 export function world(o: WorldOpts = {}) {
   let sleeps = 0;
-  const clock = { t: T0, now() { return clock.t; }, async sleep(ms: number) { clock.t += ms; sleeps++; if (o.endTurnAfterSleeps !== undefined && sleeps >= o.endTurnAfterSleeps) state.turnState = "ended"; } };
+  const clock = { t: T0, now() { return clock.t; }, async sleep(ms: number) { clock.t += ms; sleeps++; o.onSleep?.(sleeps); if (o.endTurnAfterSleeps !== undefined && sleeps >= o.endTurnAfterSleeps) state.turnState = "ended"; } };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recap-s4-")); dirs.push(dir);
   const sessions: SessionRef[] = o.sessions ?? [{ id: SESSION, alias: "devops", template: "devops", state: "active", running: true } as SessionRef];
   const turns: T[] = [...(o.turns ?? [])];
