@@ -54,9 +54,24 @@ describe("landed per bead", () => {
     expect(r.items.map((i) => i.bead)).toEqual(["t1"]); expect(r.not_work).toBe(0);
     expect(JSON.stringify(r)).not.toMatch(/SECRET/);
   });
-  it("a denied creator is left out of filed_by, the bead stays", () => {
-    const r = read([ev("t1", "rig-a/worker-1", { created_by: "rig-a/worker-2" })], { d: deps({ readDeny: ["rig-a/worker-2"] }) }).items[0];
-    expect(r.filed_by).toBeUndefined(); expect(JSON.stringify(r)).not.toMatch(/worker-2/);
+  it("J1: a denied creator, session name or session id is a denied assignee: the bead is gone", () => {
+    const d = deps({ readDeny: ["rig-a/worker-2"] });
+    for (const bead of [{ created_by: "rig-a/worker-2" }, { metadata: { "gc.session_name": "rig-a/worker-2" } }, { metadata: { "gc.session_id": "s-2" } }]) {
+      const r = read([ev("t1", "rig-a/worker-1", { ...bead, close_reason: "SPY WORDS" })], { d });
+      expect(r.items).toEqual([]); expect(r.not_work).toBe(0); expect(JSON.stringify(r)).not.toMatch(/SPY/);
+    }
+  });
+  it("J1: with a deny or allow list set, a close reason is given only when some copy names a closer who may be read; the title stays", () => {
+    const d = deps({ readDeny: ["secret/spy"] });
+    const echoOnly = read([ev("t1", "cache-reconcile", { close_reason: "UNKNOWN CLOSER WORDS", metadata: { "gascity.k": "v" } })], { d, keys: ["gascity.k"] }).items[0];
+    expect(echoOnly.title).toBe("Title t1"); expect(echoOnly.close_reason).toBe(""); expect(echoOnly.landed.extra).toEqual({});
+    const named = read([ev("t2", "cache-reconcile", { close_reason: "WORDS" }, 0, 1), ev("t2", "rig-a/worker-1", { close_reason: "WORDS" }, 0, 2)], { d }).items[0];
+    expect(named.close_reason).toBe("WORDS");
+    const allow = read([ev("t3", "cache-reconcile", { assignee: "rig-a/worker-1", close_reason: "HIDDEN" })], { d: deps({ peekAllow: ["rig-a/worker-1"] }) }).items[0];
+    expect(allow.close_reason).toBe("");
+  });
+  it("J1: with no list set nothing changes: the cache copy's close reason is given", () => {
+    expect(read([ev("t1", "cache-reconcile", { close_reason: "Given" })]).items[0].close_reason).toBe("Given");
   });
   it("earlier closed work is flagged and a bead in both lists appears once", () => {
     const r = read([ev("a", "rig-a/worker-1")], {}, [ev("a", "rig-a/worker-1", {}, 300), ev("b", "rig-a/worker-1", {}, 400)]).items;

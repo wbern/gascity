@@ -1,7 +1,7 @@
 // Recap S3 (level 3), "landed": one entry per closed bead, with what the bead itself records (generic keys, and the optional GC_MCP_RECAP_LANDED_KEYS). Who did it is said only
 // when it is known: `worker` is the close event's actor, and only when that actor is a session of this city; `assignee` and `filed_by` are labelled as such. The bead's `owner`
 // (an e-mail address) is never read. The close reason and every metadata value are an agent's own words: redacted, clipped and untrusted. "Merged" and "live" are never claimed.
-import { readVerdict } from "./access.js";
+import { readDenyList, readVerdict } from "./access.js";
 import { redactText } from "./redact.js";
 import { spokenName, type SessionRef } from "./sessions.js";
 import { clean, clip } from "./text.js";
@@ -12,7 +12,7 @@ const LANDED_TYPES = new Set(["task", "bug", "feature", "epic"]);
 export const CLOSE_REASON_MAX = 400;
 const VALUE_MAX = 200, TITLE_MAX = 300;
 /** The bead and metadata keys the level 3 read keeps from a close event, for the optional keys too. */
-export const landedKeep = (extra: readonly string[]) => ({ bead: ["created_by", "close_reason"], metadata: ["gc.work_outcome", "gc.work_commit", "gc.work_branch", "gc.work_verification", "gc.pr_number", ...extra] });
+export const landedKeep = (extra: readonly string[]) => ({ bead: ["created_by", "close_reason"], metadata: ["gc.work_outcome", "gc.work_commit", "gc.work_branch", "gc.work_verification", "gc.pr_number", "gc.session_name", "gc.session_id", ...extra] });
 
 export interface LandedItem {
   bead: string; title: string; type: string; closed_at: string; worker?: string; assignee?: string; filed_by?: string;
@@ -53,11 +53,16 @@ export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], e
   const seen = new Set<string>(), items: LandedItem[] = [];
   let dropped = 0;
   // A bead is gone, with its words and every count, when ANY copy of it (either list) was closed by or assigned to an agent that may not be read: the name as written, or any session it could be.
-  const mayRead = (name: string): boolean => !name || (readVerdict(d, who, asRef(name)).ok && sessionsNamed(name, sessions).every((x) => readVerdict(d, who, x).ok));
-  const denied = new Set<string>();
+  const mayRead = (name: string): boolean => !name || name === "cache-reconcile" || (readVerdict(d, who, asRef(name)).ok && sessionsNamed(name, sessions).every((x) => readVerdict(d, who, x).ok));
+  // With a read deny or allow list set, a bead is gone when any copy names an agent that may not be read (the closer, the assignee, the filer, the session that did the work), and its words
+  // are given only when some copy names a closer who may be read: a cache copy alone says nobody. The title stays, as at levels 0 to 2. With no list set nothing here changes.
+  const listSet = readDenyList(d).length > 0 || (d.peekAllow?.length ?? 0) > 0;
+  const denied = new Set<string>(), closerKnown = new Set<string>();
   for (const e of [...events, ...earlier]) {
-    const id = str(beadOf(e).id) || str(e.subject);
-    if (id && (!mayRead(str(e.actor)) || !mayRead(str(beadOf(e).assignee)))) denied.add(id);
+    const b = beadOf(e), id = str(b.id) || str(e.subject), actor = str(e.actor);
+    if (!id) continue;
+    if (![actor, str(b.assignee), str(b.created_by), str(b.metadata?.["gc.session_name"]), str(b.metadata?.["gc.session_id"])].every(mayRead)) denied.add(id);
+    if (actor && actor !== "cache-reconcile" && mayRead(actor)) closerKnown.add(id);
   }
   for (const [list, isEarlier] of [[events, false], [earlier, true]] as const) {
     const by = new Map<string, WindowEvent>();
@@ -82,7 +87,8 @@ export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], e
       const prNumber = str(meta("gc.pr_number")) || str(meta("pr_number")) || str(b.pr_number);
       const repo = str(meta("pr_repo")) || str(b.pr_repo), url = str(meta("pr_url")) || str(b.pr_url);
       const branch = str(meta("gc.work_branch")) || str(meta("branch")) || str(b.branch);
-      const extra = Object.fromEntries(o.keys.map((k) => [k, str(meta(k))]).filter(([, v]) => v).map(([k, v]) => [k, value(v)]));
+      const wordsOk = !listSet || closerKnown.has(id);
+      const extra = !wordsOk ? {} : Object.fromEntries(o.keys.map((k) => [k, str(meta(k))]).filter(([, v]) => v).map(([k, v]) => [k, value(v)]));
       const landed: LandedItem["landed"] = {
         ...(str(meta("gc.work_outcome")) ? { outcome: value(meta("gc.work_outcome")) } : {}),
         ...(str(meta("gc.work_commit")) ? { commit: value(meta("gc.work_commit")) } : {}),
@@ -96,7 +102,7 @@ export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], e
         bead: id, title: value(b.title, TITLE_MAX), type: str(b.issue_type), closed_at: e.ts,
         ...(workerOk ? { worker: clip(clean(workerOk.alias || workerOk.template || workerOk.agent_name || workerOk.id), 120) } : shared ? { worker: clip(clean(actor), 120) } : {}),
         ...(assignee ? { assignee: clip(clean(assignee), 120) } : {}), ...(filedOk ? { filed_by: clip(clean(filedOk), 120) } : {}),
-        landed, close_reason: value(b.close_reason, CLOSE_REASON_MAX), heard_worker_since: heard !== undefined && heard > closedAt,
+        landed, close_reason: wordsOk ? value(b.close_reason, CLOSE_REASON_MAX) : "", heard_worker_since: heard !== undefined && heard > closedAt,
         ...(isEarlier ? { earlier: true } : {}), untrusted: true,
         spoken: { ...(workerOk ? { worker: spokenName(workerOk) } : shared ? { worker: spokenName(asRef(actor)) } : {}), ...(assignee ? { assignee: spokenName(asRef(assignee)) } : {}), ...(filedOk ? { filedBy: spokenName(asRef(filedOk)) } : {}) },
         ...(workerOk ? { workerSession: workerOk.id } : {}),

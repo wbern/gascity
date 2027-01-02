@@ -38,6 +38,7 @@ export interface CityOpts {
   sessionsPartial?: boolean;                          // GET /sessions (the default list) answers partial: true
   pendingPartial?: boolean;                           // GET /pending answers partial: true (a backend failed), listing what it did read
   closedPartial?: boolean;                            // the closed-state read answers partial: true (a truncated or failed backend), naming what it did read
+  history?: Record<string, { created_at: string; labels: string[] }[]>;   // more /orders/history rows by order (newest first), merged over the replay's
   beads?: Record<string, Record<string, unknown>>;     // GET /bead/{id} by id (title, updated_at); an id not listed is 404
   failEvents?: (q: Record<string, string>) => boolean;  // GET /events answers 503 when this says so (for example only the long lookback read)
   closedSessions?: Record<string, unknown>[];         // GET /sessions?state=closed (the default list does not include them)
@@ -97,7 +98,7 @@ export function catchUpCity(o: CityOpts = {}): City {
   all.forEach((e, i) => { e.seq = BASE_SEQ + 1 + i; });
   const events = all.reverse();
 
-  const history: Record<string, HistoryRow[]> = replay().history;
+  const history: Record<string, HistoryRow[]> = { ...replay().history, ...(o.history ?? {}) };
   const gates = o.gates ?? (o.noGates ? [] : [1, 2, 3].map((n) => ({ id: `gcw-gate${n}`, title: `Gate: human ${n}`, description: `Decision needed: approve the old plan ${n}`, await_type: "human", status: "open", created_at: new Date(WINDOW_START - n * 30 * 86_400_000).toISOString() })));
   const mail = o.mail ?? { total: 1, items: [{ id: "m-old", from: "ops/worker-3", to: "human", subject: "Weekly summary is ready for review", created_at: new Date(WINDOW_START - 3 * 86_400_000).toISOString(), read: false }] };
   const transcripts = o.transcripts ?? transcriptsFor();
@@ -132,7 +133,7 @@ export function catchUpCity(o: CityOpts = {}): City {
       return ok({ items: list.slice(start, start + limit), total: Math.min(limit, list.length), next_cursor: next });
     }
     { const b = /^\/bead\/([^/]+)$/.exec(p); if (b) return o.beads?.[b[1]] ? ok({ id: b[1], ...o.beads[b[1]] }) : new Response("{}", { status: 404 }); }
-    if (p === "/orders/history") { const h = history[q.scoped_name ?? ""]; return ok({ entries: (h ?? []).slice(0, Number(q.limit)) }); }
+    if (p === "/orders/history") { const h = history[q.scoped_name ?? ""]; return ok({ entries: (h ?? []).filter((r) => !q.before || Date.parse(r.created_at) < Date.parse(q.before)).slice(0, Number(q.limit)) }); }
     if (p === "/sessions" && q.state === "closed") return ok({ items: o.closedSessions ?? [], total: (o.closedSessions ?? []).length, ...(o.closedPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });
     if (p === "/sessions") return ok({ items: sessions, total: sessions.length, ...(o.sessionsPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });
     if (p === "/pending") return ok({ items: o.pending ?? [], total: (o.pending ?? []).length, ...(o.pendingPartial ? { partial: true, partial_errors: ["a backend failed"] } : {}) });

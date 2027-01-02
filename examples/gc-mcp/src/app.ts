@@ -76,7 +76,7 @@ export function makeCatchUpStore(o: { file: string; ownerIds: (string | undefine
   return store;
 }
 
-export function createApp(o: AppOpts): { app: express.Express; provider: OwnerApprovalProvider; audit: AuditLog } {
+export function createApp(o: AppOpts): { app: express.Express; provider: OwnerApprovalProvider; audit: AuditLog; deps: Deps } {
   const now = o.now ?? Date.now;
   const trust = o.trustProxy ?? 0;
   if (o.allowCidrs?.length && trust < 1) throw new Error("allowCidrs requires trustProxy >= 1: without it every caller looks like the proxy");
@@ -343,7 +343,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     if (!callLimiter.hit(req.auth?.clientId ?? "?")) { res.status(429).json({ error: "rate_limited" }); return; }
     await mcpHandler(req, res, req.body);
   });
-  return { app, provider, audit };
+  return { app, provider, audit, deps: toolDeps };
 }
 
 export function listen(app: express.Express, port: number, host = "127.0.0.1"): Promise<http.Server> {

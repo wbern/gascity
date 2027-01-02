@@ -53,20 +53,24 @@ describe("review H11 and H5", () => {
   const hist = (o: object) => new Map([["a", o as never]]);
   it("H11: a steady failure plus one 40 hour old failure is not 'since' 40 hours ago when the history read only reached back 5 runs", () => {
     const steady = Array.from({ length: 30 }, (_, i) => fail("a", 1 + i * 0.08));
-    const r = classifyBroke({ failing: [group("a")], recovered: [], lookback: lb([...steady, fail("a", 40)]), history: hist({ horizon: FROM - 3 * H, exhausted: false }), fromAt: FROM });
+    const r = classifyBroke({ failing: [group("a")], recovered: [], lookback: lb([...steady, fail("a", 40)]), history: hist({ horizon: FROM - 3 * H }), fromAt: FROM });
     expect(r.ongoing[0].failing_since >= new Date(FROM - 3 * H).toISOString()).toBe(true); expect(r.ongoing[0].since_at_least).toBe(true);
   });
-  it("H11: a history that held no more than it was asked for (exhausted) proves the whole run", () => {
-    const r = classifyBroke({ failing: [group("a")], recovered: [], lookback: lb([fail("a", 3), fail("a", 40)]), history: hist({ horizon: FROM - 5 * H, exhausted: true }), fromAt: FROM });
-    expect(r.ongoing[0].failing_since).toBe(new Date(FROM - 40 * H).toISOString());
+  it("J2a: fewer rows than asked for does not prove the history ends there: without a success it is always since_at_least, never earlier than the oldest row read", () => {
+    const r = classifyBroke({ failing: [group("a")], recovered: [], lookback: lb([fail("a", 3), fail("a", 40)]), history: hist({ horizon: FROM - 5 * H }), fromAt: FROM });
+    expect(r.ongoing[0].failing_since).toBe(new Date(FROM - 3 * H).toISOString()); expect(r.ongoing[0].since_at_least).toBe(true);
+  });
+  it("J2a: no row at all read: only the newest failure on record is claimed", () => {
+    const r = classifyBroke({ failing: [group("a")], recovered: [], lookback: lb([fail("a", 3), fail("a", 40)]), history: hist({}), fromAt: FROM });
+    expect(r.ongoing[0].failing_since).toBe(new Date(FROM - 3 * H).toISOString()); expect(r.ongoing[0].since_at_least).toBe(true);
   });
   it("H11: a known success still bounds the run", () => {
-    const r = classifyBroke({ failing: [group("a")], recovered: [], lookback: lb([fail("a", 3), fail("a", 40)]), history: hist({ lastOk: FROM - 20 * H, horizon: FROM - 30 * H, exhausted: false }), fromAt: FROM });
+    const r = classifyBroke({ failing: [group("a")], recovered: [], lookback: lb([fail("a", 3), fail("a", 40)]), history: hist({ lastOk: FROM - 20 * H, horizon: FROM - 30 * H }), fromAt: FROM });
     expect(r.ongoing[0].failing_since).toBe(new Date(FROM - 3 * H).toISOString());
   });
   it("H5: a group whose own history check was not read is history_checked false, never silently new", () => {
     const g = { ...group("a"), success_checked: false };
-    const r = classifyBroke({ failing: [g], recovered: [], lookback: lb([]), history: hist({ exhausted: true }), fromAt: FROM });
+    const r = classifyBroke({ failing: [g], recovered: [], lookback: lb([]), history: hist({}), fromAt: FROM });
     expect(r.new[0].history_checked).toBe(false);
   });
 });

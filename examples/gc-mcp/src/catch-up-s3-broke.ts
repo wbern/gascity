@@ -14,26 +14,28 @@ const SUCCESS = ["exec", "wisp"], FAILURE = ["exec-failed", "exec-env-failed", "
 /** The order.failed events in the 48 hours before the window, newest first. `complete` is false when the read was cut or capped. Undefined (at the call site) means it failed. */
 export interface Lookback { events: readonly WindowEvent[]; complete: boolean }
 /** What an order's history before the window says: the newest success, or that it could not be read. */
-/** `horizon` is the time of the oldest run read and `exhausted` says the history held no more: without a success on record, an unbroken run is known only back to the horizon. */
-export type HistoryFact = "unreadable" | { lastOk?: number; horizon?: number; exhausted?: boolean };
+/** `horizon` is the time of the oldest run read: without a success on record, an unbroken run is known only back to it (fewer rows than asked for does not prove the history ends there: it is pruned). */
+export type HistoryFact = "unreadable" | { lastOk?: number; horizon?: number };
 
 export interface BrokeNew { order: string; count: number; first: string; last: string; reason: string; last_ok_before?: string; history_checked: boolean }
 export interface BrokeOngoing { order: string; count_in_window: number; failing_since: string; since_at_least: boolean; reason: string; reason_changed: boolean; history_checked: boolean }
 export interface BrokeUnknown { order: string; count: number; why: "not_checked" | "history_unreadable" }
-export interface BrokeFacts { new: BrokeNew[]; ongoing: BrokeOngoing[]; unknown: BrokeUnknown[]; recovered: string[] }
+/** An order nobody asked the history about (past the first 12): neither new nor ongoing. */
+export interface BrokeUnchecked { order: string; count: number; last: string }
+export interface BrokeFacts { new: BrokeNew[]; ongoing: BrokeOngoing[]; unknown: BrokeUnknown[]; unchecked: BrokeUnchecked[]; recovered: string[] }
 
 /** The newest success and whether each order's history could be read, for the orders in `groups` (at most 12, four at a time, 2 s each); the rest are not checked. */
-export async function readHistoryFacts(gc: GcClient, groups: readonly FailureGroup[], before: number, signal?: AbortSignal): Promise<Map<string, HistoryFact>> {
+export async function readHistoryFacts(gc: GcClient, groups: readonly FailureGroup[], signal?: AbortSignal): Promise<Map<string, HistoryFact>> {
   const out = new Map<string, HistoryFact>();
   const list = groups.slice(0, HISTORY_CHECK_MAX);
   for (let i = 0; i < list.length; i += HISTORY_PARALLEL) {
     await Promise.all(list.slice(i, i + HISTORY_PARALLEL).map(async (g) => {
       try {
-        const r = await gc.get<{ entries?: { created_at: string; labels?: string[] | null }[] | null }>("/orders/history", { scoped_name: g.subject, limit: HISTORY_ENTRIES, before: new Date(before).toISOString() }, HISTORY_MS, undefined, signal);
+        const r = await gc.get<{ entries?: { created_at: string; labels?: string[] | null }[] | null }>("/orders/history", { scoped_name: g.subject, limit: HISTORY_ENTRIES, before: g.first }, HISTORY_MS, undefined, signal);
         const ok = (r.entries ?? []).find((e) => (e.labels ?? []).some((l) => SUCCESS.includes(l)) && !(e.labels ?? []).some((l) => FAILURE.includes(l)));
         const at = ok ? Date.parse(ok.created_at) : NaN;
         const rows = r.entries ?? [], oldest = rows.length ? Date.parse(rows[rows.length - 1].created_at) : NaN;
-        out.set(g.subject, { ...(Number.isFinite(at) ? { lastOk: at } : {}), ...(Number.isFinite(oldest) ? { horizon: oldest } : {}), exhausted: rows.length < HISTORY_ENTRIES });
+        out.set(g.subject, { ...(Number.isFinite(at) ? { lastOk: at } : {}), ...(Number.isFinite(oldest) ? { horizon: oldest } : {}) });
       } catch { out.set(g.subject, "unreadable"); }
     }));
   }
@@ -41,10 +43,11 @@ export async function readHistoryFacts(gc: GcClient, groups: readonly FailureGro
 }
 
 /** Sorts the failing groups of the window into new, ongoing and unknown. `fromAt` is where the window starts. */
-export function classifyBroke(o: { failing: readonly FailureGroup[]; recovered: readonly FailureGroup[]; lookback: Lookback | undefined; history: ReadonlyMap<string, HistoryFact>; fromAt: number }): BrokeFacts {
-  const out: BrokeFacts = { new: [], ongoing: [], unknown: [], recovered: o.recovered.map((g) => g.subject) };
+export function classifyBroke(o: { failing: readonly FailureGroup[]; recovered: readonly FailureGroup[]; /** The orders whose history was asked about; absent means all. */ asked?: ReadonlySet<string>; lookback: Lookback | undefined; history: ReadonlyMap<string, HistoryFact>; fromAt: number }): BrokeFacts {
+  const out: BrokeFacts = { new: [], ongoing: [], unknown: [], unchecked: [], recovered: o.recovered.map((g) => g.subject) };
   const edge = o.fromAt - LOOKBACK_MS;
   for (const g of o.failing) {
+    if (o.asked && !o.asked.has(g.subject)) { out.unchecked.push({ order: g.subject, count: g.count, last: g.last }); continue; }
     const before = (o.lookback?.events ?? []).filter((e) => e.type === "order.failed" && e.subject === g.subject);   // newest first
     const h = o.history.get(g.subject);
     const fact = h !== undefined && h !== "unreadable" ? h : undefined;
@@ -53,8 +56,8 @@ export function classifyBroke(o: { failing: readonly FailureGroup[]; recovered: 
     let since = before.filter((e) => lastOk === undefined || Date.parse(e.ts) > lastOk);        // failures after the newest known success
     // No success on record and the history read stopped short: an unbroken run is known only back to the oldest run that was really read. A single older failure proves nothing about what lay between.
     let capped = false;
-    if (fact && lastOk === undefined && !fact.exhausted && fact.horizon !== undefined) {
-      const within = since.filter((e) => Date.parse(e.ts) >= fact.horizon!);
+    if (fact && lastOk === undefined) {
+      const within = fact.horizon === undefined ? [] : since.filter((e) => Date.parse(e.ts) >= fact.horizon!);
       capped = true; since = within.length ? within : since.slice(0, 1);
     }
     if (!before.length && (!o.lookback || !o.lookback.complete)) { out.unknown.push({ order: g.subject, count: g.count, why: "not_checked" }); continue; }

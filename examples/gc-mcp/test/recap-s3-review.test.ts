@@ -35,7 +35,7 @@ describe("H2: whole means whole in this form", () => {
   const base = (over: Partial<S3Input> = {}): S3Input => ({
     read: { needs: true, broke: true, landed: true, agents: true }, needs: { id: "needs_you", items: Array.from({ length: 40 }, (_, n) => need(n)), extra: {} } as never, now: 1_800_000_000_000, voice: false,
     win: { from: 1_799_990_000_000, through: 1_800_000_000_000, source: "bookmark", cappedAtWeek: false }, notes: [], unavailable: [], bookmark: { state: "committed", pending_set: true, unconfirmed_recap: false }, complete: true, derived: {}, token: () => "c2.1.1.1.1.1.0",
-    facts: { broke: { new: [], ongoing: [], unknown: [], recovered: [] }, lookback: "read", stuck: [], landed: { items: [], not_work: 0 }, agents: { quiet: [], unchecked: [], agents: [{ agent: "a", session_id: "s-a", window_from: "x", window_source: "city", words: [{ at: "2027-01-01T00:00:00.000Z", text: words(400) }], turns: 1, turns_at_least: false, untrusted: true, spoken: "a", replied_to_you: { at: "x", summary: "y" }, repliedNotice: { id: "answered:1", turnAt: "2027-01-01T00:00:00.000Z", whole: true } } as never] } },
+    facts: { broke: { new: [], ongoing: [], unknown: [], unchecked: [], recovered: [] }, lookback: "read", stuck: [], landed: { items: [], not_work: 0 }, agents: { quiet: [], unchecked: [], agents: [{ agent: "a", session_id: "s-a", window_from: "x", window_source: "city", words: [{ at: "2027-01-01T00:00:00.000Z", text: words(400) }], turns: 1, turns_at_least: false, untrusted: true, spoken: "a", replied_to_you: { at: "x", summary: "y" }, repliedNotice: { id: "answered:1", turnAt: "2027-01-01T00:00:00.000Z", whole: true } } as never] } },
     ...over,
   });
   it("a reply cut to make the text fit is not labelled as the reply, not said and not marked", () => {
@@ -132,7 +132,8 @@ describe("H8: limits", () => {
   it("25 unknown orders (the lookback failed) fit in 2,000 characters and are counted", async () => {
     const w = world({ events: orders(25, "unk-order"), failEvents: (q) => q.type === "order.failed" && Number(String(q.since).replace(/s$/, "")) > 20 * 3600 });
     const r = await w.h.bare({ format: "voice", since: "4h" });
-    expect(r.text.length).toBeLessThanOrEqual(2000); expect(r.text).toMatch(/failed; I couldn't check whether that is new/); expect(r.text).toMatch(/and \d+ more/); expect(w.st(r).broke.unknown.length).toBeGreaterThanOrEqual(25);
+    expect(r.text.length).toBeLessThanOrEqual(2000); expect(r.text).toMatch(/failed \d+ times?; I couldn't check whether that is new/); expect(r.text).toMatch(/I didn't check whether they recovered: .*and \d+ more/);
+    const b = w.st(r).broke; expect(b.unknown.length + b.unchecked.length).toBeGreaterThanOrEqual(25);
   });
   it("60 new orders fit and are counted", async () => {
     const w = world({ events: orders(60, "new-order") });
@@ -159,7 +160,7 @@ describe("H8: limits", () => {
     const w = world({ events: orders(45, "long-reason") });
     const r = await w.h.bare({ format: "text", since: "4h" }), s = w.st(r);
     expect(bytes(r.text)).toBeLessThanOrEqual(24 * 1024); expect(bytes(s)).toBeLessThanOrEqual(24 * 1024);
-    expect(s.broke.new.length + (s.broke.new_not_listed ?? 0)).toBeGreaterThanOrEqual(45);
+    expect(s.broke.new.length + (s.broke.new_not_listed ?? 0) + s.broke.unchecked.length + (s.broke.unchecked_not_listed ?? 0)).toBeGreaterThanOrEqual(45);
   });
   it("listNames names as many as fit and counts the rest", () => {
     expect(listNames(["a", "b", "c"], 50)).toBe("a, b and c");
