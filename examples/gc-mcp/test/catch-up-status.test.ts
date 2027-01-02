@@ -96,7 +96,13 @@ describe("catch_up_status: changes nothing", () => {
       w.marks!.present("owner", T0 - 3 * H - 5 * MIN);   // the last call, 12:00 on the timeline
       w.clock.t = T0 + 0;   // 15:00
       const marksBefore = files(w)["recap-marks.json"];
-      if (ask) { await status(w); expect(files(w)["recap-marks.json"]).toEqual(marksBefore); }
+      if (ask) {
+        const r = await status(w);
+        expect(files(w)["recap-marks.json"]).toEqual(marksBefore);
+        // the gap that is still open (no call since 12:00) counts in the answer too: it is where catch_up will start
+        expect(w.structured(r).source).toBe("away");
+        expect(Date.parse(w.structured(r).starts_at)).toBe(T0 - 3 * H - 5 * MIN);
+      }
       w.clock.t = T0 + 31 * MIN;   // 15:31
       return { start: startOf(await catchUp(w)), ago: w.clock.t - (T0 - 3 * H - 5 * MIN) };
     };
@@ -153,6 +159,14 @@ describe("catch_up_status: a pending recap", () => {
       expect(startOf(await catchUp(w2))).toBe(Date.parse(s2.pending.start_if_confirmed));
     });
   }
+  it("L0: a pending recap that ends exactly where the bookmark is moves nothing: no 'after another question' sentence, pending still reported", async () => {
+    const w = world({ level: 0, bookmark: true, bookmarkAgo: 5 * H });
+    w.store!.begin("owner", { from: { seq: 10, at: T0 - 6 * H }, through: { seq: 20, at: T0 - 5 * H }, answered_at: T0 - 2 * MIN });
+    const r = await status(w), s = w.structured(r);
+    expect(s.pending.start_if_confirmed).toBe(s.starts_at);
+    expect(r.text).not.toContain("After another question");
+    expect(r.text).not.toContain("so it includes");
+  });
 });
 
 describe("catch_up_status: words", () => {
