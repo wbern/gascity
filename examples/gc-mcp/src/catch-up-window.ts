@@ -6,7 +6,7 @@ export const RECENT_MS = 12 * 3_600_000;
 export const WEEK_MS = 7 * 86_400_000;
 
 /** A stretch the answer does not cover, said aloud with the `since` that would. */
-export interface NotCovered { from: number; to: number; kind: "away" | "earlier_away" | "since_bookmark"; merged?: number; clamped?: boolean }
+export interface NotCovered { from: number; to: number; kind: "away" | "earlier_away" | "since_bookmark" | "before_tracking"; merged?: number; clamped?: boolean }
 export interface AwayPlan {
   from: Mark;
   /** away: the window starts where the newest absence began; recent: no absence on record and a bookmark older than 12 h, so it starts 12 h back. */
@@ -40,7 +40,7 @@ export function planAway(now: number, base: Mark | null, view: MarksView | undef
     if (earlier) list.push(clampAt({ from: earlier.from, to: earlier.to, kind: "earlier_away", merged: earlier.merged }));
     // Tracking began late: what happened between the bookmark (or 12 hours back) and the first call ever seen is unknown to the marks, so it is named.
     const ref = base ? base.at : now - RECENT_MS;
-    if (view.trackingFrom !== undefined && view.trackingFrom > ref && ref < start) list.push({ from: ref, to: Math.min(view.trackingFrom, start), kind: "since_bookmark" });
+    if (view.trackingFrom !== undefined && view.trackingFrom > ref && ref < start) list.push({ from: ref, to: Math.min(view.trackingFrom, start), kind: base ? "since_bookmark" : "before_tracking" });
   } else if (!earlier && base && base.at < now - RECENT_MS) {
     start = now - RECENT_MS; source = "recent";
     list.push({ from: base.at, to: start, kind: "since_bookmark" });

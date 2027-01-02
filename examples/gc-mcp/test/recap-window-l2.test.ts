@@ -211,7 +211,36 @@ describe("review T1-T14 (each fails on 4263e3af28)", () => {
     h.clock.t += 40 * MIN;
     const s = st(await h.call({ format: "text" }));
     expect(s.window.from.at).toBe(first);
-    expect(s.not_covered).toEqual([{ from: new Date(h.clock.t - 12 * H).toISOString(), to: new Date(first).toISOString(), kind: "since_bookmark" }]);
+    expect(s.not_covered).toEqual([{ from: new Date(h.clock.t - 12 * H).toISOString(), to: new Date(first).toISOString(), kind: "before_tracking" }]);
+  });
+  it("U2: no bookmark: the stretch before the first recorded call is not called 'the time since you last caught up'", async () => {
+    const { h, other } = setup({ bookmark: "none" });
+    await other(); h.clock.t += 40 * MIN;
+    const r = await h.call({ format: "text" });
+    expect(r.text).toContain("before I started noting when you were here");
+    expect(r.text).not.toContain("since you last caught up");
+  });
+  it("U1: night, the first call after it, a 3 s clock correction, a second call 1 s later, catch_up: the window still starts at the night", async () => {
+    const { h, other, stay, st } = setup();
+    await stay(B - H, B + 50 * MIN);
+    const night = h.clock.t;
+    h.clock.t += 10 * H; await other();
+    h.clock.t -= 3_000; await other();
+    h.clock.t += 1_000;
+    const s = st(await h.call({}));
+    expect(s.window.source).toBe("away");
+    expect(s.window.from.at).toBe(night);
+  });
+  it("U3: a repeat 1 hour later rebuilds the closed-work note with the time it is said, not the time it was first said", async () => {
+    const { h, stay } = setup();
+    h.store.begin(SCOPE, { from: { seq: 0, at: B - H }, through: { seq: 120, at: B + H }, answered_at: h.clock.t, gap_next: { add: { from: { seq: 100, at: B }, to: { seq: 110, at: B + 30 * MIN } } } });
+    h.touch();
+    await stay(B - H, B + 3 * H); h.clock.t += 2 * H;
+    const first = await h.call({ format: "text" });
+    expect(first.text).toContain("Earlier closed work before 2 hours ago isn't covered.");
+    h.clock.t += H;
+    const again = await h.call({ repeat: true, format: "text" });
+    expect(again.text).toContain("Earlier closed work before 3 hours ago isn't covered.");
   });
   it("T2: catch_up is the last call for 10 s before leaving (bookmark at the catch_up, absence starts 10 s later): the window starts at the bookmark and keeps its seq", async () => {
     const { h, other, stay, st } = setup();

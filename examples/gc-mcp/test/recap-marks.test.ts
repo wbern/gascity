@@ -56,15 +56,27 @@ describe("absences", () => {
     expect(marks.view("client:other")!.absences).toHaveLength(1);
     expect(marks.scopeOf("owner-client")).toBe("owner"); expect(marks.scopeOf("chatgpt-client")).toBe("owner"); expect(marks.scopeOf("x")).toBe("client:x"); expect(marks.scopeOf("?")).toBeUndefined();
   });
-  it("T14: a backward clock step drops what now ends in the future and the next save is not throttled", () => {
+  it("T14: a clock that was hours ahead: an absence that starts after the corrected time is dropped, one that straddles it is cut there, and the next save is not throttled", () => {
     const { marks, file } = make();
     marks.present("owner", T0); marks.present("owner", T0 + 2 * H); marks.present("owner", T0 + 4 * H);   // two absences, the newest ends at T0 + 4 h
     expect(marks.view("owner")!.absences).toHaveLength(2);
     marks.present("owner", T0 + H);                                                                     // the clock stepped back to T0 + 1 h
-    expect(marks.view("owner")!.absences).toEqual([]);
-    expect(JSON.parse(fs.readFileSync(file, "utf8")).scopes[0]).toMatchObject({ last_call_at: T0 + H, absences: [] });
+    expect(marks.view("owner")!.absences).toEqual([{ from: T0, to: T0 + H }]);
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).scopes[0]).toMatchObject({ last_call_at: T0 + H, absences: [{ from: T0, to: T0 + H }] });
     marks.present("owner", T0 + H + 45 * MIN);                                                           // an absence after the step is recorded and saved at once
-    expect(JSON.parse(fs.readFileSync(file, "utf8")).scopes[0].absences).toEqual([{ from: T0 + H, to: T0 + H + 45 * MIN }]);
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).scopes[0].absences).toEqual([{ from: T0 + H, to: T0 + H + 45 * MIN }, { from: T0, to: T0 + H }]);
+  });
+  it("U1: night, first call, a 3 s step back, a second call 1 s later: the night is kept (cut at the corrected time), never dropped; so is an earlier range", () => {
+    const { marks } = make();
+    marks.present("owner", T0);
+    marks.present("owner", T0 + 10 * H);                                   // the first call after the night records it, to = T0 + 10 h
+    marks.present("owner", T0 + 10 * H - 2_000);                           // the clock was corrected back by 3 s; this call comes 1 s later
+    expect(marks.view("owner")!.absences).toEqual([{ from: T0, to: T0 + 10 * H - 2_000 }]);
+    const m = make();
+    let t = T0; m.marks.present("owner", t);
+    for (let i = 0; i < 6; i++) { t += (i === 0 ? 8 : 1) * H; m.marks.present("owner", t); }   // six absences: two merge into `earlier`
+    m.marks.present("owner", t - 2_000);
+    expect(m.marks.view("owner")!.earlier).toMatchObject({ from: T0, merged: 2 });
   });
   it("prunes what is older than seven days", () => {
     const { marks, clock } = make();

@@ -114,8 +114,11 @@ export class RecapMarks {
       if (end) r = { ...r, last_call_at: Math.max(r.last_call_at, at) };
       else if (at < r.last_call_at) {
         // The clock stepped back: resync with no absence, drop what now ends in the future (it would sit there for days) and let the next save through at once.
+        // An absence that started before `at` is kept and cut there (a 3 s correction must not erase a night); one that starts at or after `at` never happened by this clock.
         const { earlier: e, ...rest } = r;
-        r = { ...rest, last_call_at: at, absences: r.absences.filter((a) => a.to <= at), ...(e && e.to <= at ? { earlier: e } : {}) };
+        const cut = <T extends { from: number; to: number }>(x: T): T | undefined => (x.from < at ? { ...x, to: Math.min(x.to, at) } : undefined);
+        const kept = e ? cut(e) : undefined;
+        r = { ...rest, last_call_at: at, absences: r.absences.map(cut).filter((a): a is Absence => !!a), ...(kept ? { earlier: kept } : {}) };
         this.savedAt.delete(scope); pushed = true;
       }
       else {

@@ -230,7 +230,7 @@ function notesOf(g: Gathered, o: { now: number; cappedAtWeek: boolean; expired?:
 }
 
 /** What a level 2 answer says about time it does not cover; kept with the answer so a repeat says the same (T3). */
-interface AwayInfo { notCovered: NotCovered[]; extra: string[]; cutFrom?: number; weekCut?: boolean }
+interface AwayInfo { notCovered: NotCovered[]; /** Closed work before this time is not covered (absolute: the line is built, with relative times, when the answer is given or repeated). */ gapBeforeAt?: number; /** A repeat of an answer nothing is known about. */ unknown?: boolean; cutFrom?: number; weekCut?: boolean }
 /** Per scope, the newest level 2 answer's window and what it left out, in memory like `reports`: a restart loses it and a repeat then says it cannot tell. */
 const awayReports = new WeakMap<CatchUpStore, Map<string, { key: string; away: AwayInfo }>>();
 const awayReported = (s: CatchUpStore): Map<string, { key: string; away: AwayInfo }> => awayReports.get(s) ?? awayReports.set(s, new Map()).get(s)!;
@@ -248,6 +248,7 @@ function voiceCoverLine(list: readonly NotCovered[], now: number): string | unde
 function notCoveredLine(n: NotCovered, now: number): string {
   const since = sinceFor(now, n.from);
   const ask = since ? `; say since ${since} for that` : "; that is older than a week";
+  if (n.kind === "before_tracking") return `I didn't cover ${relative(now - n.from)} ago to ${relative(now - n.to)} ago, before I started noting when you were here${ask}.`;
   if (n.kind === "since_bookmark") return `I didn't cover ${relative(now - n.from)} ago to ${relative(now - n.to)} ago${n.clamped ? "" : ", the time since you last caught up"}${ask}.`;
   if (n.kind === "earlier_away") return n.merged && n.merged > 1 ? `I didn't cover ${n.merged} earlier times you were away, between ${relative(now - n.from)} ago and ${relative(now - n.to)} ago${ask}.` : `I didn't cover an earlier time you were away, ${relative(now - n.from)} ago to ${relative(now - n.to)} ago${ask}.`;
   return `I didn't cover when you were away from ${relative(now - n.from)} ago to ${relative(now - n.to)} ago${ask}.`;
@@ -326,7 +327,7 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
         if (pick.confirm && store && scope) store.confirmRecap(scope);
         // Level 2: the same not-covered facts as the answer being repeated (kept in memory); after a restart nothing is known about it, and the repeat says so.
         const kept = l2 && store && scope ? awayReported(store).get(scope) : undefined;
-        const away: AwayInfo | undefined = !l2 ? undefined : kept && kept.key === windowKey(win) ? kept.away : { notCovered: [], extra: ["I can't tell what was left out of that recap."] };
+        const away: AwayInfo | undefined = !l2 ? undefined : kept && kept.key === windowKey(win) ? kept.away : { notCovered: [], unknown: true };
         return composeAnswer(voice, win, g, { pendingSet: false, nowMs, bookmark: { state: "repeat" }, ...(away ? { away } : {}) });
       }
 
@@ -385,13 +386,13 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
       }
       const gap = win.source === "bookmark" && !win.logReset ? state?.gap ?? undefined : undefined;
       let g = await gatherCached(win, gap, true);
-      const extra: string[] = [];
+      let gapBeforeAt: number | undefined;
       if (plan) {
         // The stored closed-work gap: what lies inside this window is read by it, what lies before `from` is named as not covered; either way it is cleared when the answer commits.
         const sg = state?.gap;
         if (sg) {
           g = { ...g, gapNext: { ...(g.gapNext ?? {}), read_through: sg.from } };
-          if (sg.from.at < win.from.at) extra.push(`Earlier closed work before ${relative(nowMs - win.from.at)} ago isn't covered.`);
+          if (sg.from.at < win.from.at) gapBeforeAt = win.from.at;
         }
       }
       if (marksOff) g = { ...g, unavailable: [...g.unavailable, "when you were last here"] };
@@ -405,7 +406,7 @@ export function buildCatchUpTools(d: Deps, who?: WriteCtx): ToolDef[] {
       const retired = level1 && d.noticeStore?.enabled ? d.noticeStore.peekRetired(mine) : [];
       if (retired.length && pendingSet && store && scope) reported(store).set(scope, { through: through.seq, ids: retired.map((n) => n.id) });
       else if (retired.length && !(store && scope)) d.noticeStore!.clearRetired(retired.map((n) => n.id));   // no bookmark to wait for: reported now
-      const away: AwayInfo = { notCovered: plan?.notCovered ?? [], extra, cutFrom: plan?.cutFrom, weekCut: plan?.weekCut };
+      const away: AwayInfo = { notCovered: plan?.notCovered ?? [], gapBeforeAt, cutFrom: plan?.cutFrom, weekCut: plan?.weekCut };
       if (l2 && pendingSet && store && scope) awayReported(store).set(scope, { key: windowKey({ from: win.from, through }), away });
       return composeAnswer(voice, win, g, { pendingSet, prefix, expired: retired.length, nowMs, ms: sinceMs, bookmark: { state: bookmarkState, ...(win.logReset ? { reason: "event log reset" } : {}) },
         ...(l2 ? { away } : {}) });
@@ -422,7 +423,8 @@ function composeAnswer(voice: boolean, win: Window, g: Gathered, o: { pendingSet
   // Level 2: what the window does not cover is never cut from the spoken answer, and is also a field. Absent below level 2.
   if (o.away) {
     if (!voice && (win.source === "away" || win.source === "recent")) notes.push(`This covers ${utcLabel(win.from.at)} to now.`);
-    notes.push(...o.away.extra);
+    if (o.away.gapBeforeAt !== undefined) notes.push(`Earlier closed work before ${relative(o.nowMs - o.away.gapBeforeAt)} ago isn't covered.`);
+    if (o.away.unknown) notes.push("I can't tell what was left out of that recap.");
     if (voice) { const line = voiceCoverLine(o.away.notCovered, o.nowMs); if (line) notes.push(line); }
     else notes.push(...o.away.notCovered.map((n) => notCoveredLine(n, o.nowMs)));
     if (o.away.weekCut && !win.cappedAtWeek) notes.push("Anything older than a week isn't covered.");
