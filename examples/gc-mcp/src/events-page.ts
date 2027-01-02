@@ -63,12 +63,12 @@ function pick(from: Bag, keys: readonly string[]): Bag {
  * The event as the recap reads it, and nothing more: a close event carries the whole bead (about 3 KB), and a week of them is tens of thousands.
  * Keeps seq, ts, type, actor, subject and message, and of `payload.bead` the fields buildLanded and isRoutine read.
  */
-export function projectEvent(e: WindowEvent): WindowEvent {
+export function projectEvent(e: WindowEvent, more?: { bead: readonly string[]; metadata: readonly string[] }): WindowEvent {
   const out = pick(e as unknown as Bag, ["seq", "ts", "type", "actor", "subject", "message"]) as unknown as WindowEvent;
   const bead = isBag(e.payload) ? (e.payload as Bag).bead : undefined;
   if (isBag(bead)) {
-    const kept = pick(bead, [...BEAD_KEYS, ...REF_KEYS]);
-    if (isBag(bead.metadata)) kept.metadata = pick(bead.metadata, REF_KEYS);
+    const kept = pick(bead, [...BEAD_KEYS, ...REF_KEYS, ...(more?.bead ?? [])]);
+    if (isBag(bead.metadata)) kept.metadata = pick(bead.metadata, [...REF_KEYS, ...(more?.metadata ?? [])]);
     out.payload = { bead: kept };
   }
   return out;

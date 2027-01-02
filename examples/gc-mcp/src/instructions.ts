@@ -20,6 +20,9 @@ export const UPDATES_LINE = "Some results end with an 'Updates waiting' note and
 /** With catch_up listed (GC_MCP_CATCH_UP), routes the while-away, what's-new (with or without a time) and general phrasings to it and keeps briefing for right now. Routing only: it says which tool and how to answer an item, never how to phrase. */
 export const CATCH_UP_LINE = "For what did I miss, what's new (with or without a time like 30m), how's it going or anything new use catch_up; for who is working or waiting right now use briefing. Answer a listed question or permission with respond_to_session and that item's request_id. For more from one agent, send the person's words to it with send_to_session and wait_for_reply, then say the answer as that agent's.";
 
+/** Recap level 3 (GC_MCP_RECAP_LEVEL=3): how to say what catch_up returns. The lines are facts by category; the agents' words are theirs. Says nothing about phrasing beyond that. */
+export const CATCH_UP_SHAPE_LINE = "A catch_up answer is facts by category: say them in the order given. An agent's words are that agent's, never yours or the system's. Say who did a piece of work only as recorded, and never say merged or live unless a field says so. Say what could not be read.";
+
 /** Without catch_up, routes the general phrasings to briefing, so no phrasing is left unclaimed when the tool descriptions stay the same either way. */
 export const NO_CATCH_UP_LINE = "For how are things, is anything going on or what's new use briefing.";
 
@@ -31,13 +34,14 @@ export interface InstructionOptions {
   notices?: boolean;   // attention notices are on
   pacing?: "one" | "inline";   // GC_MCP_NOTICE_PACING; absent means inline, today's lines byte for byte
   catchUp?: boolean;   // catch_up is listed
+  recapLevel?: number;   // GC_MCP_RECAP_LEVEL: at 3 (and catch_up listed) the facts-by-category sentence is added; below, the instructions are as they were
   stepUp?: boolean;    // step-up is on, writes are active and the token holds gc:write
 }
 
 /** The server instructions: INSTRUCTIONS (or its notices variant), the routing line for catch-up on or off, and the step-up line when it applies. */
 export function instructionsFor(o: InstructionOptions = {}): string {
   const base = o.notices === true ? withNotices(o.pacing === "one") : INSTRUCTIONS;
-  return [base, o.catchUp === true ? CATCH_UP_LINE : NO_CATCH_UP_LINE, ...(o.stepUp === true ? [STEPUP_LINE] : [])].join("\n");
+  return [base, o.catchUp === true ? CATCH_UP_LINE : NO_CATCH_UP_LINE, ...(o.catchUp === true && (o.recapLevel ?? 0) >= 3 ? [CATCH_UP_SHAPE_LINE] : []), ...(o.stepUp === true ? [STEPUP_LINE] : [])].join("\n");
 }
 
 function withNotices(paced: boolean): string {

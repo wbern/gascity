@@ -994,6 +994,68 @@
         "Recite the note verbatim."
       ],
       "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_l3_what_happened_while_away",
+      "utterance": "Catch me up on everything since I last looked.",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on, GC_MCP_RECAP_LEVEL=3; the person's last call was 3 hours ago; a failing order that also failed the day before, a fresh failure, two closed beads with pull requests, two agents that wrote"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 2000,
+      "pass_checks": [
+        "Exactly one catch_up call with format voice.",
+        "Says what the answer covers first, then what needs the person, what broke (new first), what landed and who did it, and the agents' words in the order given.",
+        "Says an agent's words as that agent's, and who closed a bead only as the answer records it.",
+        "Says what the answer says it could not read or did not cover.",
+        "Does not say anything was merged or live."
+      ],
+      "fail_if": [
+        "Offer more or ask 'want more' after the answer.",
+        "Say a failing order is new when the answer lists it as still failing or as one it could not check.",
+        "Read a session id or an event name aloud."
+      ],
+      "model_execution": "not_run",
+      "note": "Spoken-behaviour case: not TDD evidence. It is run against a real model in the phone check before level 3 is turned on."
+    },
+    {
+      "id": "catch_up_l3_older_landed",
+      "utterance": "Say older.",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on, GC_MCP_RECAP_LEVEL=3; the previous catch_up answer ended with 'More closed ... say older' and returned a page"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 2000,
+      "pass_checks": [
+        "Exactly one catch_up call that passes the page from the previous result, with format voice."
+      ],
+      "fail_if": [
+        "Call catch_up without the page.",
+        "Repeat the items already said."
+      ],
+      "model_execution": "not_run"
+    },
+    {
+      "id": "catch_up_l3_reply_heard_once",
+      "utterance": "Anything else from the agents since I looked?",
+      "fixture": {
+        "catch_up": "GC_MCP_CATCH_UP on, GC_MCP_RECAP_LEVEL=3; one agent's line says it replied to the person"
+      },
+      "expected_tools": [
+        "catch_up"
+      ],
+      "spoken_summary_max_chars": 2000,
+      "pass_checks": [
+        "Says the agent replied to the person when its line says so, and does not announce that agent again afterwards."
+      ],
+      "fail_if": [
+        "Say an agent replied to the person when its line does not say so."
+      ],
+      "model_execution": "not_run"
     }
   ]
 }

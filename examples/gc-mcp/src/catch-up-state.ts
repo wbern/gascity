@@ -83,7 +83,7 @@ function commitPending(r: z.infer<typeof scopeRecord>, confirmed: boolean, now: 
     gap: p.gap_next ? applyGap(r.gap, p.gap_next, now) : r.gap, pending: null, updated_at: now };
 }
 
-export interface CatchUpStoreOptions { file: string; ownerIds?: readonly (string | undefined)[]; now?: () => number; onError?: (message: string) => void }
+export interface CatchUpStoreOptions { /** A pending answer committed for this scope: confirmed by a later tool result, or by the timer (unconfirmed). Never throws into the store. */ onCommit?: (scope: string, confirmed: boolean) => void; file: string; ownerIds?: readonly (string | undefined)[]; now?: () => number; onError?: (message: string) => void }
 
 export class CatchUpStore {
   private scopes = new Map<string, z.infer<typeof scopeRecord>>();
@@ -135,7 +135,9 @@ export class CatchUpStore {
     const r = this.scopes.get(scope);
     if (!r?.pending || this.now() < r.pending.answered_at + PENDING_TTL_MS) return r;
     const done = commitPending(r, false, this.now());
-    return this.save(done) ? done : undefined;
+    const saved = this.save(done);
+    this.committed(r.key, false);
+    return saved ? done : undefined;
   }
 
   /** The scope's bookmark, after the timer has run. Empty when the scope is unknown or the store is off. */
@@ -168,5 +170,10 @@ export class CatchUpStore {
     const r = this.fresh(scope);
     if (!r?.pending || (call.tool === "catch_up" && !call.page)) return;
     this.save(commitPending(r, true, this.now()));
+    this.committed(scope, true);
+  }
+
+  private committed(scope: string, confirmed: boolean): void {
+    try { this.o.onCommit?.(scope, confirmed); } catch (e) { this.onError(`catch up: a commit hook failed: ${(e as Error).message}`); }
   }
 }

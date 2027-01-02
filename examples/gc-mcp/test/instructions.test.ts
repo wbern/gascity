@@ -100,3 +100,16 @@ describe("the composed instructions", () => {
     expect(instructionsFor({ notices: true, catchUp: false, stepUp: true }).length).toBeLessThan(CLIENT_CUT);
   });
 });
+
+describe("recap level 3 instruction (S3)", () => {
+  it("the facts-by-category sentence is added at level 3 with catch_up listed, and only then", async () => {
+    const { instructionsFor, CATCH_UP_SHAPE_LINE } = await import("../src/instructions.js");
+    expect(instructionsFor({ catchUp: true, recapLevel: 3 })).toContain(CATCH_UP_SHAPE_LINE);
+    for (const o of [{ catchUp: true, recapLevel: 2 }, { catchUp: true }, { catchUp: false, recapLevel: 3 }]) expect(instructionsFor(o)).not.toContain(CATCH_UP_SHAPE_LINE);
+    expect(instructionsFor({ catchUp: true, recapLevel: 2 })).toBe(instructionsFor({ catchUp: true }));
+  });
+  it("it says facts, the agent's words are its own, recorded attribution only, and what could not be read", async () => {
+    const { CATCH_UP_SHAPE_LINE } = await import("../src/instructions.js");
+    expect(CATCH_UP_SHAPE_LINE).toMatch(/order given/); expect(CATCH_UP_SHAPE_LINE).toMatch(/never yours/); expect(CATCH_UP_SHAPE_LINE).toMatch(/as recorded/); expect(CATCH_UP_SHAPE_LINE).toMatch(/could not be read/);
+  });
+});

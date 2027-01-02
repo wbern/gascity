@@ -28,6 +28,7 @@ import { NoticeStore } from "./notice-state.js";
 import { listPages, type SessionRef } from "./sessions.js";
 import { realClock } from "./voice.js";
 import { CatchUpStore } from "./catch-up-state.js";
+import { settleReplies } from "./catch-up-replies.js";
 import { RecapMarks } from "./recap-marks.js";
 import { NoticeRefresher } from "./notices.js";
 import { AmbientNotices, deniedAgents } from "./notice-ambient.js";
@@ -69,7 +70,13 @@ export interface AppOpts {
   now?: () => number;
 }
 
-export function createApp(o: AppOpts): { app: express.Express; provider: OwnerApprovalProvider; audit: AuditLog } {
+/** The catch-up bookmark store. At recap level 3 a commit settles the replies a recap said whole (src/catch-up-replies.ts): confirmed marks them seen, a timer commit marks nothing. */
+export function makeCatchUpStore(o: { file: string; ownerIds: (string | undefined)[]; now: () => number; recapLevel: number; notices: () => NoticeStore | undefined }): CatchUpStore {
+  const store: CatchUpStore = new CatchUpStore({ file: o.file, ownerIds: o.ownerIds, now: o.now, ...(o.recapLevel >= 3 ? { onCommit: (scope: string, confirmed: boolean) => { settleReplies(store, scope, confirmed, o.notices()); } } : {}) });
+  return store;
+}
+
+export function createApp(o: AppOpts): { app: express.Express; provider: OwnerApprovalProvider; audit: AuditLog; deps: Deps } {
   const now = o.now ?? Date.now;
   const trust = o.trustProxy ?? 0;
   if (o.allowCidrs?.length && trust < 1) throw new Error("allowCidrs requires trustProxy >= 1: without it every caller looks like the proxy");
@@ -105,7 +112,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     return agents.length ? { ambient: new AmbientNotices({ ownerIds: [o.staticClientId, o.chatgpt?.clientId].filter((x): x is string => !!x), agents, now, keepAcrossGaps: o.deps.noticePacing === "one" }) } : {};
   })() : {};
   // The catch-up bookmark: with the flag off, nothing is constructed and the state file is never touched.
-  const catchUp = o.deps.catchUpOn === true && o.catchUpStateFile ? { catchUp: new CatchUpStore({ file: o.catchUpStateFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now }) } : {};
+  const catchUp = o.deps.catchUpOn === true && o.catchUpStateFile ? { catchUp: makeCatchUpStore({ file: o.catchUpStateFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now, recapLevel: o.deps.recapLevel ?? 0, notices: () => (notices as { noticeStore?: NoticeStore }).noticeStore }) } : {};
   // Recap marks (recap level 2): when the person was last here and which agents they heard, one record per owner scope. Below level 2 nothing is constructed and the file is never touched.
   const recapMarks = (o.deps.recapLevel ?? 0) >= 2 && o.recapMarksFile ? { recapMarks: new RecapMarks({ file: o.recapMarksFile, ownerIds: [o.staticClientId, o.chatgpt?.clientId], now }) } : {};
   // "You" for anything-back: the owner's own static apps (Claude, ChatGPT) see each other's sends; a dynamically registered client sees only its own.
@@ -336,7 +343,7 @@ export function createApp(o: AppOpts): { app: express.Express; provider: OwnerAp
     if (!callLimiter.hit(req.auth?.clientId ?? "?")) { res.status(429).json({ error: "rate_limited" }); return; }
     await mcpHandler(req, res, req.body);
   });
-  return { app, provider, audit };
+  return { app, provider, audit, deps: toolDeps };
 }
 
 export function listen(app: express.Express, port: number, host = "127.0.0.1"): Promise<http.Server> {

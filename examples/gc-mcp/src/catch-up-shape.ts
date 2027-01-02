@@ -30,6 +30,10 @@ export function relative(ms: number): string {
   return `${plural(days, "day")}${hours ? ` ${plural(hours, "hour")}` : ""}`;
 }
 
+export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "Fri 25 Dec 17:45 UTC": the server has no timezone, so the absolute time is UTC. */
+export const utcLabel = (ms: number): string => { const t = new Date(ms), p = (n: number) => String(n).padStart(2, "0"); return `${DAYS[t.getUTCDay()]} ${t.getUTCDate()} ${MONTHS[t.getUTCMonth()]} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())} UTC`; };
+
 // ---------------------------------------------------------------- the list behind both shapes
 
 /** Items in the order they are handed out: round-robin over the non-empty sections in their fixed order, so the first page speaks about each part of the city before it goes deeper. */
