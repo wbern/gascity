@@ -101,3 +101,32 @@ describe("review H1 and H3", () => {
     expect(resolveActor("crew/worker", shared)).toBeUndefined(); expect(resolveActor("a/one", shared)?.id).toBe("s-1");
   });
 });
+
+describe("review K1: session names and ids", () => {
+  const list = [{ id: "s-1", alias: "rig-a/worker-1", session_name: "rig-a--worker-1" }, { id: "s-9", alias: "sec/x", session_name: "sec--x" }];
+  const run = (events: WindowEvent[], d: Deps, sessions = list) => buildLandedS3(d, undefined, events, [], sessions, { keys: [], heardAt: () => undefined });
+  it("allow list: an allowed agent's bead with its own session name and id is shown, with its words", () => {
+    const r = run([ev("t1", "rig-a/worker-1", { close_reason: "Words kept", metadata: { "gc.session_name": "rig-a--worker-1", "gc.session_id": "s-1" } })], deps({ peekAllow: ["rig-a/worker-1"] }));
+    expect(r.items.map((i) => i.bead)).toEqual(["t1"]); expect(r.items[0].close_reason).toBe("Words kept");
+  });
+  it("allow list: a worker session that no longer exists does not remove the bead; words only when the closer is known and may be read", () => {
+    const meta = { "gc.session_name": "gone--worker", "gc.session_id": "s-gone" };
+    const d = deps({ peekAllow: ["rig-a/worker-1"] });
+    expect(run([ev("t1", "rig-a/worker-1", { close_reason: "Known closer", metadata: meta })], d).items[0].close_reason).toBe("Known closer");
+    const echo = run([ev("t2", "cache-reconcile", { assignee: "rig-a/worker-1", close_reason: "Nobody known", metadata: meta })], d).items;
+    expect(echo.map((i) => i.bead)).toEqual(["t2"]); expect(echo[0].close_reason).toBe("");
+  });
+  it("deny list: a denied session's session name, while another agent closed the bead, removes it from every count", () => {
+    const d = deps({ readDeny: ["sec/x"] });
+    const r = run([ev("t1", "rig-a/worker-1", { close_reason: "SPY WORDS", title: "SPY TITLE", metadata: { "gc.session_name": "sec--x" } }), ev("w1", "rig-a/worker-1", { no_history: true, metadata: { "gc.session_name": "sec--x" } }), ev("ok", "rig-a/worker-1")], d);
+    expect(r.items.map((i) => i.bead)).toEqual(["ok"]); expect(r.not_work).toBe(0); expect(JSON.stringify(r)).not.toMatch(/SPY/);
+  });
+  it("deny list: a session name that matches no listed session is dropped only when the deny list matches it", () => {
+    const d = deps({ readDeny: ["sec--*"] });
+    expect(run([ev("t1", "rig-a/worker-1", { metadata: { "gc.session_name": "sec--gone" } })], d).items).toEqual([]);
+    expect(run([ev("t2", "rig-a/worker-1", { metadata: { "gc.session_name": "other--gone" } })], d).items.map((i) => i.bead)).toEqual(["t2"]);
+  });
+  it("no list: unchanged", () => {
+    expect(run([ev("t1", "rig-a/worker-1", { close_reason: "Given", metadata: { "gc.session_name": "sec--x", "gc.session_id": "s-9" } })], deps()).items[0].close_reason).toBe("Given");
+  });
+});

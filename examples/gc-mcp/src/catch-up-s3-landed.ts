@@ -1,7 +1,7 @@
 // Recap S3 (level 3), "landed": one entry per closed bead, with what the bead itself records (generic keys, and the optional GC_MCP_RECAP_LANDED_KEYS). Who did it is said only
 // when it is known: `worker` is the close event's actor, and only when that actor is a session of this city; `assignee` and `filed_by` are labelled as such. The bead's `owner`
 // (an e-mail address) is never read. The close reason and every metadata value are an agent's own words: redacted, clipped and untrusted. "Merged" and "live" are never claimed.
-import { readDenyList, readVerdict } from "./access.js";
+import { isReadDenied, readDenyList, readVerdict } from "./access.js";
 import { redactText } from "./redact.js";
 import { spokenName, type SessionRef } from "./sessions.js";
 import { clean, clip } from "./text.js";
@@ -34,7 +34,7 @@ const norm = (s: string): string => s.toLowerCase().trim();
 export function sessionsNamed(actor: string, sessions: readonly SessionRef[]): SessionRef[] {
   const a = norm(actor);
   if (!a || a === "cache-reconcile") return [];
-  return sessions.filter((s) => [s.alias, s.template, s.agent_name, s.id].some((x) => typeof x === "string" && norm(x) === a));
+  return sessions.filter((s) => [s.alias, s.template, s.agent_name, s.id, s.session_name].some((x) => typeof x === "string" && norm(x) === a));
 }
 
 /** The one session an actor is: an alias or id names one session; a template or agent name counts only when exactly one session has it. Otherwise undefined (see `known`). */
@@ -53,7 +53,9 @@ export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], e
   const seen = new Set<string>(), items: LandedItem[] = [];
   let dropped = 0;
   // A bead is gone, with its words and every count, when ANY copy of it (either list) was closed by or assigned to an agent that may not be read: the name as written, or any session it could be.
-  const mayRead = (name: string): boolean => !name || name === "cache-reconcile" || (readVerdict(d, who, asRef(name)).ok && sessionsNamed(name, sessions).every((x) => readVerdict(d, who, x).ok));
+  const mayRead = (name: string): boolean => { if (!name || name === "cache-reconcile") return true; if (isReadDenied(d, asRef(name))) return false; const hit = sessionsNamed(name, sessions); return hit.length ? hit.every((x) => readVerdict(d, who, x).ok) : readVerdict(d, who, asRef(name)).ok; };
+  // The session that did the work (gc.session_name, gc.session_id): when no listed session carries it (the worker session is gone), it only removes the bead if the deny list matches it; an allow list that does not name a raw session id is no reason.
+  const mayReadWorker = (name: string): boolean => (!name || sessionsNamed(name, sessions).length ? mayRead(name) : !isReadDenied(d, asRef(name)));
   // With a read deny or allow list set, a bead is gone when any copy names an agent that may not be read (the closer, the assignee, the filer, the session that did the work), and its words
   // are given only when some copy names a closer who may be read: a cache copy alone says nobody. The title stays, as at levels 0 to 2. With no list set nothing here changes.
   const listSet = readDenyList(d).length > 0 || (d.peekAllow?.length ?? 0) > 0;
@@ -61,7 +63,7 @@ export function buildLandedS3(d: Deps, who: Parameters<typeof readVerdict>[1], e
   for (const e of [...events, ...earlier]) {
     const b = beadOf(e), id = str(b.id) || str(e.subject), actor = str(e.actor);
     if (!id) continue;
-    if (![actor, str(b.assignee), str(b.created_by), str(b.metadata?.["gc.session_name"]), str(b.metadata?.["gc.session_id"])].every(mayRead)) denied.add(id);
+    if (![actor, str(b.assignee), str(b.created_by)].every(mayRead) || ![str(b.metadata?.["gc.session_name"]), str(b.metadata?.["gc.session_id"])].every(mayReadWorker)) denied.add(id);
     if (actor && actor !== "cache-reconcile" && mayRead(actor)) closerKnown.add(id);
   }
   for (const [list, isEarlier] of [[events, false], [earlier, true]] as const) {
