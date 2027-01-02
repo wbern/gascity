@@ -47,7 +47,7 @@ export const countOf = (sections: readonly Section[], id: SectionId): number => 
 const extraOf = (sections: readonly Section[], id: SectionId, key: string): number => Number(sections.find((s) => s.id === id)?.extra[key] ?? 0);
 
 /** What could not be read, by section: the headline says so in place of a count. */
-export interface Missing { broken?: boolean; landed?: boolean; moving?: boolean; needs?: boolean; notices?: boolean }
+export interface Missing { broken?: boolean; landed?: boolean; moving?: boolean; needs?: boolean; notices?: boolean; needsText?: string }
 
 /** "4 jobs failing, no work closed, 3 agents worked, nothing new needs you (3 older decisions open)": every part is a count or the explicit empty phrase. */
 export function headlineParts(sections: readonly Section[], missing: Missing, o: { landedAtLeast?: boolean } = {}): string {
@@ -60,7 +60,7 @@ export function headlineParts(sections: readonly Section[], missing: Missing, o:
   const moving = missing.moving && !moved ? "couldn't read the agents" : moved ? `${plural(moved, "agent")} worked` : "no agent turns";
   const needs = countOf(sections, "needs_you");
   const older = extraOf(sections, "needs_you", "older_decisions");
-  const need = missing.needs && !needs ? "couldn't read decisions and mail" : missing.notices && !needs ? "couldn't read attention notices" : needs ? `${needs} ${needs === 1 ? "thing needs" : "things need"} you` : `nothing new needs you${older ? ` (${plural(older, "older decision")} open)` : ""}`;
+  const need = missing.needs && !needs ? (missing.needsText ?? "couldn't read decisions and mail") : missing.notices && !needs ? "couldn't read attention notices" : needs ? `${needs} ${needs === 1 ? "thing needs" : "things need"} you` : `nothing new needs you${older ? ` (${plural(older, "older decision")} open)` : ""}`;
   return [broken, closed, moving, need].join(", ");
 }
 
@@ -77,8 +77,6 @@ export interface VoiceInput {
   items: readonly Item[];
   /** Items beyond the ones in `items` that a page would give. */
   rest: number;
-  /** The dig-deeper offer, when one applies. Never cut. */
-  offer?: string;
 }
 
 /** One spoken sentence per item; the untrusted mark stands once, before the first agent-written text. */
@@ -96,7 +94,7 @@ function speakItems(items: readonly Item[], tight: boolean): string {
 const moreLine = (rest: number): string => (rest > 0 ? `Want more? ${rest} more.` : "");
 
 /**
- * The answer within BRIEFING_MAX characters. The prefix, the headline, the notes and the offer are never cut; items give way instead: three, then two, then two shortened,
+ * The answer within BRIEFING_MAX characters. The prefix, the headline and the notes are never cut; items give way instead: three, then two, then two shortened,
  * then one, then one shortened, then none. Returns the text and the items it spoke, in section order.
  */
 export function fitVoice(v: VoiceInput, max: number = BRIEFING_MAX): { text: string; spoken: Item[] } {
@@ -105,7 +103,7 @@ export function fitVoice(v: VoiceInput, max: number = BRIEFING_MAX): { text: str
   let last = { text: "", spoken: [] as Item[] };
   for (const [n, tight] of attempts) {
     const spoken = inSectionOrder(top.slice(0, n));
-    const text = [v.prefix, v.headline.endsWith(".") ? v.headline : `${v.headline}.`, ...v.notes, speakItems(spoken, tight), moreLine(v.rest), v.offer].filter(Boolean).join(" ");
+    const text = [v.prefix, v.headline.endsWith(".") ? v.headline : `${v.headline}.`, ...v.notes, speakItems(spoken, tight), moreLine(v.rest)].filter(Boolean).join(" ");
     last = { text, spoken };
     if (text.length <= max) break;
   }
@@ -127,8 +125,8 @@ export interface TextInput {
   notes: readonly string[];
   sections: readonly Section[];
   expand: boolean;
-  /** The dig-deeper offer, said last. */
-  offer?: string;
+  /** Level 1: when who is waiting or the decisions could not be read, the needs-you line says so instead of "nothing new". */
+  needsUnread?: string;
 }
 
 const TITLES: Record<SectionId, [string, string]> = {
@@ -147,7 +145,7 @@ export function textBody(t: TextInput): string {
   for (const id of SECTION_IDS) {
     const s = t.sections.find((x) => x.id === id);
     const [title, empty] = TITLES[id];
-    if (!s || !s.items.length) { out.push(`${title}: ${empty}`); }
+    if (!s || !s.items.length) { out.push(`${title}: ${id === "needs_you" && t.needsUnread ? `${t.needsUnread}.` : empty}`); }
     else {
       out.push(`${title} (${s.items.length}):`);
       out.push(...s.items.slice(0, SECTION_LIST_MAX).map((i) => `- ${i.line}`));
@@ -161,7 +159,6 @@ export function textBody(t: TextInput): string {
     if (id === "moving" && s) for (const u of (s.extra.unchecked as { name: string; session_id: string; reason: string }[] | undefined) ?? []) out.push(`Not checked: ${u.name} (${u.session_id}), ${u.reason}.`);
   }
   if (t.expand) out.push(EXPAND_HINT);
-  if (t.offer) out.push(t.offer);
   return out.join("\n");
 }
 

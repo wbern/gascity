@@ -14,8 +14,8 @@ export interface Pending { request_id: string; kind: string; prompt: string; opt
 interface PendingWire { pending?: { request_id?: string; kind?: string; prompt?: string; options?: unknown[] | null } }
 
 /** The open interaction, or undefined when none is open. A failed read rejects, so the caller can say it does not know. */
-export async function readPending(gc: GcClient, id: string): Promise<Pending | undefined> {
-  const p = (await gc.get<PendingWire>(`/session/${encodeURIComponent(id)}/pending`))?.pending;
+export async function readPending(gc: GcClient, id: string, timeoutMs?: number, signal?: AbortSignal): Promise<Pending | undefined> {
+  const p = (await gc.get<PendingWire>(`/session/${encodeURIComponent(id)}/pending`, {}, timeoutMs, undefined, signal))?.pending;
   if (!p?.request_id) return undefined;
   return {
     request_id: p.request_id, kind: p.kind ?? "", prompt: untrusted(p.prompt, PROMPT_CHARS),

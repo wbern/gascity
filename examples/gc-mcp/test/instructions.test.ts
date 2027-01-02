@@ -39,7 +39,14 @@ describe("routing lines", () => {
     expect(NO_CATCH_UP_LINE).toMatch(/how are things/);
     expect(NO_CATCH_UP_LINE).toMatch(/is anything going on/);
     expect(NO_CATCH_UP_LINE).toMatch(/briefing/);
-    expect(NO_CATCH_UP_LINE).toMatch(/whats_new/);
+    expect(NO_CATCH_UP_LINE).toMatch(/what's new/);
+    expect(NO_CATCH_UP_LINE).not.toMatch(/whats_new/);
+  });
+  it("CATCH_UP_LINE routes what's new with a duration to catch_up, binds an answer to the item's request_id, and sends 'more from one agent' through send_to_session and wait_for_reply", () => {
+    expect(CATCH_UP_LINE).toMatch(/what's new \(with or without a time like 30m\)[^.]*use catch_up/);
+    expect(CATCH_UP_LINE).toContain("Answer a listed question or permission with respond_to_session and that item's request_id.");
+    expect(CATCH_UP_LINE).toContain("For more from one agent, send the person's words to it with send_to_session and wait_for_reply, then say the answer as that agent's.");
+    expect(CATCH_UP_LINE).not.toMatch(/ask_for_recap|dig deeper|Speak its headline/);
   });
 });
 

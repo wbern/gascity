@@ -57,8 +57,7 @@ describe("catch-up flag off", () => {
     expect(instructionsFor({ catchUp: true })).toBe(`${INSTRUCTIONS}\n${CATCH_UP_LINE}`);
     expect(instructionsFor({ notices: true, catchUp: true })).toBe(`${instructionsFor({ notices: true })}`.replace(`\n${NO_CATCH_UP_LINE}`, `\n${CATCH_UP_LINE}`));
     expect(instructionsFor({ notices: true, catchUp: true })).toContain(ATTENTION_LINE);
-    expect(NO_CATCH_UP_LINE).toBe("For how are things or is anything going on use briefing; for what is new in a window use whats_new.");
-    expect(CATCH_UP_LINE).toBe("For what did I miss, how's it going, how are things or anything new use catch_up; for who is working or waiting right now use briefing. Speak its headline and items, then offer more.");
+    expect(NO_CATCH_UP_LINE).toBe("For how are things, is anything going on or what's new use briefing.");
   });
 });
 
@@ -72,9 +71,9 @@ describe("catch-up flag on", () => {
     expect(JSON.stringify(rest)).toBe(JSON.stringify(off.list));
     const text = (l: any[], n: string) => l.find((t) => t.name === n).description as string;
     for (const n of ["briefing", "whats_new"]) expect(text(on.list, n), n).toBe(text(off.list, n));
-    // The routing between briefing, whats_new and catch_up is in the instructions, so neither description names a tool that may be absent.
+    // briefing never names a tool that may be absent; whats_new's description is flag-independent and names catch_up (with briefing as the fallback), because its routing must hold on every host.
     expect(text(off.list, "briefing")).not.toMatch(/catch_up/);
-    expect(text(off.list, "whats_new")).not.toMatch(/catch_up/);
+    expect(text(off.list, "whats_new")).toMatch(/Not a recap: for what happened, what's new or what did I miss, use catch_up, or briefing when catch_up is not listed\./);
     expect(on.list.find((t) => t.name === "catch_up").description).toBe(CATCH_UP_DESCRIPTION);
     const { catch_up, ...others } = on.out;
     expect(catch_up).toBeDefined();

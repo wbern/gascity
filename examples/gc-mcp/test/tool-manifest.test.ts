@@ -23,7 +23,7 @@ afterEach(() => { s?.close(); s = undefined; dirs.splice(0).forEach((d) => fs.rm
 async function allRegisteredTools(): Promise<string[]> {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "gcmcp-manifest-")); dirs.push(cwd);
   s = await boot({ writes: { enabled: true }, stepup: { secret: SECRET }, shell: { cwd }, external: { sockets: ["ken"], exec: (async () => ({ stdout: "", stderr: "", code: 0 })) as any, debounceMs: 0 },
-    noticeStateFile: path.join(cwd, "notice-state.json"), catchUpStateFile: path.join(cwd, "catch-up-state.json"), deps: { attentionNotices: true, catchUpOn: true, recapAgent: "overseer" } } as any);
+    noticeStateFile: path.join(cwd, "notice-state.json"), catchUpStateFile: path.join(cwd, "catch-up-state.json"), deps: { attentionNotices: true, catchUpOn: true, recapLevel: 1 } } as any);
   const tok = (await s.login(CLAUDE, CB, "gc:read gc:write")).token.access_token;
   return (await s.tools(tok)).map((t) => t.name as string);
 }
@@ -31,7 +31,7 @@ async function allRegisteredTools(): Promise<string[]> {
 describe("the manifest covers every registered tool", () => {
   it("has an entry for each tool, and none for a tool that does not exist", async () => {
     const names = await allRegisteredTools();
-    for (const n of ["spawn_session", "mail_send", "bead_sling", "run_command", "task_status", "unlock", "list_external_sessions", "whos_next", "ask_for_recap"]) expect(names).toContain(n);
+    for (const n of ["spawn_session", "mail_send", "bead_sling", "run_command", "task_status", "unlock", "list_external_sessions", "whos_next"]) expect(names).toContain(n);
     expect(names.filter((n) => !(n in TOOL_MANIFEST))).toEqual([]);
     expect(Object.keys(TOOL_MANIFEST).filter((n) => !names.includes(n))).toEqual([]);
   });

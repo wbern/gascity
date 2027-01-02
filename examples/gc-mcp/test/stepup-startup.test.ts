@@ -60,20 +60,25 @@ describe("gc-mcp startup with step-up settings", () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain("GC_MCP_CATCH_UP must be 0 or 1");
   });
-  it("recap agent: none when unset; named when catch-up and writes are on; dropped with the reason when they are not or when it is write-denied; a bad name refuses to start", () => {
+  it("GC_MCP_RECAP_AGENT is removed: set, it logs one ignore line and the server starts (the infra still renders it); the recap agent line is gone", () => {
     const on = { GC_MCP_CATCH_UP: "1", GC_MCP_WRITES_ENABLED: "1" };
-    expect(startMain({}).err).toContain("gc-mcp: recap agent: none");
-    expect(startMain({ ...on, GC_MCP_RECAP_AGENT: "overseer" }).err).toContain("gc-mcp: recap agent: overseer");
-    const noWrites = startMain({ GC_MCP_CATCH_UP: "1", GC_MCP_RECAP_AGENT: "overseer" }).err;
-    expect(noWrites).toContain("GC_MCP_RECAP_AGENT overseer has no effect: writes are off");
-    expect(noWrites).toContain("gc-mcp: recap agent: none");
-    expect(startMain({ GC_MCP_WRITES_ENABLED: "1", GC_MCP_RECAP_AGENT: "overseer" }).err).toContain("GC_MCP_RECAP_AGENT overseer has no effect: GC_MCP_CATCH_UP is off");
-    const denied = startMain({ ...on, GC_MCP_WRITE_DENY_SESSIONS: "over*", GC_MCP_RECAP_AGENT: "overseer" }).err;
-    expect(denied).toContain("WARNING: GC_MCP_RECAP_AGENT overseer is on the write deny list, so it is dropped");
-    expect(denied).toContain("gc-mcp: recap agent: none");
-    const bad = startMain({ ...on, GC_MCP_RECAP_AGENT: "bad;name" });
-    expect(bad.code).toBe(2);
-    expect(bad.err).toContain("GC_MCP_RECAP_AGENT must be a plain session name");
+    const quiet = startMain({ ...on }).err;
+    expect(quiet).not.toContain("GC_MCP_RECAP_AGENT");
+    expect(quiet).not.toContain("recap agent");
+    const set = startMain({ ...on, GC_MCP_RECAP_AGENT: "overseer" });
+    expect(set.err).not.toMatch(/GC_MCP_RECAP_AGENT (must|has no effect)/);   // it gets past configuration (the unroutable API URL then stops it at the supervisor lookup)
+    expect(set.err.split("\n").filter((l) => l.includes("GC_MCP_RECAP_AGENT"))).toEqual(["gc-mcp: GC_MCP_RECAP_AGENT is removed and ignored; remove it"]);
+    expect(startMain({ ...on, GC_MCP_RECAP_AGENT: "bad;name" }).err).not.toContain("must be a plain session name");   // the old name check is gone with the setting
+  }, 60_000);
+  it("recap level: 0 by default and logged; 0 to 4 are accepted; anything else refuses to start naming the variable", () => {
+    expect(startMain({}).err).toContain("gc-mcp: recap level 0");
+    expect(startMain({ GC_MCP_RECAP_LEVEL: "1" }).err).toContain("gc-mcp: recap level 1");
+    expect(startMain({ GC_MCP_RECAP_LEVEL: "4" }).err).toContain("gc-mcp: recap level 4");
+    for (const bad of ["5", "-1", "one", "1.5"]) {
+      const r = startMain({ GC_MCP_RECAP_LEVEL: bad });
+      expect(r.code, bad).toBe(2);
+      expect(r.err).toContain("GC_MCP_RECAP_LEVEL must be 0, 1, 2, 3 or 4");
+    }
   }, 60_000);
   it("voice hold and quiet follow: off when unset, stated in the log, and a value out of range or a typo refuses to start naming the variable", () => {
     expect(startMain({}).err).toContain("gc-mcp: voice hold off, quiet follow off");

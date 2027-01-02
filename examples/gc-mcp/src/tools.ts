@@ -32,7 +32,6 @@ import type { CatchUpStore } from "./catch-up-state.js";
 import { buildWhosNextTool } from "./whos-next.js";
 import { whatsNewFull } from "./whats-new-full.js";
 import { buildCatchUpTools } from "./catch-up.js";
-import { buildRecapAgentTools } from "./recap-agent.js";
 
 /** What a client sees of a tool: everything in tools/list. A frozen tool's definition is a module-level constant of this type that reads no Deps. */
 export interface ToolDefinition {
@@ -71,9 +70,9 @@ export interface Deps {
   // A behaviour switch, ON unless false. It changes no tool definition.
   voiceReplyBudget?: boolean;   // GC_MCP_VOICE_REPLY_BUDGET: wait_for_reply returns a reply_words send's final reply whole when it fits clamp(reply_words*8, 280, 1200)
   // gcw-62llz: ON unless false; false = none of list_skills, read_skill and agent_info is listed (tools/list exactly as before).
+  recapLevel?: number;          // GC_MCP_RECAP_LEVEL (default 0): 1 = recap S1 (needs-you limited to what the person must act on; closed sessions' notices retired); 0 leaves catch_up results as they were
   whatsNewFull?: boolean;       // GC_MCP_WHATS_NEW_FULL (default OFF): whats_new walks the whole window, counts it honestly and names failing orders (src/whats-new-full.ts)
   catchUpOn?: boolean;          // GC_MCP_CATCH_UP (default OFF): the per-owner catch-up bookmark (src/catch-up-state.ts)
-  recapAgent?: string;          // GC_MCP_RECAP_AGENT (needs catch-up and writes): the agent ask_for_recap and catch_up's offer dig deeper with (src/recap-agent.ts)
   catchUp?: CatchUpStore;       // catch-up-state.json; set by createApp only when the flag is on, so flag off never reads or writes the file
   catalog?: boolean;            // GC_MCP_CATALOG: the skills catalog and one agent's configuration (src/catalog.ts)
   // GC_MCP_ATTENTION_NOTICES (default OFF): agents' answers and questions surface once in a later tool result (src/notices.ts).
@@ -251,7 +250,7 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
     },
     {
       name: "whats_new", title: "What happened recently",
-      description: "Use when the person asks what happened in a window like 30m, 2h or 1d. Counts the recent changes in the city by kind.",
+      description: "Use only when the person asks for raw event counts by type, for example to debug the event log. Not a recap: for what happened, what's new or what did I miss, use catch_up, or briefing when catch_up is not listed.",
       inputShape: { since: z.string().max(8).optional() }, annotations: RO,
       handler: guard(async (a) => {
         const since = toGoDuration(a.since ?? "30m");
@@ -332,7 +331,6 @@ export function buildTools(d: Deps, who?: WriteCtx): ToolDef[] {
         resolve: async (said) => { const r = await findTemplate(d, who, said, SPAWN_AGENTS_TIMEOUT_MS); return "hit" in r ? { template: r.hit.id, configured: r.configured, complete: r.complete } : { refusal: r.say }; } }),
     },
   ];
-  writeTools.push(...buildRecapAgentTools(d, who));
   const domainMeta:Record<DomainOp,[string,string]>={
     mail_send:['Send mail to an agent','Use when the owner asks you to send mail to an agent. Address it by the exact full name from list_sessions (rig/agent): a bare name matching more than one agent is refused with the matches. Sends from human, with a subject and optional body. Set notify when the agent should act on it soon, and dedup for a repeating alert; their descriptions say exactly what each does.'],
     mail_reply:['Reply to a mail message','Use when the owner asks you to reply to a particular mail message by id. Sends from human. Set notify when the agent should act on the reply soon; its description says exactly what it does.'],

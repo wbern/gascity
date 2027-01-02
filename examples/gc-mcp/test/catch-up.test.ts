@@ -188,11 +188,19 @@ describe("the voice evals", () => {
     const real = new Set(buildTools({ gc: harness().city.gc, mailAgent: "human", now: () => NOW, catchUpOn: true } as never).map((t) => t.name));
     for (const c of evals.cases.filter((x: any) => x.spoken_summary_max_chars === 400)) for (const t of c.expected_tools) expect(real.has(t), t).toBe(true);
   });
+  it("routes \"what's new in the last 30 minutes\" to catch_up with since 30m (recap S1, acceptance 1); whats_new is not a recap", () => {
+    const evals = JSON.parse(fs.readFileSync(new URL("../evals/voice-cases.json", import.meta.url), "utf8"));
+    const c = evals.cases.find((x: any) => x.id === "catch_up_whats_new_30m");
+    expect(c).toMatchObject({ utterance: "What's new in the last 30 minutes?", expected_tools: ["catch_up"] });
+    expect(c.pass_checks.join(" ")).toMatch(/since 30m/);
+    expect(c.fail_if.join(" ")).toMatch(/whats_new/);
+    expect(evals.cases.filter((x: any) => x.expected_tools.includes("whats_new"))).toEqual([]);   // no case sends a recap question to whats_new any more
+  });
   it("has catch-up-off cases for the general phrasings, routed to tools that are listed with the flag off, and an unknown-outcome case that offers no retry", () => {
     const evals = JSON.parse(fs.readFileSync(new URL("../evals/voice-cases.json", import.meta.url), "utf8"));
     const byId = new Map<string, any>(evals.cases.map((c: any) => [c.id, c]));
     expect(byId.get("catch_up_off_how_are_things")).toMatchObject({ utterance: "How are things?", expected_tools: ["briefing"] });
-    expect(byId.get("catch_up_off_anything_new")).toMatchObject({ utterance: "Anything new?", expected_tools: ["whats_new"] });
+    expect(byId.get("catch_up_off_anything_new")).toMatchObject({ utterance: "Anything new?", expected_tools: ["briefing"] });
     const real = new Set(buildTools({ gc: harness().city.gc, mailAgent: "human", now: () => NOW } as never).map((t) => t.name));
     expect(real.has("catch_up")).toBe(false);
     for (const id of ["catch_up_off_how_are_things", "catch_up_off_anything_new"]) for (const t of byId.get(id).expected_tools) expect(real.has(t), t).toBe(true);

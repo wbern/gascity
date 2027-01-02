@@ -142,6 +142,36 @@ export class NoticeStore {
     if (this.off || !this.items.has(id)) return false;
     return this.commit(() => { this.items.delete(id); });
   }
+  /** Retired items no answer has reported yet (memory only; a restart loses them). */
+  private retired = new Map<string, StoredNotice>();
+  /** The retired items `mine` accepts, for a catch_up to report. Not removed: they are cleared only once an answer that reported them is delivered (clearRetired). */
+  peekRetired(mine: (i: StoredNotice) => boolean): StoredNotice[] {
+    this.expire();
+    for (const [k, i] of this.retired) if (i.expiresAt <= this.now()) this.retired.delete(k);
+    return [...this.retired.values()].filter(mine);
+  }
+  /** Forget retired items by id: the answer that reported them was delivered. */
+  clearRetired(ids: readonly string[]): void { for (const id of ids) this.retired.delete(id); }
+  /**
+   * The session is closed: every unseen item of it is marked seen (so briefing, whos_next and catch_up, which all read unseen(), stop offering it) and the cursors of its
+   * handles are closed. Only ever called on positive evidence that the session is closed. Returns how many unseen items it retired.
+   */
+  retireSession(session: string): number {
+    this.expire();
+    if (this.off) return 0;
+    const items = [...this.items.values()].filter((i) => i.session === session);
+    if (!items.length) return 0;
+    const unseen = items.filter((i) => !i.seen);
+    const open = items.filter((i) => { const c = this.cursors.get(i.handle); return c !== undefined && !c.closed; });
+    if (!unseen.length && !open.length) return 0;
+    for (const i of unseen) this.retired.set(i.id, i);   // memory only: the next level 1 catch_up reports them, so a retired reply is never silent
+    while (this.retired.size > 200) this.retired.delete(this.retired.keys().next().value!);
+    this.commit(() => {
+      for (const i of unseen) this.items.set(i.id, { ...i, announced: true, seen: true });
+      for (const i of open) { const c = this.cursors.get(i.handle); if (c) this.cursors.set(i.handle, { ...c, closed: true }); }
+    });
+    return unseen.length;
+  }
   /** Mark every item matching the predicate seen, in one save. */
   markSeenWhere(match: (i: StoredNotice) => boolean): number {
     this.expire();
